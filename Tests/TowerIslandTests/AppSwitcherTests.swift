@@ -33,16 +33,55 @@ final class AppSwitcherTests: XCTestCase {
         XCTAssertFalse(harness.switching)
     }
 
+    func testSwipeReleaseStartsInstalledColdTargetAndWaitsForItsIsland() throws {
+        for direction in [SwipeDirection.left, .right] {
+            let harness = Harness()
+            let switcher = harness.makeSwitcher()
+            XCTAssertFalse(switcher.isOtherAppRunning())
+            switcher.switchToNextIsland(direction: direction)
+
+            let url = try XCTUnwrap(harness.openedURLs.first)
+            XCTAssertEqual(url.scheme, "xnook")
+            XCTAssertEqual(url.host, "xnook")
+            XCTAssertEqual(url.path, "/show")
+            XCTAssertEqual(try IslandSwitchMotion.decode(url: url)?.direction, direction)
+            XCTAssertEqual(harness.applicationURLs, [URL(fileURLWithPath: "/Applications/X Nook.app")])
+            XCTAssertEqual(harness.hideCount, 0)
+            try XCTUnwrap(harness.completions.first)(true)
+            XCTAssertEqual(harness.hideCount, 0, "进程打开后仍须等待目标窗口")
+
+            harness.visible = true
+            harness.run(delay: 0.1)
+            for _ in 0..<3 { harness.run(delay: 0.05) }
+            XCTAssertEqual(harness.hideCount, 1)
+            XCTAssertFalse(harness.switching)
+        }
+    }
+
+    func testSwipeReleaseWithOnlySourceInstalledDoesNotOpenItself() {
+        let harness = Harness()
+        harness.installed = false
+        let switcher = harness.makeSwitcher()
+        switcher.switchToNextIsland(direction: .left)
+        XCTAssertTrue(harness.openedURLs.isEmpty)
+        XCTAssertEqual(harness.hideCount, 0)
+        XCTAssertFalse(harness.switching)
+    }
+
     func testTargetLaunchFailureKeepsSourceAndAllowsRetry() {
         let harness = Harness()
         let switcher = harness.makeSwitcher()
-        switcher.switchToIsland(named: "xnook")
-        harness.completions[0](false)
+        switcher.switchToNextIsland(direction: .left)
+        guard let completion = harness.completions.first else {
+            XCTFail("横滑后没有尝试打开已安装的目标")
+            return
+        }
+        completion(false)
         XCTAssertEqual(harness.hideCount, 0)
         XCTAssertEqual(harness.restoreCount, 1)
         XCTAssertTrue(switcher.lastSwitchFailed)
         XCTAssertFalse(harness.switching)
-        switcher.switchToIsland(named: "xnook")
+        switcher.switchToNextIsland(direction: .right)
         XCTAssertEqual(harness.completions.count, 2)
     }
 
@@ -157,11 +196,15 @@ final class AppSwitcherTests: XCTestCase {
 
         func makeSwitcher() -> AppSwitcher {
             AppSwitcher(environment: .init(
-                applicationURL: { [unowned self] _ in installed ? URL(fileURLWithPath: "/Applications/X Nook.app") : nil },
+                applicationURL: { [unowned self] bundleID in
+                    if bundleID == "dev.xisland.app" { return URL(fileURLWithPath: "/Applications/X Island.app") }
+                    return installed ? URL(fileURLWithPath: "/Applications/X Nook.app") : nil
+                },
                 open: { [unowned self] url, appURL, completion in
                     openedURLs.append(url); applicationURLs.append(appURL); completions.append(completion)
                 },
                 isVisible: { [unowned self] _ in visible },
+                isRunning: { $0 == "dev.xisland.app" },
                 isFrontmost: { [unowned self] _ in frontmost },
                 setSwitching: { [unowned self] in switching = $0 },
                 hideSource: { [unowned self] in hideCount += 1 },

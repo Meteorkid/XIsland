@@ -919,10 +919,6 @@ final class NotchWindow: NSPanel {
             return true
         case .triggered(let direction):
             swipeOwnershipGate.reset()
-            guard AppSwitcher.shared.canSwitchToAnotherIsland else {
-                cancelIslandSwitchPreview()
-                return true
-            }
             AppSwitcher.shared.switchToNextIsland(direction: direction)
             return true
         }
@@ -951,7 +947,7 @@ final class NotchWindow: NSPanel {
 
     private func beginLinkedIslandPreview(translation: CGFloat) -> Bool {
         guard isVisible, islandState == .collapsed, isCollapsedPreviewReady,
-              AppSwitcher.shared.canSwitchToAnotherIsland,
+              AppSwitcher.shared.isOtherAppRunning(),
               !isSwitchingApps, !isDragging, !handoffEnvironment.reduceMotion(),
               let current = AppSwitcher.shared.currentIsland else { return false }
         if linkedPreviewController == nil { linkedPreviewController = makeLinkedPreviewController(current: current) }
