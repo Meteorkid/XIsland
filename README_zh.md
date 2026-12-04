@@ -33,7 +33,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 - **统一面板** — 在一个地方查看所有 AI 编程助手的状态，无论它们运行在哪个终端或 IDE 中
 - **实时状态** — 状态指示灯（蓝色 = 工作中，绿色 = 已完成，橙色 = 等待输入，红色 = 出错）
-- **原生 Agent hooks** — 首次启动即把 hook 写进各代理自己的配置（Claude Code 的 settings hooks、Codex 的 hooks.json、Cursor 原生 hooks、Kimi 的 TOML hooks），不需要手工接线
+- **原生 Agent hooks** — 为检测到且已启用的受支持客户端自动准备 hooks。各客户端保留自己的启用和信任确认
 - **权限审批** — 直接在灵动岛中批准或拒绝文件/命令权限，无需切换窗口；Claude Code 的拒绝可附一段原因，经 `decision.message` 回传给 Agent；Claude Code 还支持先修改命令或 JSON 参数，再经 `decision.updatedInput` 批准；经 `decision.interrupt` 拒绝并停止当前回合；经 `decision.updatedPermissions` 仅为本会话允许一条完全相同、无通配符的 Bash 命令；`Edit` / `Write` / `MultiEdit` / `NotebookEdit` 请求会在批准前显示只读内联 diff 预览
 - **审批上下文地图** — 审批前速览任务、计划、文件变更与原因范围，并支持节点批注和较上一轮差异
 - **审批审计账本** — 本地 append-only JSONL 记录每次允许/拒绝/交回原生/超时/原生已处理决定，并带 SHA-256 前序哈希；Claude `Stop` / `SubagentStop` 还会按子代理来源清卡并记 `native_turn_ended`；偏好设置「审批记录」可校验链完整性、筛选最近决定并导出原始 JSONL；只存 payload 哈希，不复制命令内容
@@ -169,15 +169,11 @@ open ".build/X Island.app"
 
 ### Agent 配置
 
-X Island 在首次启动时会**自动配置**所有已检测到的 Agent 的 hook。无需手动设置。
+1. 打开 **设置 → Agent 配置 → 软件接入与授权 → 查看与处理**。启用要接入的客户端，出现「自动完成配置」时点击准备。
+2. 按对应行的提示，在原客户端完成信任、启用或插件导入，再运行一条简短任务确认 X Island 收到活动。
+3. 如果某一项还在等待，按该行提示处理后点「重新检查」。豆包工作需要在客户端内手动添加 STDIO 连接器。 [豆包工作接入指南](docs/compatibility/doubao-work-setup.md)
 
-如需验证或手动配置：
-- 打开 X Island 设置（齿轮图标或菜单栏）
-- 进入 **Agents** 标签页
-- 按需开启/关闭各 Agent
-
-底层原理：安装一个轻量的 bridge 可执行文件（`di-bridge`）到 `~/.xisland/bin/`，并在各 Agent 的配置文件中注册 hook。
-同一个目录下也会安装 `xisland` 命令，用于直接升级应用。
+受支持的 hooks 通过 `~/.xisland/bin/di-bridge` 发送事件。同一个目录下的 `xisland` 命令用于升级应用。
 
 如果希望让 Agent 代你配置，可把[LLM 配置提示库](docs/compatibility/llm-setup-prompts.md)中对应软件的整段提示复制给 Claude Code、Codex、Cursor 等能操作本机的 Agent。客户端内的启用与信任仍需你本人确认。
 

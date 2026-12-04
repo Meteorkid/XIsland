@@ -35,7 +35,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 - **Unified dashboard** — See all AI coding agents in one place, regardless of which terminal or IDE they run in
 - **Real-time status** — Live status dots (blue = working, green = done, orange = needs input, red = error)
-- **Native agent hooks** — Writes a hook into each agent's own config on first launch (Claude Code settings hooks, Codex hooks.json, Cursor native hooks, Kimi TOML hooks); no manual wiring
+- **Native agent hooks** — Prepares hooks for detected, enabled clients that support automatic setup. Each client keeps its own enablement and trust controls
 - **Permission approval** — Approve or deny file/command permissions directly from the island, no need to switch windows; Claude Code denials can include a short reason that the agent receives through `decision.message`, Claude Code permissions can be approved with an edited command or JSON input via `decision.updatedInput`, Claude Code can deny and stop the current turn via `decision.interrupt`, an exact wildcard-free Bash command can be allowed for the current Claude session only via `decision.updatedPermissions`, and Claude `Edit` / `Write` / `MultiEdit` / `NotebookEdit` requests show an inline read-only diff preview before approval
 - **Approval context map** — Review the task, plan, file changes and reason before approval, with node annotations and round-to-round diffs
 - **Approval audit ledger** — Local append-only JSONL records every allow/deny/defer/expiry/native-resolution decision with a SHA-256 chain; Claude `Stop` / `SubagentStop` also clears the matching native prompt with a `native_turn_ended` record; a global Approvals pane verifies the chain, filters recent decisions and exports the raw JSONL; payloads are hashed, not copied
@@ -171,15 +171,11 @@ open ".build/X Island.app"
 
 ### Agent Configuration
 
-X Island **auto-configures** hooks for all detected agents on first launch. No manual setup needed.
+1. Open **Settings → Agent Configuration → App connections and authorization → Review connections**. Enable the client you want to connect and choose **Set up automatically** when offered.
+2. Complete any client-side trust, enablement, or plugin import step shown for that client. Run a short task in the client to verify that X Island receives activity.
+3. If a row is still pending, follow its next step and choose **Check again**. For Doubao Work, add the STDIO connector in the Doubao Work app. [Doubao Work setup](docs/compatibility/doubao-work-setup.md)
 
-To verify or manually trigger configuration:
-- Open X Island Settings (gear icon or menu bar)
-- Go to the **Agents** tab
-- Toggle agents on/off as needed
-
-Under the hood, it installs a lightweight bridge binary (`di-bridge`) at `~/.xisland/bin/` and registers hooks in each agent's config file.
-The same directory also contains the `xisland` CLI used for in-place upgrades.
+Supported hooks call the local bridge at `~/.xisland/bin/di-bridge`. The `xisland` CLI in the same directory provides in-place upgrades.
 
 To let an agent configure the integration for you, copy the matching block from the [LLM setup prompt library](docs/compatibility/llm-setup-prompts.md) into Claude Code, Codex, Cursor, or another agent with local terminal access. The client-side enable/trust confirmation still requires your approval.
 
