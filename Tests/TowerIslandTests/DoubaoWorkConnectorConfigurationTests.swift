@@ -9,9 +9,11 @@ final class DoubaoWorkConnectorConfigurationTests: XCTestCase {
 
         let connectorData = try XCTUnwrap(files[DoubaoWorkConnectorConfiguration.connectorFileName])
         let connector = try XCTUnwrap(JSONSerialization.jsonObject(with: connectorData) as? [String: Any])
+        XCTAssertEqual(connector["name"] as? String, "X Island")
         XCTAssertEqual(connector["transport"] as? String, "stdio")
         XCTAssertEqual(connector["command"] as? String, "/Users/test/.xisland/bin/di-bridge")
         XCTAssertEqual(connector["args"] as? [String], ["doubao-work-mcp"])
+        XCTAssertEqual(connector["env"] as? [String: String], [:])
         XCTAssertNil(connector["token"])
         XCTAssertNil(connector["apiKey"])
 
@@ -35,12 +37,22 @@ final class DoubaoWorkConnectorConfigurationTests: XCTestCase {
             .appendingPathComponent("xisland-doubao-artifacts-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let bridge = directory.appendingPathComponent("X Island's di-bridge")
+        XCTAssertTrue(FileManager.default.createFile(atPath: bridge.path, contents: Data(),
+                                                      attributes: [.posixPermissions: 0o700]))
+        let artifacts = directory.appendingPathComponent("integrations")
         let prepared = try IntegrationSetupArtifacts.prepare(
-            for: .doubaoWork, directory: directory,
-            bridgeURL: URL(fileURLWithPath: "/Users/test/.xisland/bin/di-bridge")
+            for: .doubaoWork, directory: artifacts, bridgeURL: bridge
         )
+        XCTAssertTrue(prepared.lastPathComponent.hasPrefix("doubao_work-"))
         let names = try FileManager.default.contentsOfDirectory(atPath: prepared.path).sorted()
         XCTAssertEqual(names, [DoubaoWorkConnectorConfiguration.readmeFileName,
                                DoubaoWorkConnectorConfiguration.connectorFileName])
+        let connectorURL = prepared.appendingPathComponent(DoubaoWorkConnectorConfiguration.connectorFileName)
+        let connector = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: connectorURL)) as? [String: Any])
+        XCTAssertEqual(connector["command"] as? String, bridge.path)
+        XCTAssertEqual(connector["args"] as? [String], ["doubao-work-mcp"])
+        XCTAssertEqual(try IntegrationSetupArtifacts.prepare(for: .doubaoWork, directory: artifacts, bridgeURL: bridge),
+                       prepared)
     }
 }

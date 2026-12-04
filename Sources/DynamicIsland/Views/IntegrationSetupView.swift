@@ -269,7 +269,7 @@ struct IntegrationSetupView: View {
                 }
                 Button(copy("打开完整指南", "Open full guide")) { onOpenGuide(row.agent) }
                     .buttonStyle(.link)
-                    .accessibilityIdentifier(row.phase == .needsSetup && onPrepareFiles != nil && [AgentType.workBuddy, .kiro].contains(row.agent)
+                    .accessibilityIdentifier(row.phase == .needsSetup && onPrepareFiles != nil && IntegrationSetupArtifacts.supportsPreparation(for: row.agent)
                         ? "integration-setup.action.\(row.id)" : "integration-setup.guide.\(row.id)")
             }
             .font(.system(size: 12))
@@ -322,6 +322,7 @@ struct IntegrationSetupView: View {
     private func primaryTitle(_ action: IntegrationSetupAction) -> String {
         switch action {
         case .prepareAll, .configure: copy("自动完成配置", "Set up automatically")
+        case .prepareFiles: copy("查看接入文件", "Show setup files")
         case .refresh: copy("重新检查", "Check again")
         default: copy("继续接入", "Continue setup")
         }
@@ -331,7 +332,7 @@ struct IntegrationSetupView: View {
         switch action {
         case .prepareAll, .configure: copy("准备接入", "Set up")
         case .openClient: copy("前往确认", "Open app")
-        case .prepareFiles: copy("接入文件", "Setup files")
+        case .prepareFiles: copy("查看接入文件", "Show setup files")
         case .openGuide: copy("查看步骤", "View steps")
         case .refresh: copy("重新检查", "Check again")
         }

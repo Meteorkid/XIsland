@@ -1109,7 +1109,7 @@ struct PreferencesView: View {
             glmAPIKey = QuotaTracker.loadAPIKey(for: "glm") ?? ""
         }
         .task {
-            await AppDelegate.shared?.integrationSetupManager.refresh()
+            await AppDelegate.shared?.integrationSetupManager.refreshIfIdle()
         }
         .sheet(isPresented: $showAddServerSheet) {
             addServerSheet

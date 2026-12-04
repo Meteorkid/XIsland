@@ -7,6 +7,7 @@ enum IntegrationSetupArtifacts {
     enum PreparationError: LocalizedError, Equatable {
         case unsupportedAgent
         case invalidPath
+        case bridgeUnavailable
         case unsafePath
         case modifiedArtifact
         case ioFailure
@@ -15,10 +16,18 @@ enum IntegrationSetupArtifacts {
             switch self {
             case .unsupportedAgent: return "此来源没有可自动准备的接入文件，请查看接入说明。"
             case .invalidPath: return "接入文件需要有效的本地目录和桥接程序路径。"
+            case .bridgeUnavailable: return "X Island 桥接程序缺失或不可执行。请确认 X Island 已安装并启动后重试。"
             case .unsafePath: return "接入文件路径包含符号链接或非普通文件，已停止准备。"
             case .modifiedArtifact: return "已有接入文件被修改，已保留原文件。请审阅后选择另一个准备目录。"
             case .ioFailure: return "无法准备接入文件，请检查目标目录是否可写后重试。"
             }
+        }
+    }
+
+    static func supportsPreparation(for agent: AgentType) -> Bool {
+        switch agent {
+        case .workBuddy, .doubaoWork, .kiro: return true
+        default: return false
         }
     }
 
@@ -35,6 +44,13 @@ enum IntegrationSetupArtifacts {
         case .workBuddy:
             files = try WorkBuddyPluginConfiguration.files(bridgePath: bridgeURL.path)
         case .doubaoWork:
+            // 生成的绝对路径会直接交给客户端执行，桥接未就绪时应先报告缺少前提。
+            var isDirectory = ObjCBool(false)
+            guard FileManager.default.fileExists(atPath: bridgeURL.path, isDirectory: &isDirectory),
+                  !isDirectory.boolValue,
+                  FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
+                throw PreparationError.bridgeUnavailable
+            }
             files = try DoubaoWorkConnectorConfiguration.files(bridgePath: bridgeURL.path)
         case .kiro:
             let document = try KiroHookConfiguration.merging(into: [:], bridgePath: bridgeURL.path,

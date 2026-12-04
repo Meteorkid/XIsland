@@ -63,7 +63,7 @@ enum IntegrationSetupPresentation {
         case .disabled: return nil
         case .needsAuthorization: return .openClient(row.agent)
         case .needsSetup:
-            return canPrepareFiles && [.workBuddy, .kiro].contains(row.agent)
+            return canPrepareFiles && IntegrationSetupArtifacts.supportsPreparation(for: row.agent)
                 ? .prepareFiles(row.agent) : .openGuide(row.agent)
         case .waitingForActivity: return .refresh
         case .checkFailed:

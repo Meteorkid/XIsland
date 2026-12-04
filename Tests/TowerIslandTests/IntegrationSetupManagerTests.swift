@@ -510,21 +510,51 @@ final class IntegrationSetupManagerTests: XCTestCase {
 
     func testAutomaticManualArtifactsArePreparedWithoutConfiguringOrConnectingClients() async throws {
         let fixture = Fixture(entries: [entry(.workBuddy, configured: false), entry(.kiro, configured: false),
-                                        entry(.zed, configured: false), entry(.claudeCode, installed: false)])
+                                        entry(.doubaoWork, configured: false), entry(.zed, configured: false),
+                                        entry(.claudeCode, installed: false)])
         let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
 
         await manager.refresh(prepareAutomatically: true)
         await manager.refresh(prepareAutomatically: true)
 
-        XCTAssertEqual(fixture.artifactCalls, [.workBuddy, .kiro], "同一运行内已准备的文件不应重复生成")
+        XCTAssertEqual(fixture.artifactCalls, [.workBuddy, .kiro, .doubaoWork], "同一运行内已准备的文件不应重复生成")
         XCTAssertEqual(fixture.prepareCalls, 1)
         XCTAssertTrue(fixture.configurationCalls.isEmpty)
-        for agent in [AgentType.workBuddy, .kiro] {
+        for agent in [AgentType.workBuddy, .kiro, .doubaoWork] {
             XCTAssertEqual(phase(agent, in: manager), .needsSetup)
             XCTAssertNil(row(agent, in: manager)?.lastSeen)
             let detail = try XCTUnwrap(row(agent, in: manager)?.detail)
             XCTAssertTrue(detail.contains("接入文件已准备") || detail.contains("Setup files are ready"))
         }
+    }
+
+    func testDoubaoSetupFilesRetryMissingBridgeAndWaitForRealActivity() async throws {
+        let fixture = Fixture(entries: [entry(.doubaoWork, configured: false)])
+        var environment = fixture.environment
+        let prepareArtifact = environment.prepareArtifact
+        var bridgeAvailable = false
+        environment.prepareArtifact = { agent in
+            guard bridgeAvailable else { throw IntegrationSetupArtifacts.PreparationError.bridgeUnavailable }
+            return try await prepareArtifact(agent)
+        }
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: environment)
+        await manager.refresh()
+
+        let unavailable = await manager.prepareFiles(for: .doubaoWork)
+        XCTAssertNil(unavailable)
+        let detail = try XCTUnwrap(row(.doubaoWork, in: manager)?.detail)
+        XCTAssertTrue(detail.contains("桥接程序缺失") || detail.contains("bridge is missing"))
+        bridgeAvailable = true
+
+        let files = await manager.prepareFiles(for: .doubaoWork)
+        XCTAssertEqual(files, URL(fileURLWithPath: "/fixture/integrations/doubao_work"))
+        XCTAssertEqual(fixture.prepareCalls, 2)
+        XCTAssertEqual(phase(.doubaoWork, in: manager), .needsSetup)
+        XCTAssertNil(row(.doubaoWork, in: manager)?.lastSeen)
+        XCTAssertTrue(fixture.configurationCalls.isEmpty)
+
+        manager.recordActivity(from: .doubaoWork)
+        XCTAssertEqual(phase(.doubaoWork, in: manager), .connected)
     }
 
     func testArtifactPreparationFailureIsVisibleAndCanBeRetriedExplicitly() async throws {

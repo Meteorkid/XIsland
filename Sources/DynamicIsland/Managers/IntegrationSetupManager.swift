@@ -108,7 +108,7 @@ final class IntegrationSetupManager {
     private var retryPreparationPending = false
     private var presentationPending = false
     private var preparedArtifacts: [AgentType: URL] = [:]
-    private var artifactFailures: Set<AgentType> = []
+    private var artifactFailures: [AgentType: String] = [:]
     private var artifactFingerprints: [AgentType: String] = [:]
     private var codexProbeFingerprint: String?
     private var pendingCodexActivity: (fingerprint: String, date: Date, source: ActivitySource)?
@@ -157,6 +157,12 @@ final class IntegrationSetupManager {
 
     func refresh(prepareAutomatically: Bool = false) async {
         await refresh(prepareAutomatically: prepareAutomatically, retryFailed: false)
+    }
+
+    /// 后台回查可等下一轮，避免中断用户正在执行的配置或文件准备。
+    func refreshIfIdle(prepareAutomatically: Bool = false) async {
+        guard !isRefreshing else { return }
+        await refresh(prepareAutomatically: prepareAutomatically)
     }
 
     /// 用户主动批量准备时允许重试失败项，仍不启用已关闭来源或重写完整配置。
@@ -224,10 +230,10 @@ final class IntegrationSetupManager {
         defer { checkingCodexRow = nil }
         var discovered = await environment.scan()
         guard isCurrent(generation) else { return }
-        for entry in discovered where [.workBuddy, .kiro].contains(entry.agent) {
+        for entry in discovered where IntegrationSetupArtifacts.supportsPreparation(for: entry.agent) {
             if artifactFingerprints[entry.agent] != entry.fingerprint {
                 preparedArtifacts.removeValue(forKey: entry.agent)
-                artifactFailures.remove(entry.agent)
+                artifactFailures.removeValue(forKey: entry.agent)
             }
             artifactFingerprints[entry.agent] = entry.fingerprint
         }
@@ -249,11 +255,16 @@ final class IntegrationSetupManager {
             }
             var changed = false
             for entry in eligible where !entry.configured && (retryFailed || attempts[entry.agent.rawValue] != entry.fingerprint) {
-                guard isCurrent(generation), environment.isEnabled(entry.agent) else { return }
+                guard isCurrent(generation) else { return }
+                guard environment.isEnabled(entry.agent) else { continue }
                 await environment.configure(entry.agent)
                 guard isCurrent(generation) else { return }
-                if let diagnostic = await environment.configurationDiagnostic(entry.agent),
-                   isCurrent(generation) {
+                changed = true
+                guard environment.isEnabled(entry.agent) else { continue }
+                let diagnostic = await environment.configurationDiagnostic(entry.agent)
+                guard isCurrent(generation) else { return }
+                guard environment.isEnabled(entry.agent) else { continue }
+                if let diagnostic {
                     configurationErrors[entry.agent.rawValue] = ConfigurationFailureRecord(
                         fingerprint: entry.fingerprint, message: diagnostic
                     )
@@ -264,13 +275,12 @@ final class IntegrationSetupManager {
                 // 只记录完成的尝试；取消不能留下一个阻止下次恢复的失败标记。
                 attempts[entry.agent.rawValue] = entry.fingerprint
                 defaults.set(attempts, forKey: Key.attempts)
-                changed = true
             }
             if changed { discovered = await environment.scan() }
             guard isCurrent(generation) else { return }
             for entry in discovered where entry.installed && environment.isEnabled(entry.agent)
-                && [.workBuddy, .kiro].contains(entry.agent)
-                && preparedArtifacts[entry.agent] == nil && (retryFailed || !artifactFailures.contains(entry.agent)) {
+                && IntegrationSetupArtifacts.supportsPreparation(for: entry.agent)
+                && preparedArtifacts[entry.agent] == nil && (retryFailed || artifactFailures[entry.agent] == nil) {
                 guard isCurrent(generation) else { return }
                 _ = await prepareArtifact(for: entry.agent, generation: generation)
             }
@@ -385,9 +395,10 @@ final class IntegrationSetupManager {
             guard isCurrent(generation), environment.isEnabled(agent) else { return }
             preparedTools = true
             await environment.configure(agent)
-            guard isCurrent(generation) else { return }
-            if let diagnostic = await environment.configurationDiagnostic(agent),
-               isCurrent(generation) {
+            guard isCurrent(generation), environment.isEnabled(agent) else { return }
+            let diagnostic = await environment.configurationDiagnostic(agent)
+            guard isCurrent(generation), environment.isEnabled(agent) else { return }
+            if let diagnostic {
                 configurationErrors[agent.rawValue] = ConfigurationFailureRecord(
                     fingerprint: entry.fingerprint, message: diagnostic
                 )
@@ -413,7 +424,7 @@ final class IntegrationSetupManager {
         let generation = monitoringGeneration
         monitoringTask = Task { [weak self] in
             while !Task.isCancelled, self?.isPresented == true {
-                await self?.refresh()
+                await self?.refreshIfIdle()
                 guard self?.isPresented == true, !Task.isCancelled,
                       let wait = self?.environment.waitForRecheck else { break }
                 do { try await wait() }
@@ -533,7 +544,7 @@ final class IntegrationSetupManager {
 
     func prepareFiles(for agent: AgentType) async -> URL? {
         guard !Task.isCancelled, !isShuttingDown, !isRefreshing, let entry = entries[agent], entry.installed, environment.isEnabled(agent),
-              [.workBuddy, .kiro].contains(agent) else { return nil }
+              IntegrationSetupArtifacts.supportsPreparation(for: agent) else { return nil }
         refreshGeneration += 1
         let generation = refreshGeneration
         isRefreshing = true
@@ -563,11 +574,18 @@ final class IntegrationSetupManager {
             let url = try await environment.prepareArtifact(agent)
             guard isCurrent(generation), environment.isEnabled(agent) else { return nil }
             preparedArtifacts[agent] = url
-            artifactFailures.remove(agent)
+            artifactFailures.removeValue(forKey: agent)
             return url
         } catch {
-            guard isCurrent(generation), !(error is CancellationError) else { return nil }
-            artifactFailures.insert(agent)
+            guard isCurrent(generation), environment.isEnabled(agent), !(error is CancellationError) else { return nil }
+            if error as? IntegrationSetupArtifacts.PreparationError == .bridgeUnavailable {
+                preparedTools = false
+                artifactFailures[agent] = text("X Island 桥接程序缺失或不可执行。请在完整安装 X Island 后重试。",
+                                               "The X Island bridge is missing or not executable. Check the app installation, then try again.")
+            } else {
+                artifactFailures[agent] = text("接入文件未能准备，已有文件会保留。请检查 X Island 接入文件目录的权限或修改内容后重试。",
+                                               "Setup files could not be prepared. Existing files were kept. Check the X Island setup folder's permissions or modified files, then retry.")
+            }
             return nil
         }
     }
@@ -621,9 +639,8 @@ final class IntegrationSetupManager {
                 detail = text("自动配置失败：\(failure.message)",
                               "Automatic configuration failed: \(failure.message)")
             }
-            if artifactFailures.contains(descriptor.agent) {
-                detail = text("接入文件未能准备，已有文件会保留。请检查 X Island 接入文件目录的权限或修改内容后重试。",
-                              "Setup files could not be prepared. Existing files were kept. Check the X Island setup folder's permissions or modified files, then retry.")
+            if let artifactFailure = artifactFailures[descriptor.agent] {
+                detail = artifactFailure
             } else if preparedArtifacts[descriptor.agent] != nil && phase != .connected {
                 detail = text("接入文件已准备，点击「查看接入文件」取用；仍需按步骤在客户端启用。",
                               "Setup files are ready. Choose Show setup files, then follow the steps to enable them in the client.")

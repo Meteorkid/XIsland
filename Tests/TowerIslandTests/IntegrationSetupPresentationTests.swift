@@ -29,6 +29,7 @@ final class IntegrationSetupPresentationTests: XCTestCase {
     func testManualFileRoutesUsePreparedFilesAndOtherRoutesUseTheirGuide() {
         XCTAssertEqual(primary([row(.workBuddy, .needsSetup)]), .prepareFiles(.workBuddy))
         XCTAssertEqual(primary([row(.kiro, .needsSetup)]), .prepareFiles(.kiro))
+        XCTAssertEqual(primary([row(.doubaoWork, .needsSetup)]), .prepareFiles(.doubaoWork))
         XCTAssertEqual(primary([row(.zed, .needsSetup)]), .openGuide(.zed))
         XCTAssertEqual(primary([row(.aider, .needsSetup, canConfigure: true)]), .openGuide(.aider),
                        "等待手动启动的已准备入口不需要重写配置")

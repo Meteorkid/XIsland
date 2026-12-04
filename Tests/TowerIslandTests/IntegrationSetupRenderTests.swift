@@ -46,6 +46,9 @@ final class IntegrationSetupRenderTests: XCTestCase {
             let kiro = IntegrationSetupRow(agent: .kiro, phase: .needsSetup,
                 detail: chinese ? "接入文件已准备。按步骤放置 Kiro V3 hooks 文件，在客户端核对后开始任务。" : "Setup files are ready. Place the Kiro V3 hooks file as described, check it in the client, then start a task.",
                 canConfigure: false, lastSeen: nil)
+            let doubaoWork = IntegrationSetupRow(agent: .doubaoWork, phase: .needsSetup,
+                detail: IntegrationSetupDescriptor.descriptor(for: .doubaoWork, language: language).authorizationGuidance,
+                canConfigure: false, lastSeen: nil)
             let configuration = IntegrationSetupRow(agent: .cursor, phase: .needsConfiguration,
                 detail: chinese ? "可自动完成配置，随后在 Cursor 中开始任务。" : "Setup can be completed automatically. Then start a task in Cursor.",
                 canConfigure: true, lastSeen: nil)
@@ -83,6 +86,8 @@ final class IntegrationSetupRenderTests: XCTestCase {
                        to: output.appendingPathComponent("\(language)-not-installed.png"))
             try render([workBuddy, kiro], language: language, scheme: .light,
                        to: output.appendingPathComponent("\(language)-manual-files.png"))
+            try render([doubaoWork], language: language, scheme: .light,
+                       to: output.appendingPathComponent("\(language)-doubao-work.png"))
             try render([connected, waiting, authorization, configuration], language: language, scheme: .light,
                        to: output.appendingPathComponent("\(language)-mixed.png"))
             try render([authorization, workBuddy], language: language, scheme: .light,

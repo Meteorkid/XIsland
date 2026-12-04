@@ -57,8 +57,8 @@ struct IntegrationSetupDescriptor: Sendable {
             automatic = false
             guide = "docs/compatibility/doubao-work-setup.md"
             guidance = text(
-                "豆包工作没有公开的原生 hooks。当前接入是“自定义连接器 + 活动上报”：在豆包工作（本地电脑模式）的插件页新建 STDIO 连接器，命令填 ~/.xisland/bin/di-bridge、参数填 doubao-work-mcp。连接器连接期间，显式调用 xisland_activity 的动作会显示在岛上；完整任务、审批和问答仍在豆包工作内完成。",
-                "Doubao Work has no public native hooks. This route is a custom connector plus activity reporting: add a STDIO connector in Doubao Work (Local Computer mode) with command ~/.xisland/bin/di-bridge and arguments doubao-work-mcp. While attached, explicit xisland_activity calls appear in the island. Task control, approvals and questions stay in Doubao Work.")
+                "在豆包工作本地电脑模式的插件页新建 STDIO 连接器，命令和参数从接入文件复制。保存后在豆包工作调用一次 xisland_activity，岛收到活动后才会显示已接入。任务、审批和问答仍在豆包工作内处理。",
+                "Add a STDIO connector in the Doubao Work plugins page (Local Computer mode). Copy the command and arguments from the setup files. After saving, call xisland_activity once in Doubao Work. X Island shows Connected when it receives activity. Task control, approvals and questions stay in Doubao Work.")
         case .codex:
             guidance = text(
                 "在 Codex 输入区（Composer）打开 Review hooks，核对命令并仅勾选 X Island 项，点击 Allow selected 一次确认。X Island 自动回查授权，收到真实活动后才显示已接入；配置未变且授权有效时无需重复确认。配置改变或授权撤销后按提示重新审阅。",

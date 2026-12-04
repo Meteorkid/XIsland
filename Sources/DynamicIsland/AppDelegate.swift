@@ -868,7 +868,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 guard let self, !self.isTerminating, self.licensedRuntimeRunning else { return }
                 self.integrationRefreshTask = Task { [weak self] in
-                    await self?.integrationSetupManager.refresh(prepareAutomatically: true)
+                    await self?.integrationSetupManager.refreshIfIdle(prepareAutomatically: true)
                 }
             }
         }
@@ -877,9 +877,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isTerminating, self.licensedRuntimeRunning,
-                      self.recheckIntegrationOnActivation || self.integrationWindow?.isVisible == true else { return }
+                      self.recheckIntegrationOnActivation || self.integrationWindow?.isVisible == true,
+                      !self.integrationSetupManager.isRefreshing else { return }
                 self.recheckIntegrationOnActivation = false
-                await self.integrationSetupManager.refresh()
+                await self.integrationSetupManager.refreshIfIdle()
             }
         }
     }
@@ -1289,7 +1290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, !self.testConfiguration.isEnabled,
                           let url = await self.integrationSetupManager.prepareFiles(for: agent),
                           !Task.isCancelled else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    if agent == .doubaoWork { NSWorkspace.shared.open(url) }
+                    else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             }, focusRequest: focusRequest, clientLauncher: integrationClientLauncher)
     }
