@@ -164,4 +164,62 @@ final class NotchWindowTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertTrue(NSScreen.screens.contains { $0.frame == window.screen?.frame })
     }
+
+    func testShowWindowRecentersOffScreenIslandBeforeOrderingFront() throws {
+        let screens = NSScreen.screens.map(\.frame)
+        try XCTSkipIf(screens.isEmpty, "无可用显示器")
+        let leftEdge = try XCTUnwrap(screens.map(\.minX).min())
+        var presentedFrame: CGRect?
+        let window = NotchWindow(markVisible: {}, onExplicitShow: {}, handoffEnvironment: .init(
+            reduceMotion: { true }, orderFront: { presentedFrame = $0.frame }, orderOut: { _ in }
+        ))
+        defer { window.orderOut(nil) }
+        window.customX = leftEdge - 100
+        window.setFrameOrigin(CGPoint(x: leftEdge - window.frame.width - 100, y: window.frame.minY))
+        XCTAssertNil(NotchWindow.indexOfScreen(bestOverlapping: window.frame, in: screens))
+
+        window.showWindow()
+
+        let frame = try XCTUnwrap(presentedFrame)
+        let index = try XCTUnwrap(NotchWindow.indexOfScreen(bestOverlapping: frame, in: screens))
+        XCTAssertEqual(frame.midX, screens[index].midX, accuracy: 1)
+        XCTAssertEqual(frame.maxY, screens[index].maxY + NotchWindow.windowTopExtension, accuracy: 1)
+
+        window.resizeToFitCollapse(contentWidth: 180, contentHeight: 40)
+        XCTAssertEqual(window.frame.midX, screens[index].midX, accuracy: 1)
+    }
+
+    func testResizeRecentersOffScreenIslandWithStaleDragPosition() throws {
+        let screens = NSScreen.screens.map(\.frame)
+        try XCTSkipIf(screens.isEmpty, "无可用显示器")
+        let leftEdge = try XCTUnwrap(screens.map(\.minX).min())
+        let window = NotchWindow()
+        defer { window.orderOut(nil) }
+        window.customX = leftEdge - 100
+        window.setFrameOrigin(CGPoint(x: leftEdge - window.frame.width - 100, y: window.frame.minY))
+
+        window.resizeToFit(contentWidth: 220, contentHeight: 180)
+
+        let index = try XCTUnwrap(NotchWindow.indexOfScreen(bestOverlapping: window.frame, in: screens))
+        XCTAssertEqual(window.frame.midX, screens[index].midX, accuracy: 1)
+    }
+
+    func testSettingsFrameFitsRightEdgeOfRemainingScreen() {
+        let visible = CGRect(x: 0, y: 42, width: 1512, height: 910)
+        let original = CGRect(x: 1040, y: 120, width: 760, height: 600)
+
+        let fitted = AppDelegate.settingsFrame(original, in: [visible], fallback: visible, center: false)
+
+        XCTAssertEqual(fitted, CGRect(x: 752, y: 120, width: 760, height: 600))
+    }
+
+    func testSettingsFrameRecentersOnSurvivingScreenAndFitsItsVisibleArea() {
+        let visible = CGRect(x: 20, y: 46, width: 800, height: 620)
+        let removed = CGRect(x: -1920, y: 24, width: 1920, height: 1056)
+        let original = CGRect(x: -1300, y: 120, width: 1000, height: 400)
+
+        let fitted = AppDelegate.settingsFrame(original, in: [visible], fallback: removed, center: false)
+
+        XCTAssertEqual(fitted, CGRect(x: 20, y: 156, width: 800, height: 400))
+    }
 }

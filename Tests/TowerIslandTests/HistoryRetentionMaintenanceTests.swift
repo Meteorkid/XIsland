@@ -25,6 +25,7 @@ final class HistoryRetentionMaintenanceTests: XCTestCase {
         let session = AgentSession(id: id, agentType: .codex, startTime: end.addingTimeInterval(-60))
         session.status = .completed
         session.completedAt = end
+        session.lastActivityTime = end
         XCTAssertTrue(manager.save(session: session), manager.lastSaveError ?? "")
     }
 

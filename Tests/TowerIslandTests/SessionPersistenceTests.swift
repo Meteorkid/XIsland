@@ -359,6 +359,7 @@ final class SessionPersistenceTests: XCTestCase {
         let manager = makeManager(container: container)
 
         let oldSession = makeTestSession(id: "old", completedAt: Date().addingTimeInterval(-86400 * 10))
+        oldSession.lastActivityTime = try XCTUnwrap(oldSession.completedAt)
         let recentSession = makeTestSession(id: "recent", completedAt: Date().addingTimeInterval(-86400 * 0.5))
 
         manager.save(session: oldSession)

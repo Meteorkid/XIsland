@@ -20,6 +20,7 @@ struct SessionSaveSnapshot: Sendable {
     let id: String
     let agentType: AgentType
     let startTime: Date
+    let lastActivityAt: Date
     let completedAt: Date?
     let completionNeedsReview: Bool
     let sourceNamespace: String?
@@ -45,6 +46,7 @@ struct SessionSaveSnapshot: Sendable {
         id = session.id
         agentType = session.agentType
         startTime = session.startTime
+        lastActivityAt = session.lastActivityTime
         completedAt = session.completedAt
         completionNeedsReview = session.completionNeedsReview
         sourceNamespace = session.sourceNamespace

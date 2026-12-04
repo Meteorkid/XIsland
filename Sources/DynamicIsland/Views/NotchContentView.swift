@@ -748,6 +748,7 @@ struct NotchContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .xislandHandoffLayoutDidUnlock)) { notification in
             guard let window = notchWindow, notification.object as? NotchWindow === window else { return }
             flushHandoffWindowResize()
+            restoreHandoffContentAfterExplicitShow()
         }
         .onReceive(NotificationCenter.default.publisher(for: .xislandDidFinishHandoff)) { notification in
             guard let window = notchWindow, notification.object as? NotchWindow === window else { return }

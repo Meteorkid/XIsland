@@ -2713,26 +2713,39 @@ final class SessionManager {
             if let id = message.toolCallId { return $0.toolCallId == id }
             return $0.toolCallId == nil && $0.tool == (message.tool ?? "") && !$0.isComplete
         }
+        let updatesToolMetadata = message.nativeEvent == "acp" || message.nativeEvent == "continue_snapshot"
+        let existingTool = matchingIndex.map { session.events[$0].tool }
+        let resultTool = updatesToolMetadata ? message.tool ?? existingTool : existingTool ?? message.tool
+        let imageSummary: String?
+        if resultTool?.lowercased() == "view_image", let bytes = message.toolResult?.utf8.count,
+           bytes > ToolEventPersistencePolicy.maxResultUTF8Bytes {
+            imageSummary = "[Image data omitted; original \(bytes) bytes]"
+        } else {
+            imageSummary = nil
+        }
+        let result = imageSummary ?? message.toolResult
+        let textOutput = imageSummary == nil ? result : nil
+        let linesRead = ToolEvent.estimateLinesRead(from: textOutput)
+        let testResults = ToolEvent.parseTestResults(from: textOutput)
         if let idx = matchingIndex {
-            if message.nativeEvent == "acp" || message.nativeEvent == "continue_snapshot" {
+            if updatesToolMetadata {
                 session.updateEvent(at: idx) { $0.tool = message.tool ?? session.events[idx].tool }
                 session.updateEvent(at: idx) { $0.input = message.toolInput }
             }
-            session.updateEvent(at: idx) { $0.result = message.toolResult }
+            session.updateEvent(at: idx) { $0.result = result }
             session.updateEvent(at: idx) { $0.linesAdded = message.linesAdded }
             session.updateEvent(at: idx) { $0.linesRemoved = message.linesRemoved }
             session.updateEvent(at: idx) { $0.isComplete = true }
             if resolvedAgentType(for: message) == .claudeCode, session.events[idx].tool != "Subagent" {
                 session.updateEvent(at: idx) { $0.completionUnconfirmed = false }
             }
-            session.updateEvent(at: idx) { $0.linesRead = ToolEvent.estimateLinesRead(from: message.toolResult) }
-            session.updateEvent(at: idx) { $0.testResults = ToolEvent.parseTestResults(from: message.toolResult) }
+            session.updateEvent(at: idx) { $0.linesRead = linesRead }
+            session.updateEvent(at: idx) { $0.testResults = testResults }
         } else {
             // Amp 等接口只提供结果；也可能在应用启动前已发出开始事件。
             session.appendEvent(ToolEvent(tool: message.tool ?? "unknown", input: message.toolInput,
-                result: message.toolResult, linesAdded: message.linesAdded, linesRemoved: message.linesRemoved,
-                isComplete: true, linesRead: ToolEvent.estimateLinesRead(from: message.toolResult),
-                testResults: ToolEvent.parseTestResults(from: message.toolResult), toolCallId: message.toolCallId))
+                result: result, linesAdded: message.linesAdded, linesRemoved: message.linesRemoved,
+                isComplete: true, linesRead: linesRead, testResults: testResults, toolCallId: message.toolCallId))
         }
         if !preservesTerminalState { session.currentTool = session.events.last(where: { $0.isRunning })?.tool }
         if message.observedState == "error", message.nativeMessageReplay != true, !preservesTerminalState {

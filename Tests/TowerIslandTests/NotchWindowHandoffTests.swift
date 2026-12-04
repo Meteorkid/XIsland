@@ -99,6 +99,88 @@ final class NotchWindowHandoffTests: XCTestCase {
         XCTAssertNil(fixture.window.handoffState.pendingPreparation)
     }
 
+    func testTimedOutPreparationUnlocksWithoutClaimingVisibility() throws {
+        let fixture = try makeFixture()
+        let window = fixture.window
+        defer { window.close() }
+        let incoming = window.beginInboundHandoff { _ in XCTFail("过期请求不能确认接管") }
+        let timeout = try XCTUnwrap(fixture.harness.timeouts.first)
+        XCTAssertEqual(timeout.delay, 10)
+        XCTAssertTrue(window.isSwitchingApps)
+
+        timeout.action()
+
+        XCTAssertFalse(window.isSwitchingApps)
+        XCTAssertFalse(window.observeHandoffPointer(isInside: true))
+        XCTAssertFalse(window.completeInboundHandoffPreparation(generation: incoming))
+        XCTAssertEqual(fixture.harness.frontCount, 0)
+        XCTAssertEqual(fixture.harness.cancelledTimeouts, [0])
+    }
+
+    func testIncomingAnimationTimeoutRestoresTheVisibleWindow() throws {
+        let fixture = try makeFixture(reduceMotion: false)
+        let window = fixture.window
+        defer { window.close() }
+        let incoming = window.beginInboundHandoff { [weak window] generation in
+            window?.showPreparedHandoff(generation: generation)
+        }
+        XCTAssertTrue(window.completeInboundHandoffPreparation(generation: incoming))
+        XCTAssertTrue(window.handoffState.isPresentingInbound)
+        XCTAssertEqual(fixture.harness.frontCount, 1)
+
+        try XCTUnwrap(fixture.harness.timeouts.first).action()
+
+        XCTAssertFalse(window.isSwitchingApps)
+        XCTAssertFalse(window.isHandoffLayoutLocked)
+        XCTAssertEqual(window.contentView?.layer?.opacity, 1)
+        XCTAssertNil(window.contentView?.layer?.animation(forKey: "island.directional-switch"))
+        XCTAssertEqual(fixture.harness.frontCount, 1)
+    }
+
+    func testOldTimeoutCannotInterruptNewPreparationOrAnotherSwitchAfterPresentation() throws {
+        let fixture = try makeFixture()
+        let window = fixture.window
+        defer { window.close() }
+        window.beginInboundHandoff { _ in XCTFail("旧请求不能确认接管") }
+        let latest = window.beginInboundHandoff { [weak window] generation in
+            window?.showPreparedHandoff(generation: generation)
+        }
+        XCTAssertEqual(fixture.harness.timeouts.count, 2)
+        XCTAssertEqual(fixture.harness.cancelledTimeouts, [0])
+
+        fixture.harness.timeouts[0].action()
+        XCTAssertTrue(window.isSwitchingApps)
+        XCTAssertEqual(window.handoffState.pendingPreparation, latest)
+        XCTAssertTrue(window.completeInboundHandoffPreparation(generation: latest))
+        XCTAssertFalse(window.isSwitchingApps)
+        XCTAssertEqual(fixture.harness.cancelledTimeouts, [0, 1])
+
+        window.isSwitchingApps = true
+        fixture.harness.timeouts[1].action()
+        XCTAssertTrue(window.isSwitchingApps, "过期计时器不得解除出站请求的保护")
+        XCTAssertEqual(fixture.harness.frontCount, 1)
+    }
+
+    func testOutgoingAnimationTimeoutHidesOnlyWhilePeerRemainsVisible() throws {
+        for peerIsVisible in [true, false] {
+            let fixture = try makeFixture(reduceMotion: false)
+            let window = fixture.window
+            defer { window.close() }
+            fixture.harness.peerIsVisible = peerIsVisible
+            window.hideWindowForIslandSwitch()
+            XCTAssertTrue(window.handoffState.isFadingOut)
+
+            try XCTUnwrap(fixture.harness.timeouts.first).action()
+
+            XCTAssertFalse(window.isSwitchingApps)
+            XCTAssertFalse(window.handoffState.isFadingOut)
+            XCTAssertEqual(window.isHiddenByIslandSwitch, peerIsVisible)
+            XCTAssertEqual(fixture.harness.outCount, peerIsVisible ? 1 : 0)
+            XCTAssertEqual(fixture.harness.frontCount, peerIsVisible ? 0 : 1)
+            XCTAssertEqual(fixture.harness.cancelledTimeouts, [0])
+        }
+    }
+
     func testHoverEffectsStayOffDuringHandoffOrSwipe() {
         for (handoff, switching) in [(true, false), (false, true)] {
             XCTAssertFalse(NotchContentView.shouldAllowHoverExpansion(
@@ -152,12 +234,21 @@ final class NotchWindowHandoffTests: XCTestCase {
         let window = NotchWindow(defaults: defaults, markVisible: {}, onExplicitShow: {},
                                  handoffEnvironment: .init(reduceMotion: { reduceMotion },
                                                            orderFront: { _ in harness.frontCount += 1 },
-                                                           orderOut: { _ in harness.outCount += 1 }))
+                                                           orderOut: { _ in harness.outCount += 1 },
+                                                           peerIsVisible: { harness.peerIsVisible },
+                                                           scheduleTimeout: { delay, action in
+            let index = harness.timeouts.count
+            harness.timeouts.append((delay, action))
+            return { _ = harness.cancelledTimeouts.insert(index) }
+        }))
         return (window, harness)
     }
 
     private final class Harness {
         var frontCount = 0
         var outCount = 0
+        var peerIsVisible = false
+        var timeouts: [(delay: TimeInterval, action: @MainActor () -> Void)] = []
+        var cancelledTimeouts: Set<Int> = []
     }
 }

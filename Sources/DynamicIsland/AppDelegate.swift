@@ -1337,6 +1337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installApplicationMenuItems()
 
         if let w = settingsWindow, w.isVisible {
+            fitSettingsWindow(w)
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -1354,16 +1355,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.isFloatingPanel = true
         w.hidesOnDeactivate = false
         w.title = "X Island Settings"
-        w.minSize = NSSize(width: 900, height: 560)
         w.identifier = NSUserInterfaceItemIdentifier("xisland.preferences")
-        if let screen = notchWindow?.screen ?? NSScreen.main {
-            let sf = screen.visibleFrame
-            let x = sf.origin.x + (sf.width - 1000) / 2
-            let y = sf.origin.y + (sf.height - 700) / 2
-            w.setFrameOrigin(NSPoint(x: x, y: y))
-        } else {
-            w.center()
-        }
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         w.contentView = NSHostingView(
@@ -1379,6 +1371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         settingsWindow = w
+        fitSettingsWindow(w, center: true)
         w.level = .statusBar + 2
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -1393,6 +1386,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.settingsWindow = nil
             }
         }
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if let settingsWindow { fitSettingsWindow(settingsWindow) }
+    }
+
+    private func fitSettingsWindow(_ window: NSWindow, center: Bool = false) {
+        let visibleFrames = NSScreen.screens.map(\.visibleFrame)
+        guard !visibleFrames.isEmpty else { return }
+        let fallback = notchWindow?.screen?.visibleFrame ?? NotchWindow.bestScreen().visibleFrame
+        guard let target = Self.settingsFrame(window.frame, in: visibleFrames, fallback: fallback, center: center) else { return }
+        window.minSize = NSSize(width: min(900, target.width), height: min(560, target.height))
+        if target != window.frame { window.setFrame(target, display: window.isVisible) }
+    }
+
+    static func settingsFrame(_ frame: NSRect, in visibleFrames: [NSRect], fallback: NSRect, center: Bool) -> NSRect? {
+        let index = center ? nil : NotchWindow.indexOfScreen(bestOverlapping: frame, in: visibleFrames)
+        guard let bounds = index.map({ visibleFrames[$0] })
+                ?? visibleFrames.first(where: { $0 == fallback }) ?? visibleFrames.first else { return nil }
+        let width = min(frame.width, bounds.width)
+        let height = min(frame.height, bounds.height)
+        let x = index == nil ? bounds.midX - width / 2 : frame.minX
+        let y = index == nil ? bounds.midY - height / 2 : frame.minY
+        return NSRect(x: min(max(x, bounds.minX), bounds.maxX - width),
+                      y: min(max(y, bounds.minY), bounds.maxY - height), width: width, height: height)
     }
 
     @objc private func quit() {

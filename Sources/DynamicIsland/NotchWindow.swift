@@ -77,8 +77,6 @@ final class NotchWindow: NSPanel {
     private var dragStartMouseX: CGFloat = 0
     private var mouseTrackingTimer: Timer?
     private var lastActiveScreenID: CGDirectDisplayID?
-    /// 缓存 bestScreen() 结果，避免 setFrame 高频调用时重复遍历所有屏幕。
-    private var cachedBestScreen: NSScreen?
     /// 审批期间锚定的屏幕。非 nil 时所有重排都以该屏为基准，
     /// 否则 resizeToFit / setFrame / 鼠标跟随定时器会各自按鼠标所在屏重算，把面板拉回错误的屏幕。
     private var pinnedScreenID: CGDirectDisplayID?
@@ -92,12 +90,22 @@ final class NotchWindow: NSPanel {
         var orderOut: (NotchWindow) -> Void
         /// 原生隐藏返回后的观测点，视觉复位尚未发生。
         var didHide: ((NotchWindow) -> Void)? = nil
+        var peerIsVisible: @MainActor () -> Bool = {
+            let switcher = AppSwitcher.shared
+            return switcher.otherIslandNames.contains { switcher.isIslandVisible(named: $0) }
+        }
+        var scheduleTimeout: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void = { delay, action in
+            let work = DispatchWorkItem { action() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            return { work.cancel() }
+        }
     }
     private let handoffEnvironment: HandoffEnvironment
     private(set) var handoffState = IslandHandoffState()
     var isHandoffLayoutLocked: Bool { handoffState.isPresentingInbound || handoffState.isFadingOut || isInteractiveSwitchPreviewActive }
     private var handoffPreparationHandler: (@MainActor (UInt64) -> Void)?
     private var handoffPrepared: (@MainActor (UInt64) -> Void)?
+    private var cancelHandoffTimeout: (() -> Void)?
     private lazy var slideAnimator = IslandSlideAnimator(viewProvider: { [weak self] in self?.contentView })
     var switchGeometry: IslandSwitchGeometry? { IslandSlideAnimator.geometry(in: contentView) }
     private(set) var inboundSwitchMotion: IslandSwitchMotion?
@@ -235,7 +243,6 @@ final class NotchWindow: NSPanel {
 
         if screenID != lastActiveScreenID {
             lastActiveScreenID = screenID
-            cachedBestScreen = mouseScreen
             // Only reposition if not being dragged
             guard !dragTracking else { return }
             repositionOnScreen(mouseScreen)
@@ -254,7 +261,13 @@ final class NotchWindow: NSPanel {
         }
     }
 
+    private func isOffscreen(in screens: [NSScreen]) -> Bool {
+        !screens.isEmpty && !screens.contains { !$0.frame.intersection(frame).isEmpty }
+    }
+
     private func repositionOnScreen(_ screen: NSScreen) {
+        // 旧屏幕上的拖拽位置不能在下一次重排时把刚恢复的岛拉回边缘。
+        if customX != nil, isOffscreen(in: NSScreen.screens) { customX = nil }
         let currentFrame = frame
         let x: CGFloat
         if let cx = customX, cx.isFinite {
@@ -268,7 +281,8 @@ final class NotchWindow: NSPanel {
         let screenTop = screen.frame.maxY
         // 窗口向上延伸 windowTopExtension，使屏幕顶端在窗口内部
         let y = screenTop - currentFrame.height + Self.windowTopExtension
-        setFrameDirect(NSRect(x: x, y: y, width: currentFrame.width, height: currentFrame.height), display: true)
+        let target = NSRect(x: x, y: y, width: currentFrame.width, height: currentFrame.height)
+        super.setFrame(Self.safeFrame(target, screen: screen), display: true)
     }
 
     func applySpaceBehavior() {
@@ -386,7 +400,7 @@ final class NotchWindow: NSPanel {
         let rect = Self.safeFrame(NSRect(x: x, y: yComputed, width: w, height: h), screen: screen)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        setFrameDirect(rect, display: display)
+        super.setFrame(rect, display: display)
         CATransaction.commit()
     }
 
@@ -416,7 +430,7 @@ final class NotchWindow: NSPanel {
         // AppKit mutates window frame (crash: NSMutableDictionary initWithContentsOfFile: in _reallySetFrame:).
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        setFrameDirect(target, display: true)
+        super.setFrame(target, display: true)
         CATransaction.commit()
 
         // 收起后解除锚定：先在锚定屏完成收起动画，之后恢复跟随鼠标
@@ -447,17 +461,13 @@ final class NotchWindow: NSPanel {
     /// Returns the screen that currently contains the mouse cursor.
     /// Falls back to built-in, then first screen.
     static func bestScreen() -> NSScreen {
+        let screens = NSScreen.screens
         let mouseLocation = NSEvent.mouseLocation
-        if let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) }) {
-            return mouseScreen
-        }
-        if let builtIn = NSScreen.screens.first(where: {
-            $0.deviceDescription[NSDeviceDescriptionKey(rawValue: "NSScreenNumber")]
-                as? CGDirectDisplayID == CGMainDisplayID()
-        }) {
-            return builtIn
-        }
-        return NSScreen.screens.first ?? NSScreen()
+        return screens.first(where: { $0.frame.contains(mouseLocation) }) ?? fallbackScreen(in: screens)
+    }
+
+    private static func fallbackScreen(in screens: [NSScreen]) -> NSScreen {
+        screens.first { displayID(of: $0) == CGMainDisplayID() } ?? screens.first ?? NSScreen()
     }
 
     /// 主窗口的最小边长，用于过滤工具条、HUD 等小窗口。
@@ -547,38 +557,28 @@ final class NotchWindow: NSPanel {
         screen.deviceDescription[NSDeviceDescriptionKey(rawValue: "NSScreenNumber")] as? CGDirectDisplayID
     }
 
-    private static func screen(withID id: CGDirectDisplayID) -> NSScreen? {
-        NSScreen.screens.first { displayID(of: $0) == id }
-    }
-
     /// 所有重排的统一基准屏：审批期间用锚定屏，其余时候用鼠标所在屏。
     /// 锚定屏已断开时清除锚定，避免窗口卡在不存在的显示器上。
     private func layoutScreen() -> NSScreen {
+        let screens = NSScreen.screens
+        if customX != nil, isOffscreen(in: screens) { customX = nil }
         if let pinnedScreenID {
-            if let pinned = Self.screen(withID: pinnedScreenID) {
+            if let pinned = screens.first(where: { Self.displayID(of: $0) == pinnedScreenID }) {
                 return pinned
             }
             self.pinnedScreenID = nil
         }
-        return cachedOrRefreshScreen()
-    }
-
-    /// 返回缓存的 bestScreen，仅在鼠标跨越屏幕边界时刷新。
-    /// 用于 setFrame/setFrameDirect 中避免高频遍历。
-    private func cachedOrRefreshScreen() -> NSScreen {
+        // 显示器编号可能不变，但分辨率或排列变更后要使用当前屏幕对象。
         let mouseLocation = NSEvent.mouseLocation
-        let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(mouseLocation) })
-        if let mouseScreen {
-            let screenID = mouseScreen.deviceDescription[NSDeviceDescriptionKey(rawValue: "NSScreenNumber")] as? CGDirectDisplayID
-            if screenID == lastActiveScreenID, let cached = cachedBestScreen {
-                return cached
-            }
-            lastActiveScreenID = screenID
-            cachedBestScreen = mouseScreen
+        if let mouseScreen = screens.first(where: { $0.frame.contains(mouseLocation) }) {
+            lastActiveScreenID = Self.displayID(of: mouseScreen)
             return mouseScreen
         }
-        // Mouse not on any screen (rare); fallback
-        return cachedBestScreen ?? Self.bestScreen()
+        if let lastActiveScreenID,
+           let lastActive = screens.first(where: { Self.displayID(of: $0) == lastActiveScreenID }) {
+            return lastActive
+        }
+        return Self.fallbackScreen(in: screens)
     }
 
     /// True when this screen has a physical notch (camera housing).
@@ -591,18 +591,8 @@ final class NotchWindow: NSPanel {
 
     @objc private func screenDidChange(_ note: Notification) {
         stopInteractivePreviewForContextChange(note)
-        let screen = layoutScreen()
-        let x: CGFloat
-        if let cx = customX {
-            x = max(screen.frame.origin.x,
-                    min(cx - frame.width / 2, screen.frame.origin.x + screen.frame.width - frame.width))
-        } else {
-            x = screen.frame.origin.x + (screen.frame.width - frame.width) / 2
-        }
-        let screenTop = screen.frame.maxY
-        // 窗口向上延伸
-        let y = screenTop - frame.height + Self.windowTopExtension
-        setFrameDirect(NSRect(x: x, y: y, width: frame.width, height: frame.height), display: true)
+        guard !NSScreen.screens.isEmpty else { return }
+        repositionOnScreen(layoutScreen())
     }
 
     private static func padding(forContentHeight contentHeight: CGFloat) -> CGFloat {
@@ -627,7 +617,7 @@ final class NotchWindow: NSPanel {
                 isDragging = true
             }
             if isDragging {
-                let screen = cachedOrRefreshScreen()
+                let screen = layoutScreen()
                 let newX = max(screen.frame.origin.x,
                                min(dragStartWindowX + dx,
                                    screen.frame.origin.x + screen.frame.width - frame.width))
@@ -727,6 +717,7 @@ final class NotchWindow: NSPanel {
     private func presentWindow() {
         peerHandoffWatchdog?.cancel()
         peerHandoffWatchdog = nil
+        if isOffscreen(in: NSScreen.screens) { repositionOnScreen(layoutScreen()) }
         handoffEnvironment.orderFront(self)
         // 窗口一直可见时也必须恢复内容与轮询，不能依赖 AppKit 的可见性边沿。
         NotificationCenter.default.post(name: .xislandDidPresentWindow, object: self)
@@ -745,6 +736,19 @@ final class NotchWindow: NSPanel {
         isSwitchingApps = true
         swipeRecognizer.suppressUntilNextGesture()
         swipeOwnershipGate.reset()
+        scheduleHandoffTimeout(generation: generation) { window in
+            if window.handoffState.isPresentingInbound {
+                window.slideAnimator.reset()
+                window.handoffState.releaseHoverSuppression()
+                window.finishInboundHandoff(generation: generation)
+            } else {
+                // 准备尚未完成，源岛仍持有显示权。撤销请求，不发送已显示回执。
+                window.isHiddenByIslandSwitch = !window.isVisible
+                window.cancelHandoffPresentation()
+                window.handoffState.releaseHoverSuppression()
+                NotificationCenter.default.post(name: .xislandHandoffLayoutDidUnlock, object: window)
+            }
+        }
         handoffPreparationHandler?(generation)
         // 冷启动时窗口尚未显示，先建立 SwiftUI 树以安装准备处理器。
         contentView?.layoutSubtreeIfNeeded()
@@ -776,13 +780,18 @@ final class NotchWindow: NSPanel {
         guard handoffState.beginPresentation(generation) else { return }
         let motion = motion ?? inboundSwitchMotion
         slideAnimator.animateIncoming(motion: motion, reduceMotion: handoffEnvironment.reduceMotion()) { [weak self] in
-            guard let self, self.handoffState.finishPresentation(generation) else { return }
-            self.inboundSwitchMotion = nil
-            self.isSwitchingApps = false
-            NotificationCenter.default.post(name: .xislandHandoffLayoutDidUnlock, object: self)
-            NotificationCenter.default.post(name: .xislandDidFinishHandoff, object: self)
+            self?.finishInboundHandoff(generation: generation)
         }
         presentAtMouseScreen(reposition: false)
+    }
+
+    private func finishInboundHandoff(generation: UInt64) {
+        guard handoffState.finishPresentation(generation) else { return }
+        stopHandoffTimeout()
+        inboundSwitchMotion = nil
+        isSwitchingApps = false
+        NotificationCenter.default.post(name: .xislandHandoffLayoutDidUnlock, object: self)
+        NotificationCenter.default.post(name: .xislandDidFinishHandoff, object: self)
     }
 
     func isCurrentHandoff(_ generation: UInt64) -> Bool { handoffState.generation == generation }
@@ -813,10 +822,34 @@ final class NotchWindow: NSPanel {
         visibilityGeneration &+= 1
         isHiddenByIslandSwitch = true
         isSwitchingApps = true
+        scheduleHandoffTimeout(generation: generation) { window in
+            // 动画卡住期间对端可能已经退出或移出屏幕，隐藏来源前重新确认。
+            if window.handoffEnvironment.peerIsVisible() {
+                window.finishHandoffFade(generation: generation)
+            } else {
+                window.showWindow()
+            }
+        }
         slideAnimator.animateOutgoing(motion: motion, reduceMotion: !animated || handoffEnvironment.reduceMotion()) { [weak self] in
             self?.finishHandoffFade(generation: generation)
         }
         schedulePeerHandoffWatchdog()
+    }
+
+    private func scheduleHandoffTimeout(generation: UInt64, recover: @escaping @MainActor (NotchWindow) -> Void) {
+        stopHandoffTimeout()
+        cancelHandoffTimeout = handoffEnvironment.scheduleTimeout(10) { [weak self] in
+            guard let self, self.isCurrentHandoff(generation), self.isSwitchingApps,
+                  self.handoffState.pendingPreparation == generation || self.handoffState.pendingPresentation == generation
+                    || self.handoffState.isPresentingInbound || self.handoffState.isFadingOut else { return }
+            NSLog("[XIsland] island handoff timed out, recovering window")
+            recover(self)
+        }
+    }
+
+    private func stopHandoffTimeout() {
+        cancelHandoffTimeout?()
+        cancelHandoffTimeout = nil
     }
 
     /// 让位后的兜底：3 秒内对端没有接管、且没有任何其他岛在运行，就把自己显示回来。
@@ -1043,6 +1076,7 @@ final class NotchWindow: NSPanel {
 
     /// 隐藏路径先淘汰事务，待原生窗口退出屏幕后再复位可见层。
     private func cancelHandoffPresentation(resetVisuals: Bool = true) {
+        stopHandoffTimeout()
         handoffState.cancelPresentation()
         handoffPrepared = nil
         inboundSwitchMotion = nil
@@ -1061,6 +1095,7 @@ final class NotchWindow: NSPanel {
 
     private func finishHandoffFade(generation: UInt64) {
         guard handoffState.finishFadeOut(generation) else { return }
+        stopHandoffTimeout()
         handoffEnvironment.orderOut(self)
         slideAnimator.reset()
         alphaValue = 1

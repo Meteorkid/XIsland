@@ -16,6 +16,7 @@ final class StoredSession {
     var observationEndedAt: Date?
     var kimiCodeApprovalObservationData: Data? = nil
     var historyDate: Date?
+    var lastActivityAt: Date? = nil
     var prompt: String
     var workingDirectory: String
     var terminal: String
@@ -40,9 +41,11 @@ final class StoredSession {
         SessionStatus(rawValue: statusRaw) ?? .completed
     }
 
-    /// 长时间没有结束时间的活动/空闲/错误会话视为僵尸记录；等待交互的会话被排除。
-    var isStaleUnendedCandidate: Bool {
-        [.active, .idle, .error].contains(status)
+    func isExpiredForRetention(before cutoff: Date, clearingAll: Bool) -> Bool {
+        // 会话开始得早并不代表已经结束。旧记录保留明确的结束时间作为下限。
+        guard statusRaw == SessionStatus.completed.rawValue || statusRaw == SessionStatus.observationUnavailable.rawValue,
+              let endedAt = completedAt ?? observationEndedAt else { return false }
+        return clearingAll || max(endedAt, lastActivityAt ?? endedAt) < cutoff
     }
 
     var duration: TimeInterval {
@@ -91,6 +94,7 @@ final class StoredSession {
         self.nativeTaskId = session.nativeTaskId
         self.observationEndedAt = session.observationEndedAt
         self.historyDate = session.completedAt ?? session.observationEndedAt ?? session.startTime
+        self.lastActivityAt = session.lastActivityTime
         self.prompt = session.prompt
         self.workingDirectory = session.workingDirectory
         self.terminal = session.terminal

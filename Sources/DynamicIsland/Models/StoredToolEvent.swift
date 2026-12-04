@@ -4,7 +4,7 @@ import SwiftData
 /// 工具输入/结果入库前的硬上限。
 ///
 /// 工具输出可能是整段构建日志、图片 base64 或数 MB 的 JSON；这些内容只需要在历史里
-/// 作为预览出现。完整结果仍保留在内存中的活动会话里，超出部分不会写进 SwiftData。
+/// 作为预览出现。写入 SwiftData 前会缩短超限文本；大型 view_image 结果在进会话前已转为摘要。
 enum ToolEventPersistencePolicy {
     static let maxInputUTF8Bytes = 8 * 1024
     static let maxResultUTF8Bytes = 32 * 1024
