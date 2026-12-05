@@ -2,6 +2,8 @@
 
 这两条接入已有指定版本的基础实现和离线契约验证，真实客户端联调尚未完成。状态记录见[兼容矩阵](agent-matrix.json)，发行构建测试见[公开摘要](release-verification-2.0.0.json)。
 
+[Aider 独立指南](aider-setup.md) · [Codewhale 独立指南](codewhale-setup.md)
+
 ## Aider
 
 安装包含本次改动的 XIsland 并启用 Aider 配置后，通过以下入口启动：

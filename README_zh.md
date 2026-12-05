@@ -175,7 +175,7 @@ open ".build/X Island.app"
 
 受支持的 hooks 通过 `~/.xisland/bin/di-bridge` 发送事件。同一个目录下的 `xisland` 命令用于升级应用。
 
-配置、授权、上报验证及失败重试见 [WorkBuddy](docs/compatibility/workbuddy-setup.md)、[Codex](docs/compatibility/codex-setup.md)、[Claude Code](docs/compatibility/claude-code-setup.md) 和 [Cursor](docs/compatibility/cursor-setup.md) 的独立指南。
+配置、授权、上报验证及失败重试见 [WorkBuddy](docs/compatibility/workbuddy-setup.md)、[Codex](docs/compatibility/codex-setup.md)、[Claude Code](docs/compatibility/claude-code-setup.md) 和 [Cursor](docs/compatibility/cursor-setup.md) 的独立指南。 其他客户端的独立指南与验收范围见[接入路线表](docs/compatibility/README.md#接入路线)。
 
 如果希望让 Agent 代你配置，可把[LLM 配置提示库](docs/compatibility/llm-setup-prompts.md)中对应软件的整段提示复制给 Claude Code、Codex、Cursor 等能操作本机的 Agent。客户端内的启用与信任仍需你本人确认。
 

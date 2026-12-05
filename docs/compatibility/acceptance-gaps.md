@@ -2,6 +2,10 @@
 
 更新日期：2026-11-25。30 项原定目标与额外客户端（WorkBuddy、Antigravity、豆包工作、Kilo Code）均保留：30 项可接入，5 项已停用并只保留历史。所有完整验收标记仍为 `false`。公开状态见[适配矩阵](agent-matrix.json)，构建和验证范围见[发布验证摘要](release-verification-2.0.0.json)。
 
+## 2.3.7 真实活动复核
+
+2026-12-04 的隔离环境实测确认 [Claude Code](claude-code-setup.md)、[Codex](codex-setup.md)、[Cursor](cursor-setup.md)、[豆包工作](doubao-work-setup.md) 与 [WorkBuddy](workbuddy-setup.md) 均能上报真实活动。Claude Code 的模型最终回复超时，WorkBuddy 另通过两款应用重启后的新任务上报。各结果按已测试的客户端形态记录，当前完整权限、云端和跨平台缺口见下文。 [2.3.7 发布与活动验收](https://github.com/Meteorkid/XIsland/releases/tag/v2.3.7)
+
 ## 本轮补齐的基础接入
 
 - Kiro：已补齐 CLI 2.31.0 V3 独立配置导出、幂等合并与移除、六类观察事件；真实加载、IDE 与其他引擎版本仍待验。见[使用指南](kiro-setup.md)。

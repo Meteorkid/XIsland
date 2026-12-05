@@ -1,5 +1,7 @@
 # Continue 服务状态观察
 
+> 本页保留已停用路线的历史资料。当前新接入请使用 [Cursor 独立指南](cursor-setup.md)。
+
 当前通道基于 `@continuedev/cli` 1.5.47 的 `cn serve` `/state` 快照。普通 TUI、IDE 插件和未接线的 hooks 不属于此通道。真实客户端验收尚未完成。
 
 在 XIsland 设置中打开 Continue 接收开关。针对已经由你启动的服务，显式运行应用内的观察命令（端口替换为实际值）：

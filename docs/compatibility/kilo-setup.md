@@ -1,22 +1,33 @@
-# Kilo Code 接入
+# Kilo Code 接入 X Island
 
-Kilo Code 是 Roo Code 停运后由社区延续的编程 Agent，2026 年重建为 OpenCode 内核，提供 VS Code 扩展（`kilocode.Kilo-Code`）和 CLI；2026-07-15 被 Anaconda 收购后产品与插件接口继续。它没有 shell hooks，但官方提供原生插件：同一份插件在 CLI 与 VS Code 扩展中都会加载。
+更新日期 2026-12-05
 
-X Island 的自动配置写入：
+适用于 macOS 上的 X Island 2.3.7 和采用 OpenCode 内核的 Kilo Code。CLI 与 VS Code 扩展（`kilocode.Kilo-Code`）可从同一路径加载原生插件。X Island 只观察活动。 [Kilo 官方插件说明](https://kilo.ai/docs/automate/extending/plugins)
 
-```text
-~/.config/kilo/plugin/xisland.js
+## 配置
+
+1. 打开 X Island 的「设置 → Agent 配置 → 软件接入与授权 → 查看与处理」，开启 Kilo Code，再选择「准备接入」或「自动完成配置」。
+2. 核对用户级插件 `~/.config/kilo/plugin/xisland.js` 和它引用的 `~/.xisland/bin/di-bridge` 绝对路径。如果 X Island 进程继承了绝对路径的 `XDG_CONFIG_HOME`，则写入该目录下的 `kilo/plugin/xisland.js`。确认 Kilo 当前进程加载的是同一个配置目录。
+
+```sh
+config_root="${XDG_CONFIG_HOME:-$HOME/.config}"
+case "$config_root" in /*) ;; *) config_root="$HOME/.config" ;; esac
+plugin="$config_root/kilo/plugin/xisland.js"
+test -f "$plugin" && test -x "$HOME/.xisland/bin/di-bridge" &&
+  printf '已准备 %s\n' "$plugin"
 ```
 
-如果设置了 `XDG_CONFIG_HOME`，路径会随之改变为 `$XDG_CONFIG_HOME/kilo/plugin/xisland.js`。
+这段检查反映当前终端的环境。若 Kilo 或 X Island 从桌面启动，核对它们实际使用的路径后再判断。应用修复或卸载时只管理能识别的完整模板，用户修改过的同名文件会保留。
 
-## X Island 侧
+## 加载与授权
 
-1. 在 X Island 的接入设置里找到“Kilo Code”，点击配置。X Island 会写入 `xisland.js` 并安装本地桥接。
-2. 完全退出并重启 Kilo CLI，或在 VS Code 里执行 “Developer: Reload Window”。
-3. 开始一条 Kilo 任务，岛屿应在会话开始后显示 Kilo 的活动。
+重启 Kilo CLI，或在本地 VS Code 窗口使用 **Developer: Reload Window**。如果宿主要求工作区信任或启用插件，先核对插件来源和本机桥接路径，再在宿主中确认。出现模型登录或工具权限提示时，在 Kilo 内处理。企业管理策略决定插件可以加载的范围。
 
-插件文件由 X Island 全量拥有；如果用户修改过它，X Island 在修复或卸载时会保留文件，不会覆盖用户内容。
+## 验证真实活动
+
+1. 在重载后的 Kilo 新会话发一条简短任务，例如「只回复 KILO-XISLAND-CHECK-01，暂不使用工具」。
+2. 在 X Island 中核对 Kilo Code 来源和任务标记，再到接入窗口点「重新检查」。确认接入以新任务活动到达为准。
+3. 单独验证工具事件时，在测试目录执行你确认过的只读操作。工具访问和权限处理仍通过 Kilo。
 
 ## 能力与边界
 
@@ -32,11 +43,14 @@ X Island 的自动配置写入：
 - `di-bridge --agent kilo_code --adapter kilo_plugin` 的会话命名、工具事件和状态映射已通过契约测试。
 - **尚未完成**：真实 Kilo CLI / VS Code 扩展加载插件、真实工具调用与权限提示的端到端验收。市场版本仅作静态核对，未在本机安装运行。
 
-## 排错
+## 失败后如何重试
 
-- 插件未加载：确认 `~/.config/kilo/plugin/xisland.js` 存在，且没有设置 `KILO_PURE=1`；重启宿主而不是只新开一个会话。
-- 有会话但没有工具：确认 Kilo 允许插件运行，并检查 Kilo 日志里是否有 `[XIsland] Kilo observer` 诊断。
-- 权限状态出现但无法在岛上批准：这是预期行为，请回到 Kilo 完成确认。
+| 现象 | 处理与重试 |
+| --- | --- |
+| 准备后找不到插件 | 核对 X Island 与 Kilo 启动所用的配置目录、文件权限和桥接路径。已有同名文件时先确认归属，修复后点「准备接入」。 |
+| 插件文件存在，新任务仍未上报 | 核对宿主是否允许插件，以及是否以 `KILO_PURE=1` 运行。检查 Kilo 的实际插件目录，重载宿主后发新标记。 |
+| 有会话但没有工具事件 | 纯文本任务可用于验证接入。如需核对工具事件，单独发一个已获许可的只读操作，查看 Kilo 日志中的 `[XIsland] Kilo observer` 诊断。 |
+| 权限状态出现 | 回到 Kilo 审阅请求，并在那里核对实际处理结果。 |
 
 ## 复制给 LLM
 
@@ -45,7 +59,7 @@ X Island 的自动配置写入：
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- 插件路径是 $HOME/.config/kilo/plugin/xisland.js；如果设置了 XDG_CONFIG_HOME，使用 $XDG_CONFIG_HOME/kilo/plugin/xisland.js。
+- 默认插件路径是 $HOME/.config/kilo/plugin/xisland.js。请核对 X Island 和 Kilo 进程各自收到的绝对 XDG_CONFIG_HOME，确认加载同一目录。
 - CLI 与 VS Code 扩展共用该插件；它只观察，不接管权限、问答、计划审阅或取消。
 
 执行：

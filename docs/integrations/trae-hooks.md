@@ -1,135 +1,39 @@
-# Trae hooks 配置指南
+# TRAE CN 接入 X Island
 
-Trae 通过全局 `hooks.json` 把会话事件交给 X Island。本文说明自动与手动两种配置方式，以及验证方法。
+更新日期 2026-12-05
 
-## 支持的发行版
+本指南以 macOS 的 X Island 2.3.7 和 TRAE CN 本地 IDE 为准。原生 TRAE hooks 上报会话与工具活动。国际版和 Solo 的加载与工作区行为需要分别核对。TRAE Work 用户请查看[豆包工作指南](../compatibility/doubao-work-setup.md)。
 
-国内版与国际版的**全局** Hook 读取同一个文件：
+## 准备配置
 
-| 类型 | 路径 | 生效范围 |
-|---|---|---|
-| 全局 Hook | `~/.trae-cn/hooks.json` | 本机所有工作区（国内版与国际版共用） |
-| 项目 Hook | `<项目>/.trae/hooks.json` | 仅该项目/工作区 |
+1. 打开 TRAE CN 和 X Island。在 X Island 的「设置 → 代理 → 软件接入与授权 → 查看与处理」开启 TRAE，点击「准备接入」或「自动完成配置」。
+2. 核对用户级 `~/.trae-cn/hooks.json`。2.3.7 在其中合并 `version: 1` 的六类事件，命令使用本机桥接程序的绝对路径及 `--agent trae --adapter trae_cn`。
+3. TRAE 的项目级配置是当前工作区的 `<项目>/.trae/hooks.json`。如果同时启用项目级、用户级或从 Claude Code 导入的 hooks，请核对实际加载来源，避免重复执行同一组 X Island 命令。 [TRAE CN Hook 配置参考](https://docs.trae.cn/ide_hook-configuration-reference)
 
-> `~/.trae/hooks.json` 看起来像"国际版全局配置"，但它实际是**项目级**路径——只有当那个目录本身作为工作区打开时才生效。不要把全局配置写在这里。
+六类原生活动覆盖 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop` 和 `Notification`。TRAE 的 Claude Code 兼容入口有不同的审批协议，覆盖范围见[兼容性总览](../compatibility/README.md#交互回传边界)。
 
-两版共用同一套 `version: 1` 协议与六个事件：SessionStart、UserPromptSubmit、PreToolUse、PostToolUse、Stop、Notification。
+## 客户端启用与授权
 
-## 方式一：让 X Island 自动写入
+在 TRAE 的 Hooks 设置中核对全局配置的位置和命令。若客户端要求启用或信任，由你在 TRAE 中确认。遇到沙箱策略限制时，先阅读客户端的配置要求。保留现有权限策略，工具权限按本次请求审阅。启用后打开新会话，按客户端提示重载。
 
-1. 打开 X Island **设置 → 集成**
-2. 找到 Trae，点「配置」
-3. 写入的是两版共用的全局配置 `~/.trae-cn/hooks.json`，国内版与国际版都会读取它
+## 验证真实活动
 
-写入内容形如：
+在 TRAE CN 本地会话发送「只回复 TRAE-XISLAND-CHECK-01，勿调用工具或读写文件」。到 X Island 核对同一来源的新会话、任务标记与「已接入」状态。TRAE 的会话列表恢复或模型回复可分别检查。
 
-```json
-{
-  "version": 1,
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "'$HOME/.xisland/bin/di-bridge' --agent trae --hook SessionStart --adapter trae_cn || true", "timeout": 5 } ] }
-    ]
-  }
-}
-```
+**已有证据**为 TRAE CN 配置、六类桥接事件和隔离 X Island 的契约验证。2.3.7 尚无对应版本 TRAE CN、国际版或 Solo 的真实活动端到端验收记录。 [兼容性矩阵](../compatibility/agent-matrix.json)
 
-其余五个事件结构相同，只替换 `--hook` 参数。
+## 失败后如何重试
 
-## 方式二：手动配置
-
-在对应路径创建 `hooks.json`，把下面六个事件补齐（`$HOME` 替换为实际绝对路径）：
-
-```json
-{
-  "version": 1,
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook SessionStart --adapter trae_cn || true", "timeout": 5 } ] }
-    ],
-    "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook UserPromptSubmit --adapter trae_cn || true", "timeout": 5 } ] }
-    ],
-    "PreToolUse": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook PreToolUse --adapter trae_cn || true", "timeout": 5 } ] }
-    ],
-    "PostToolUse": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook PostToolUse --adapter trae_cn || true", "timeout": 5 } ] }
-    ],
-    "Stop": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook Stop --adapter trae_cn || true", "timeout": 5 } ] }
-    ],
-    "Notification": [
-      { "hooks": [ { "type": "command", "command": "'/Users/you/.xisland/bin/di-bridge' --agent trae --hook Notification --adapter trae_cn || true", "timeout": 5 } ] }
-    ]
-  }
-}
-```
-
-## 生效条件
-
-配置写入不等于生效，还需要：
-
-1. **在 Trae 设置里启用 Hooks**：设置 → Hooks，确认全局配置已列出且开关打开（首次需要阅读安全提示）
-2. **完全退出并重启 Trae**：hooks 在客户端启动时加载，仅关闭窗口不够
-3. Trae 版本需支持该功能。若设置里找不到 Hooks 入口，说明当前版本不支持，需升级
-
-## 验证
-
-**方式一：手动模拟**
-
-```bash
-echo '{"hook_event_name":"SessionStart","session_id":"test-1","cwd":"/tmp"}' \
-  | ~/.xisland/bin/di-bridge --agent trae --hook SessionStart --adapter trae_cn
-```
-
-输出 `{}` 且退出码为 0，说明桥接正常。
-
-**方式二：看 Trae 日志**
-
-```bash
-grep -r "di-bridge" "$HOME/Library/Application Support/Trae CN/logs" | tail
-```
-
-- 有记录 → hook 在调用
-- 完全没有 → hook 未执行（未启用或版本不支持）
-
-**方式三：面板**
-
-在 Trae 里发一条消息，X Island 面板应出现该会话。
-
-## 常见问题
-
-**配置正确但面板没有会话**
-
-按顺序检查：Trae 是否重启过；设置 → Hooks 是否启用；日志里有没有 `di-bridge`。
-
-**面板里会话很快消失**
-
-面板默认只显示「活跃窗口」（最近 24 小时有对话），可在设置里调整时间范围，或右键会话选择「保留在活跃列表」。
-
-**旧版本残留多条配置**
-
-旧格式（`beforeSubmitPrompt`、`afterAgentResponse` 等扁平事件）不会被新协议读取。X Island 在写入时会移除指向自身桥接的旧条目；也可直接删除 `hooks.json` 后重新配置。
+| 现象 | 重试方法 |
+| --- | --- |
+| 仅有国际版或 Solo，界面显示「查看步骤」 | 核对实际使用的发行版。2.3.7 自动准备以识别到 TRAE CN 为条件，保留其他发行版原文件及配置。 |
+| 提示版本或旧条目冲突 | 查明 `hooks.json` 的版本和已存在的命令，备份后只修正可确认归属的 X Island 项，再点「准备接入」。 |
+| TRAE Hooks 中找不到新条目 | 核对用户级及当前工作区实际读取的来源，按客户端提示确认启用或重载。 |
+| TRAE 有回复，X Island 仍在等待活动 | 核对桥接绝对路径和执行权限，在本地新会话使用新标记重试，然后点「重新检查」。 |
+| 同一任务出现重复活动 | 核对用户、项目及导入的配置是否均运行同一组 X Island hooks，保留第三方命令，仅整理能确认归属的重复条目。 |
 
 ## 复制给 LLM
 
-```text
-你是我的 macOS 配置助手。请为本机 Trae 配置 X Island 全局 hooks。
-
-已知：
-- X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- Trae 国内版与国际版共用全局配置 $HOME/.trae-cn/hooks.json；$HOME/.trae/hooks.json 是项目级路径，不要写它。
-- 需要六个事件：SessionStart、UserPromptSubmit、PreToolUse、PostToolUse、Stop、Notification，version 为 1。
-
-执行：
-1. 检查 Trae 版本和实际发行版，备份 $HOME/.trae-cn/hooks.json，读取现有 hooks。
-2. 输出 diff，只合并 X Island 的六条命令（--agent trae --adapter trae_cn），保留第三方 hooks 和其他配置；移除指向 X Island 的旧扁平事件条目。
-3. 校验 JSON 后，告诉我需要在 Trae 设置 → Hooks 中确认全局配置已列出并打开开关，然后完全退出并重启 Trae。
-4. 重启后发一条只读任务，检查 X Island 面板是否出现会话；必要时查看 Trae 日志中的 di-bridge 调用。
-
-边界：
-- 不要把全局配置写到项目级 ~/.trae/hooks.json；国际版和 Solo 的结果不能直接算给 CN，反之亦然。
-- 不自动批准权限，不代替我在 Trae 里启用 Hooks 或确认安全提示。
-- 完成后报告：改动文件、备份、JSON 校验、Trae 是否重启、日志证据和真实会话结果。
-```
+~~~text
+请帮我检查 TRAE CN 与 X Island 2.3.7 的接入。确认发行版、实际读取的用户级和项目级 hooks 文件。优先让 X Island 准备配置，核对六条 X Island 桥接命令。编辑前备份，保留第三方 hooks 和其他设置。让我在 TRAE 中确认启用与信任，再用只回显唯一标记的真实任务检查活动和「已接入」。分别报告文件、客户端确认、活动证据和剩余卡点。
+~~~
