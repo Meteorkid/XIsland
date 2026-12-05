@@ -1,10 +1,12 @@
 # 接入验收与剩余工作
 
-更新日期：2026-11-25。30 项原定目标与额外客户端（WorkBuddy、Antigravity、豆包工作、Kilo Code）均保留：30 项可接入，5 项已停用并只保留历史。所有完整验收标记仍为 `false`。公开状态见[适配矩阵](agent-matrix.json)，构建和验证范围见[发布验证摘要](release-verification-2.0.0.json)。
+更新日期 2026-12-05。30 项原定目标与额外客户端（WorkBuddy、Antigravity、豆包工作、Kilo Code）保留历史记录，其中 30 项可接入，5 项已停用。所有完整验收标记仍为 `false`。公开状态见[适配矩阵](agent-matrix.json)，构建和验证范围见[发布验证摘要](release-verification-2.0.0.json)。
 
 ## 2.3.7 真实活动复核
 
 2026-12-04 的隔离环境实测确认 [Claude Code](claude-code-setup.md)、[Codex](codex-setup.md)、[Cursor](cursor-setup.md)、[豆包工作](doubao-work-setup.md) 与 [WorkBuddy](workbuddy-setup.md) 均能上报真实活动。Claude Code 的模型最终回复超时，WorkBuddy 另通过两款应用重启后的新任务上报。各结果按已测试的客户端形态记录，当前完整权限、云端和跨平台缺口见下文。 [2.3.7 发布与活动验收](https://github.com/Meteorkid/XIsland/releases/tag/v2.3.7)
+
+2026-12-05 在 macOS 继续验收本机已安装的入口。TRAE CN 3.4.25 通过项目级 Hooks 启用、真实回复和会话活动上报。Antigravity App 2.13.0 核对了五类配置。TRAE 国际版 3.5.87 打开了隔离工作区。VS Code 1.110.1 搭配 Copilot Chat 0.38.2 打开了 Local Chat。这三个入口仍需登录后验收实际加载与上报。各版本的授权、回执以及待测范围见 [macOS 原生验收记录](native-agent-validation-2026-12-05.md)。
 
 ## 本轮补齐的基础接入
 
