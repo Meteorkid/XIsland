@@ -1,6 +1,6 @@
 # 复制给 LLM：接入配置提示库
 
-更新日期：2026-12-04。
+更新日期 2026-12-05
 
 本页给每个客户端一段可直接复制给本机 LLM Agent 的提示，让 Agent 代你检查版本、合并 hooks 或插件、准备需要手动导入的文件，并完成基础验证。适用于 Claude Code、Codex、Cursor 等能读写本机文件的 Agent，不要求你手写配置文件。
 
@@ -39,6 +39,8 @@
 
 ## Claude Code
 
+[查看 Claude Code 的完整接入指南](claude-code-setup.md)
+
 适用：原生 `settings.json` hooks，支持权限、问答、计划审查和文件改动审批回传。
 
 ```text
@@ -46,7 +48,7 @@
 
 已知：
 - X Island 已安装在 /Applications/X Island.app，桥接程序是 $HOME/.xisland/bin/di-bridge。
-- Claude Code 的目标配置是 $HOME/.claude/settings.json；如果设置了 CLAUDE_CONFIG_DIR，使用该目录下的 settings.json。
+- X Island 2.3.7 自动准备用户级 hooks 到 $HOME/.claude/settings.json。若当前 Claude Code 使用 CLAUDE_CONFIG_DIR，先核对它实际读取哪个 settings.json，并区分自动写入的路径。
 - 只合并 X Island 自己的 hooks 条目，命令应指向现有的 di-bridge，并使用 --agent claude_code。事件名与结构沿用当前 Claude Code 官方 hooks 合同，不要复制过时的第三方示例。
 
 执行：
@@ -64,6 +66,8 @@
 
 ## Codex
 
+[查看 Codex 的完整接入指南](codex-setup.md)
+
 适用：原生 `hooks.json`，配置后需要在 Codex 的 Review hooks 中由用户单独信任。
 
 ```text
@@ -71,15 +75,15 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- Codex 的目标配置是 $HOME/.codex/hooks.json；如果设置了 CODEX_HOME，使用该目录下的 hooks.json。
+- X Island 2.3.7 自动准备用户级 hooks 到 $HOME/.codex/hooks.json。若当前 Codex 使用 CODEX_HOME，先核对它实际读取哪个 hooks.json，并区分自动写入的路径。
 - 只合并 X Island 自己的条目，命令使用 --agent codex；不要复制无关的第三方 hooks，也不要改 config.toml 中与 hooks 无关的设置。
 
 执行：
 1. 检查 Codex 版本、配置路径和现有 hooks，备份目标文件。
 2. 输出 diff 后合并；保留第三方 hooks 和其他配置，只替换 command 指向 di-bridge 且来源为 codex 的条目。
 3. 校验 JSON 可解析，确认所有 X Island 条目的命令和超时字段完整。
-4. 提示我在输入区 Composer 打开 Review hooks，只勾选 X Island 项，再点 Allow selected；需要重启时由我操作。
-5. 我完成信任并发出只读任务后，检查 X Island 是否出现真实会话事件。
+4. 桌面端提示我在输入区 Composer 打开 Review hooks，CLI 提示我用 /hooks。由我核对并只信任 X Island 项，需要重启时也由我操作。
+5. 我完成信任后，在 X Island 点「重新检查」，看到 Codex 为「等待活动」再发一条只读任务，并核对来源和「已接入」状态。
 
 边界：
 - 不要代替我点击 Allow selected，不要批量信任其他 hooks，不要修改 Codex 的 sandbox 或 approval 设置。
@@ -136,6 +140,8 @@
 ```
 
 ## Cursor
+
+[查看 Cursor 的完整接入指南](cursor-setup.md)
 
 适用：Cursor 原生 hooks；`beforeShellExecution` 和 `beforeMCPExecution` 只消费 deny / ask，不伪造 allow。
 
@@ -489,6 +495,9 @@ Hermes、Windsurf、Continue、Roo Code、Amazon Q CLI 不再提供新的接入�
 - [Aider 与 Codewhale](aider-codewhale-usage.md)
 - [Kiro CLI V3](kiro-setup.md)
 - [WorkBuddy 观察插件](workbuddy-setup.md)
+- [Codex 接入指南](codex-setup.md)
+- [Claude Code 接入指南](claude-code-setup.md)
+- [Cursor 接入指南](cursor-setup.md)
 - [豆包工作连接器](doubao-work-setup.md)
 - [Zed / JetBrains 外部 ACP Agent](acp-setup.md)
 - [Cody Agent](cody-setup.md)

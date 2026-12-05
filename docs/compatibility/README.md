@@ -27,6 +27,14 @@
 3. 在原客户端完成需要的插件启用、导入或信任，再运行一条真实任务。接入窗口收到活动后才显示「已接入」。
 4. 某一项需要补设时按该行操作，再点「重新检查」。仅观察状态的来源继续在原客户端完成审批、问答和取消。
 
+### 独立接入指南
+
+- [WorkBuddy](workbuddy-setup.md) · 本地市场、插件加载和重启后活动上报
+- [Codex](codex-setup.md) · hooks 配置、原生信任和活动验收
+- [Claude Code](claude-code-setup.md) · 用户级 hooks、生效检查和活动验证
+- [Cursor](cursor-setup.md) · 桌面端与 CLI 的 hooks、工作区信任和实测
+- [豆包工作](doubao-work-setup.md) · STDIO 连接器与显式活动上报
+
 ### 让 Agent 直接配置
 
 不想手写 hooks 时，可以把对应客户端的整段提示复制给能操作本机的 LLM Agent。提示会要求 Agent 先检查版本、备份、保留第三方配置，再合并 X Island 条目；客户端内的启用与信任确认仍由用户完成。
