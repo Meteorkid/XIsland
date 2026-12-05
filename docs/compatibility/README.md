@@ -31,6 +31,8 @@
 
 在[接入路线表](#接入路线)点击客户端名称，查看配置、授权、验证和重试方法。GLM 条目按实际宿主接入。
 
+本机复测的版本、授权范围和实际活动见 [2026-12-05 macOS 原生验收记录](native-agent-validation-2026-12-05.md)。
+
 ### 让 Agent 直接配置
 
 不想手写 hooks 时，可以把对应客户端的整段提示复制给能操作本机的 LLM Agent。提示会要求 Agent 先检查版本、备份、保留第三方配置，再合并 X Island 条目；客户端内的启用与信任确认仍由用户完成。
@@ -122,14 +124,14 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [Claude Code](claude-code-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 与 Claude Code CLI 2.1.334 的真实任务活动已接入，最终回复超时。早期 2.1.234 的本地模拟模型验收覆盖读取和岛上拒绝。完整审批与交互需逐项核对 |
 | [Codex CLI / 桌面核心](codex-setup.md) | 原生 hooks.json | 基础已实现 | 2.3.7 在隔离的原生 Codex CLI 中确认 12 条 hooks 已信任、已启用，真实任务上报并显示已接入。桌面端、审批与工具组合分别验收 |
 | [Gemini CLI（企业 / 付费 API Key）](gemini-cli-setup.md) | 原生 settings hooks | 基础已实现 | 个人版已于 2026-06-18 停止；只保留企业 Gemini Code Assist 与付费 API Key，个人请用 Antigravity |
-| [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类官方事件契约已测；PreToolUse 只回中性 allow，不做岛上审批；真实 App/CLI/IDE 加载待验 |
+| [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类配置和事件转换已测。App 2.13.0 实机核对配置后停在登录页，实际加载和上报待验。CLI 与 IDE 分别验收 |
 | [Cursor](cursor-setup.md) | 原生 hooks | 基础已实现 | 2.3.7 与 Cursor CLI 2026.11.05-86047df 已实测工作区信任、项目 hooks 和真实 Ask 活动上报。桌面端另验。Shell/MCP 权限入口只回传拒绝或交回 Cursor 确认 |
-| [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | Trae CN 独立 hooks | 基础已实现 | 当前固定范围是 CN 协议；国际版和 Solo 不借用 CN 的验收结果。Claude Code hooks 路径的权限与 ExitPlanMode 计划审查路径已接入，独立 hooks 仍只观察。TRAE Work 已并入豆包工作 |
+| [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | Trae CN 独立 hooks | 基础已实现 | TRAE CN 3.4.25 已实测项目 Hooks 首次启用、真实回复及活动上报。2.3.7 自动准备覆盖 CN。国际版和 Solo 分别验证。独立 Hooks 只观察。TRAE Work 已并入豆包工作 |
 | [豆包工作](doubao-work-setup.md) | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 2.3.7 实测桌面客户端本地 STDIO 连接器与显式 xisland_activity 调用。收到上报后已接入，任务控制留在豆包工作 |
 | [OpenCode](opencode-setup.md) | 专用插件 / 实例 SDK | 基础已实现 | OpenCode 1.19.3 在 macOS 隔离环境实测允许/拒绝和三种问答，用本地模拟模型与临时桥。当前发行版桌面链路和真实供应商待验 |
 | [Factory Droid](droid-setup.md) | 原生 hooks.json / settings | 基础已实现 | 已核对观察事件；没有已核实的 PermissionRequest，前置通知不提供伪造审批 |
 | [Qoder CN（原通义灵码）](qoder-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 自动准备默认 ~/.qoder/settings.json，部分 CN 客户端读 ~/.qoder-cn/settings.json，需按实际版本核对。桥接契约已测，真实客户端加载待验 |
-| [VS Code Copilot](vscode-copilot-setup.md) | Local hooks | 基础已实现 | Local 8 类事件已接入；Agent Host、Remote、自定义数据目录及完整交互另验 |
+| [VS Code Copilot](vscode-copilot-setup.md) | Local hooks | 基础已实现 | Local 8 类事件已接入。VS Code 1.110.1 与 Copilot Chat 0.38.2 可打开 Local，真实上报待登录。Agent Host、Remote 与完整交互另验 |
 | [CodeBuddy Code](codebuddy-code-setup.md) | CLI 原生 settings hooks | 基础已实现 | CLI 10 类观察事件已测；完整权限协议、IDE 和 WorkBuddy 分别验证 |
 | [Qwen Code](qwen-setup.md) | 原生 settings hooks | 基础已实现 | 已核对权限协议与身份关联；ExitPlanMode 计划审查路径已接入；完整问答和实际客户端待验 |
 | [Kimi Code CLI](kimi-setup.md) | Python / Node 独立 hooks | 基础已实现 | Node 2.1.1 的部分原生 ACP / Web API 场景通过；完整控制、回复、任务树和旧 Python 版本待验 |

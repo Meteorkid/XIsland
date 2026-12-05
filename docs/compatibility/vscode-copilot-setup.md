@@ -24,11 +24,15 @@ VS Code 的上游文档已将 Local 标为弃用，计划于 2027 年 2 月移�
 
 八类 Local 事件和用户设置注册经过契约测试，主 Stop 曾使用合成载荷验证真实桥接程序、隔离 X Island 和 SQLite 留痕。真实客户端各 harness、远程环境与完整交互仍需单独验收。
 
+**2026-12-05 macOS 核对**。VS Code 1.110.1 搭配 Copilot Chat 0.36.2 会在 Chat 面板提示版本不兼容。官方扩展市场为 1.110.1 安装的 0.38.2 已能打开 Chat 并选中 **Local**。隔离窗口未登录，真实活动仍待验。 [实机记录](native-agent-validation-2026-12-05.md#vs-code-copilot-local)
+
 ## 失败后如何重试
 
 | 现象 | 下一步 |
 | --- | --- |
 | 未检测到 | 检查本机 VS Code/Insiders 是否装有 GitHub Copilot 或 Copilot Chat 扩展。打开实际使用的 profile，再回 X Island 点「重新检查」。 |
+| Chat 提示扩展版本不兼容 | 在扩展面板检查 Copilot Chat 版本，安装官方市场为当前编辑器提供的兼容版本，重载并确认 Chat 可用，再检查 Local 会话。 [官方版本兼容说明](https://marketplace.visualstudio.com/items?itemName=GitHub.copilot#version-compatibility) |
+| Chat 显示 **Signed out** | 在 VS Code 点 **Sign in to use AI features** 完成 GitHub 登录。回到 Local 会话后确认工作区信任和 Hooks 设置，再发测试任务。 |
 | 自动配置失败 | 核对可执行桥接、`vscode-local.json` 以及各现有用户设置文件是否可解析。若某个 profile 显式关闭该路径，先确认原有选择，再决定是否修改并重试。 |
 | 主目录里的配置存在，仍等待活动 | 核对本次会话是否为 Local、是否使用受支持的用户数据目录以及是否受信任或受组织策略管理。重新加载窗口，用不同编号重试。 |
 | 当前会话只有 Copilot、Agent Host 或远程运行目标 | 查客户端提供的运行目标。Local 已不可选的版本可记录需要另验的入口，原配置和策略仍可保留。 |
