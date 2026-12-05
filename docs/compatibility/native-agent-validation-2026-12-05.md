@@ -2,14 +2,22 @@
 
 日期 2026-12-05 · X Island 2.3.7
 
-验收使用签名校验通过的正式 App 和同版本桥接程序。X Island 打开的会话库、事件套接字和测试项目均位于隔离目录。以原生客户端的执行日志、模型回复和隔离库中的唯一测试标记核对结果。测试任务只请求回显标记。
+验收使用签名校验通过的正式 App 和同版本桥接程序。X Island 打开的会话库、事件套接字和测试项目均位于隔离目录。以原生客户端的执行日志、模型回复和隔离库中的唯一测试标记核对结果。
 
 ## TRAE CN 3.4.25
 
 - 用户级 `~/.trae-cn/hooks.json` 已含六类命令。空工作区的 `.trae/hooks.json` 使用同版本桥接，显式指向隔离接收端。同一轮保留已启用的全局 Hooks 及 Claude Code 导入，三处活动均走隔离套接字。
 - 项目配置默认关闭。用户在 TRAE CN 的 Hooks 设置审阅首次安全提示并启用该项目的命令，继续使用沙箱运行。日用全局 Hooks 和已导入的配置保持原样。
 - 客户端回显 `XISLAND-TRAE-CN-20261205-01`。原生日志显示项目级 `SessionStart`、`UserPromptSubmit`、`Stop` 和 `Notification`（`idle_prompt`）均执行成功。隔离库按会话合并为一条带相同标记的 TRAE CN 记录，最终状态 `idle`。X Island 保存了该时段的 TRAE Hook 接入回执，面板状态行未单独回读。
-- 全局首次授权、工具事件、交互回传与其他系统待验。参见 [TRAE 接入指南](../integrations/trae-hooks.md)。
+- 本轮只请求回显标记。后续的工具事件和接入状态见下节。参见 [TRAE 接入指南](../integrations/trae-hooks.md)。
+
+## TRAE CN 3.4.28
+
+- 复用已授权的隔离工作区和沙箱模式。客户端启动后继续使用此前确认的项目 Hooks，未出现新授权提示。保留全局 Hooks 及 Claude Code 导入。
+- 真实任务 `XISLAND-TRAE-CN-TOOL-20261205-01` 调用一次 `Read`，读取工作区中的测试文件，并原样回显文件里的独立验收标记。测试文件前后的 SHA-256 一致。
+- 项目 Hooks 的六类事件均正常退出。`PreToolUse` 与 `PostToolUse` 的 `session_id`、`tool_use_id`、工具名及目标路径一致，后者结果包含文件标记。X Island 隔离库按该调用 ID 保存一条已完成的 `Read`，结果标记吻合，会话回到 `idle`。
+- X Island 2.3.7 的「设置 → 代理」实际显示 **Trae 已接通**，对应「软件接入与授权」面板称为「已接入」的连接状态。原生界面证据取自设置页。
+- 本次覆盖本地 IDE 的只读工具事件。全局首次授权、写入工具、审批交互、Solo 和其他系统另验。参见 [TRAE 接入指南](../integrations/trae-hooks.md)。
 
 ## Antigravity App 2.13.0
 
