@@ -2,7 +2,7 @@
 
 本页说明 X Island 的 35 个来源条目：30 个可接入，5 个已停用并只保留历史（hermes 预留、Windsurf、Continue、Roo Code、Amazon Q CLI）。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
 
-更新日期：2026-11-27。30 个可接入条目都有通过项目契约测试的基础路线（GLM 按实际客户端接入）；所有目标的完整验收均未完成。2.0.1 发行构建的具体测试结果以[公开验证摘要](release-verification-2.0.1.json)为准；机器可读状态见[适配矩阵](agent-matrix.json)。
+更新日期 2026-12-05。29 个可接入客户端和 1 个 GLM 模型场景都有各自的指南。下表区分项目测试、隔离真实客户端和已通过的活动上报。各来源的完整验收仍需逐项完成。机器可读的历史基线见[适配矩阵](agent-matrix.json)，2.0.1 的发行构建见[公开验证摘要](release-verification-2.0.1.json)。
 
 ## 2026 年合并、改名与停用
 
@@ -29,11 +29,7 @@
 
 ### 独立接入指南
 
-- [WorkBuddy](workbuddy-setup.md) · 本地市场、插件加载和重启后活动上报
-- [Codex](codex-setup.md) · hooks 配置、原生信任和活动验收
-- [Claude Code](claude-code-setup.md) · 用户级 hooks、生效检查和活动验证
-- [Cursor](cursor-setup.md) · 桌面端与 CLI 的 hooks、工作区信任和实测
-- [豆包工作](doubao-work-setup.md) · STDIO 连接器与显式活动上报
+在[接入路线表](#接入路线)点击客户端名称，查看配置、授权、验证和重试方法。GLM 条目按实际宿主接入。
 
 ### 让 Agent 直接配置
 
@@ -123,55 +119,77 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 
 | 客户端 | 接入方式 | 基础状态 | 已知范围与限制 |
 | --- | --- | --- | --- |
-| Claude Code | 原生 settings hooks | 基础已实现 | 2.1.234 的隔离真实读取、岛上拒绝写入已通过；ExitPlanMode 已接入岛上计划审查路径（allow 回传 updatedInput，桥进程已验证）；并发权限队列、拒绝原因、修改参数后批准与拒绝并停止已过单元/桥进程测试，真实并发、子代理、TUI 和真实服务商待验 |
-| Codex CLI / 桌面核心 | 原生 hooks.json | 基础已实现 | 12 类事件的项目契约已测；原生加载、工具和审批需在信任最终 hooks 后验证 |
-| Gemini CLI（企业 / 付费 API Key） | 原生 settings hooks | 基础已实现 | 个人版已于 2026-06-18 停止；只保留企业 Gemini Code Assist 与付费 API Key，个人请用 Antigravity |
-| Antigravity App / CLI / IDE | 命名分组全局 hooks | 基础已实现 | 五类官方事件契约已测；PreToolUse 只回中性 allow，不做岛上审批；真实 App/CLI/IDE 加载待验 |
-| Cursor | 原生 hooks | 基础已实现 | 11 类事件契约已测；`beforeShellExecution` / `beforeMCPExecution` 只消费 `deny` / `ask`，岛上只提供拒绝与交回原生确认，不伪造 allow；桥不可用时回 `permission: ask`；文件读取、问答、具体版本与多 hooks 组合待验 |
-| Trae / Trae CN / Solo | Trae CN 独立 hooks | 基础已实现 | 当前固定范围是 CN 协议；国际版和 Solo 不借用 CN 的验收结果。Claude Code hooks 路径的权限与 ExitPlanMode 计划审查路径已接入，独立 hooks 仍只观察。TRAE Work 已并入豆包工作 |
-| 豆包工作 | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 无原生 hooks；只显示显式调用 xisland_activity 的动作，不接管审批、问答或取消，连接器断开即结束 |
-| OpenCode | 专用插件 / 实例 SDK | 基础已实现 | 审批及单选、多选、自由文本通道已实现；实际宿主 SDK 和完整计划交互待验 |
-| Factory Droid | 原生 hooks.json / settings | 基础已实现 | 已核对观察事件；没有已核实的 PermissionRequest，前置通知不提供伪造审批 |
-| Qoder CN（原通义灵码） | 原生 settings hooks | 基础已实现 | 2026-05-20 更名；原生会话和子任务身份已处理；ExitPlanMode 计划审查路径已接入，IDE、完整问答及真实版本待验 |
-| VS Code Copilot | Local hooks | 基础已实现 | Local 8 类事件已接入；Agent Host、Remote、自定义数据目录及完整交互另验 |
-| CodeBuddy Code | CLI 原生 settings hooks | 基础已实现 | CLI 10 类观察事件已测；完整权限协议、IDE 和 WorkBuddy 分别验证 |
-| Qwen Code | 原生 settings hooks | 基础已实现 | 已核对权限协议与身份关联；ExitPlanMode 计划审查路径已接入；完整问答和实际客户端待验 |
-| Kimi Code CLI | Python / Node 独立 hooks | 基础已实现 | Node 2.1.1 的部分原生 ACP / Web API 场景通过；完整控制、回复、任务树和旧 Python 版本待验 |
-| DeepSeek-TUI / Codewhale | 固定版本原生 hooks | 基础已实现 | 仅第三方 Codewhale 0.10.0 已核对的 14 类观察事件；旧版、实际客户端与交互待验 |
-| Kiro CLI / IDE | 2.31.0 V3 独立配置显式导出 | 基础已实现 | 六类观察事件及配置合并/移除已测；真实CLI加载、审批、IDE和其他版本待验 |
-| Amp | 专用 Plugin API | 基础已实现 | 4 类观察事件及模拟宿主通过；工具开始、审批和真实宿主待补验 |
-| Pi | TypeScript extensions | 基础已实现 | 8 类观察事件及模拟宿主通过；实际宿主、版本和交互待验 |
-| GLM 使用场景 | Claude Code / OpenCode / Cline / Pi 的模型元数据 | 基础已实现 | 保留客户端身份，显示、筛选和保存GLM模型；缺失字段不猜测，真实服务商与完整交互待验 |
-| Aider | 显式进程包装器 + 通知 | 基础已实现 | 仅进程与通知观察；工具、轮次、原生交互和固定 0.86.2 实机待验 |
+| [Claude Code](claude-code-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 与 Claude Code CLI 2.1.334 的真实任务活动已接入，最终回复超时。早期 2.1.234 的本地模拟模型验收覆盖读取和岛上拒绝。完整审批与交互需逐项核对 |
+| [Codex CLI / 桌面核心](codex-setup.md) | 原生 hooks.json | 基础已实现 | 2.3.7 在隔离的原生 Codex CLI 中确认 12 条 hooks 已信任、已启用，真实任务上报并显示已接入。桌面端、审批与工具组合分别验收 |
+| [Gemini CLI（企业 / 付费 API Key）](gemini-cli-setup.md) | 原生 settings hooks | 基础已实现 | 个人版已于 2026-06-18 停止；只保留企业 Gemini Code Assist 与付费 API Key，个人请用 Antigravity |
+| [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类官方事件契约已测；PreToolUse 只回中性 allow，不做岛上审批；真实 App/CLI/IDE 加载待验 |
+| [Cursor](cursor-setup.md) | 原生 hooks | 基础已实现 | 2.3.7 与 Cursor CLI 2026.11.05-86047df 已实测工作区信任、项目 hooks 和真实 Ask 活动上报。桌面端另验。Shell/MCP 权限入口只回传拒绝或交回 Cursor 确认 |
+| [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | Trae CN 独立 hooks | 基础已实现 | 当前固定范围是 CN 协议；国际版和 Solo 不借用 CN 的验收结果。Claude Code hooks 路径的权限与 ExitPlanMode 计划审查路径已接入，独立 hooks 仍只观察。TRAE Work 已并入豆包工作 |
+| [豆包工作](doubao-work-setup.md) | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 2.3.7 实测桌面客户端本地 STDIO 连接器与显式 xisland_activity 调用。收到上报后已接入，任务控制留在豆包工作 |
+| [OpenCode](opencode-setup.md) | 专用插件 / 实例 SDK | 基础已实现 | OpenCode 1.19.3 在 macOS 隔离环境实测允许/拒绝和三种问答，用本地模拟模型与临时桥。当前发行版桌面链路和真实供应商待验 |
+| [Factory Droid](droid-setup.md) | 原生 hooks.json / settings | 基础已实现 | 已核对观察事件；没有已核实的 PermissionRequest，前置通知不提供伪造审批 |
+| [Qoder CN（原通义灵码）](qoder-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 自动准备默认 ~/.qoder/settings.json，部分 CN 客户端读 ~/.qoder-cn/settings.json，需按实际版本核对。桥接契约已测，真实客户端加载待验 |
+| [VS Code Copilot](vscode-copilot-setup.md) | Local hooks | 基础已实现 | Local 8 类事件已接入；Agent Host、Remote、自定义数据目录及完整交互另验 |
+| [CodeBuddy Code](codebuddy-code-setup.md) | CLI 原生 settings hooks | 基础已实现 | CLI 10 类观察事件已测；完整权限协议、IDE 和 WorkBuddy 分别验证 |
+| [Qwen Code](qwen-setup.md) | 原生 settings hooks | 基础已实现 | 已核对权限协议与身份关联；ExitPlanMode 计划审查路径已接入；完整问答和实际客户端待验 |
+| [Kimi Code CLI](kimi-setup.md) | Python / Node 独立 hooks | 基础已实现 | Node 2.1.1 的部分原生 ACP / Web API 场景通过；完整控制、回复、任务树和旧 Python 版本待验 |
+| [DeepSeek-TUI / Codewhale](codewhale-setup.md) | 固定版本原生 hooks | 基础已实现 | 仅第三方 Codewhale 0.10.0 已核对的 14 类观察事件；旧版、实际客户端与交互待验 |
+| [Kiro CLI / IDE](kiro-setup.md) | 2.31.0 V3 独立配置显式导出 | 基础已实现 | 六类观察事件及配置合并/移除已测；真实CLI加载、审批、IDE和其他版本待验 |
+| [Amp](amp-setup.md) | 专用 Plugin API | 基础已实现 | 4 类观察事件及模拟宿主通过；工具开始、审批和真实宿主待补验 |
+| [Pi](pi-setup.md) | TypeScript extensions | 基础已实现 | Pi 1.3.0 在 macOS 上通过官方 CLI 与本地模拟模型验证 8 类事件及会话切换，使用临时桥。当前发行版与真实供应商另验 |
+| [GLM 使用场景](glm-setup.md) | Claude Code / OpenCode / Cline / Pi 的模型元数据 | 基础已实现 | 保留客户端身份，显示、筛选和保存GLM模型；缺失字段不猜测，真实服务商与完整交互待验 |
+| [Aider](aider-setup.md) | 显式进程包装器 + 通知 | 基础已实现 | 仅进程与通知观察；工具、轮次、原生交互和固定 0.86.2 实机待验 |
 | Windsurf（已停用） | 原原生 snake_case hooks | 已停用 | 2026-06-02 应用更新为 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |
-| Devin Desktop / Devin CLI | 原生 hooks | 基础已实现 | 沿用原 Windsurf 应用身份；桌面端改名后的真实加载、云端会话与完整问答待验 |
+| [Devin Desktop / Devin CLI](devin-setup.md) | 原生 hooks | 基础已实现 | 沿用原 Windsurf 应用身份；桌面端改名后的真实加载、云端会话与完整问答待验 |
 | Amazon Q CLI（已并入 Kiro） | qchat 1.19.7 包装器 | 已停用 | 2025-11-17 更名 Kiro CLI；旧包装器只保留历史会话，新接入用 Kiro |
-| Tabnine（Tricentis） | 旧版 CLI JSON hooks | 基础已实现 | 2026-07-30 被收购，6.x 为 OpenCode 分支；自动配置仅覆盖旧版，IDE 与 6.x 另验 |
-| Cody（2027-01-31 EOL） | 显式 jsonrpc-stdio 包装器 | 降级保留 | 仅企业版可继续注册；普通 IDE 会话与审批仍待验，Amp 不共享此通道 |
-| Cline VS Code / SDK CLI | VS Code 事件脚本 | 基础已实现 | 扩展 6 类事件已接入；启用与信任、实际版本、独立 CLI / SDK 及完整交互待验 |
+| [Tabnine（Tricentis）](tabnine-setup.md) | 旧版 CLI JSON hooks | 基础已实现 | 2026-07-30 被收购，6.x 为 OpenCode 分支；自动配置仅覆盖旧版，IDE 与 6.x 另验 |
+| [Cody（2027-01-31 EOL）](cody-setup.md) | 显式 jsonrpc-stdio 包装器 | 降级保留 | 仅企业版可继续注册；普通 IDE 会话与审批仍待验，Amp 不共享此通道 |
+| [Cline VS Code / SDK CLI](cline-setup.md) | VS Code 事件脚本 | 基础已实现 | 扩展 6 类事件已接入；启用与信任、实际版本、独立 CLI / SDK 及完整交互待验 |
 | Continue（已停用） | cn serve /state 限时观察 | 已停用 | 2026-06 被 Cursor 收购，仓库只读；改接 Cursor，旧会话保留 |
-| GitHub Copilot CLI | 原生 JSON hooks | 基础已实现 | 12 类观察事件已接入；审批输入、并发 ID 和实际版本待验 |
+| [GitHub Copilot CLI](copilot-cli-setup.md) | 原生 JSON hooks | 基础已实现 | 12 类观察事件已接入；审批输入、并发 ID 和实际版本待验 |
 | Roo Code（已停运） | 任务事件观察扩展 | 已停用 | 2026-05-15 停运并归档；改接 Cline 或 Kilo Code，旧会话保留 |
-| Kilo Code CLI / VS Code | 原生全局插件（OpenCode 内核） | 基础已实现 | 插件源码与适配器契约已测；真实 CLI / 扩展加载、权限状态与完整交互待验 |
-| PearAI | Roo fork 实验观察扩展 | 基础已实现 | 默认关闭；固定 fork 3.15.3，实际发行产物与宿主待验，不覆盖 Continue fork |
-| Zed | 显式外部 ACP Agent 包装器 | 基础已实现 | 仅包装的外部 Agent，权限留在编辑器；内置 AI 和实际客户端待验 |
-| JetBrains AI / Junie | 显式外部 ACP Agent 包装器 | 基础已实现 | 仅包装的外部 Agent，不代表内置 AI Assistant 或所有 Junie 路径已适配 |
-| WorkBuddy（额外客户端） | 手动导出观察插件 | 基础已实现 | 5.7.6 / 5.7.7 固定资源已静态核对；真实插件加载、任务触发与完整交互待验 |
+| [Kilo Code CLI / VS Code](kilo-setup.md) | 原生全局插件（OpenCode 内核） | 基础已实现 | 插件源码与适配器契约已测；真实 CLI / 扩展加载、权限状态与完整交互待验 |
+| [PearAI](pearai-setup.md) | Roo fork 实验观察扩展 | 基础已实现 | 默认关闭；固定 fork 3.15.3，实际发行产物与宿主待验，不覆盖 Continue fork |
+| [Zed](zed-setup.md) | 显式外部 ACP Agent 包装器 | 基础已实现 | 仅包装的外部 Agent，权限留在编辑器；内置 AI 和实际客户端待验 |
+| [JetBrains AI / Junie](jetbrains-ai-setup.md) | 显式外部 ACP Agent 包装器 | 基础已实现 | 仅包装的外部 Agent，不代表内置 AI Assistant 或所有 Junie 路径已适配 |
+| [WorkBuddy（额外客户端）](workbuddy-setup.md) | 手动导出观察插件 | 基础已实现 | 5.12.2 与 X Island 2.3.7 已实测本地市场安装、真实任务上报与两款应用重启复验，使用隔离 X Island。嵌套代理等完整交互另验 |
 
 ## 安装与使用指南
 
+- [所有独立指南](#接入路线)
 - [复制给 LLM：接入配置提示库](llm-setup-prompts.md)
-- [Aider 与 Codewhale](aider-codewhale-usage.md)
-- [Zed / JetBrains 外部 ACP Agent](acp-setup.md)
-- [豆包工作连接器](doubao-work-setup.md)
-- [Kilo Code 原生插件](kilo-setup.md)
-- [Amazon Q 旧 CLI（历史）](amazonq-setup.md)
-- [Cody Agent](cody-setup.md)
-- [Continue 服务状态观察（历史）](continue-setup.md)
-- [WorkBuddy 观察插件](workbuddy-setup.md)
-- [Kiro CLI V3](kiro-setup.md)
-- [GLM 多客户端](glm-setup.md)
-- [PearAI 扩展](../../Sources/XIslandVSCode/README.md)
+- [Aider 与 Codewhale 的共享背景](aider-codewhale-usage.md)
+- [外部 ACP 条目生成与还原](acp-setup.md)
+- [审批任务图 MCP](approval-graph-mcp.md)
+- [Amazon Q 旧 CLI 历史说明](amazonq-setup.md) · [Continue 历史说明](continue-setup.md)
+
+### 桥接程序缺失时
+
+常规 macOS 安装使用 `~/.xisland/bin/di-bridge`。先打开已安装的 X Island，点当前来源对应的「准备接入」「查看接入文件」或「自动完成配置」，再检查这个文件是否可执行。长期运行的客户端应引用当前用户的稳定桥接程序。
+
+如果只使用手动入口且该文件仍缺失，可以从已核验来源和校验值的 [X Island 正式包](https://github.com/Meteorkid/XIsland/releases)首次准备桥接。下例使用默认应用安装路径。已有文件、符号链接或非默认安装路径应先核对。
+
+```bash
+app="/Applications/X Island.app"
+bridge_dir="$HOME/.xisland/bin"
+bridge="$bridge_dir/di-bridge"
+bundled="$app/Contents/MacOS/di-bridge"
+
+if test -L "$HOME/.xisland" || test -L "$bridge_dir" || test -L "$bridge"; then
+  printf '%s\n' '请先核对现有桥接目录和符号链接。' >&2
+elif test -f "$bridge" && test -x "$bridge"; then
+  printf '%s\n' "$bridge"
+elif test -e "$bridge"; then
+  printf '%s\n' '桥接文件已存在，请在 X Island 中重新准备或核对文件权限。' >&2
+elif test -f "$bundled" && test -x "$bundled" &&
+    /usr/bin/codesign --verify --deep --strict "$app"; then
+  (umask 077; mkdir -p "$bridge_dir" && cp -n "$bundled" "$bridge" && test -x "$bridge" && printf '%s\n' "$bridge")
+else
+  printf '%s\n' '请核对 X Island 的安装路径和正式安装包。' >&2
+fi
+```
+
+复制完成后回到相应客户端，确认实际加载的桥接路径，并发一条带新标记的真实任务。
 
 ## 怎样理解验证结果
 
@@ -183,6 +201,8 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | 隔离真实客户端验证 | 固定客户端在指定场景实际执行了工具或事件 | 未覆盖分支、其他版本、真实服务商或全产品验收 |
 | 完整验收 | 约定版本、形态及功能范围全部经过目标客户端验证 | 当前没有任何一项达到此层级 |
 
-Claude 与 Kimi 已有部分隔离真实客户端证据，均使用本地模拟模型；具体构建、场景与限制记录在[2.0.0 历史摘要](release-verification-2.0.0.json)。历史构建的通过结果不会自动转算为 v2.0.1 安装包的测试结果。
+**2.3.7 的本机真实活动验收**覆盖 Claude Code、Codex、Cursor、豆包工作和 WorkBuddy。Claude Code 活动到达后，最终回复超时。WorkBuddy 还通过两款应用重启后的新任务上报。各自指南标明具体客户端形态和验证边界。 [2.3.7 发布与配置验证](https://github.com/Meteorkid/XIsland/releases/tag/v2.3.7)
+
+**带模拟模型的隔离真实客户端检查**包括 Claude Code 2.1.234、Kimi Node 2.1.1、[OpenCode 1.19.3](../windows/evidence/opencode-native-macos-2026-10-17.md) 和 [Pi 1.3.0](../windows/evidence/pi-native-integration-2026-10-17.md)。这些结果按原测试版本、桥接路径及执行平台记录。 [2.0.0 历史摘要](release-verification-2.0.0.json)
 
 需要继续验证的权限、恢复、任务归属、版本和运行环境见[验收缺口](acceptance-gaps.md)。所有 30 项可接入条目与 5 个历史条目的 `complete` 仍为 `false`，基础接入完成率与完整验收完成率分别统计。

@@ -175,7 +175,7 @@ open ".build/X Island.app"
 
 Supported hooks call the local bridge at `~/.xisland/bin/di-bridge`. The `xisland` CLI in the same directory provides in-place upgrades.
 
-For client-specific setup, authorization, and troubleshooting, see [WorkBuddy](docs/compatibility/workbuddy-setup.md), [Codex](docs/compatibility/codex-setup.md), [Claude Code](docs/compatibility/claude-code-setup.md), and [Cursor](docs/compatibility/cursor-setup.md).
+For client-specific setup, authorization, and troubleshooting, see [WorkBuddy](docs/compatibility/workbuddy-setup.md), [Codex](docs/compatibility/codex-setup.md), [Claude Code](docs/compatibility/claude-code-setup.md), and [Cursor](docs/compatibility/cursor-setup.md). See the [integration matrix](docs/compatibility/README.md#接入路线) for the other client guides and their verification scope.
 
 To let an agent configure the integration for you, copy the matching block from the [LLM setup prompt library](docs/compatibility/llm-setup-prompts.md) into Claude Code, Codex, Cursor, or another agent with local terminal access. The client-side enable/trust confirmation still requires your approval.
 

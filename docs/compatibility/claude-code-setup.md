@@ -2,6 +2,8 @@
 
 更新日期 2026-12-05
 
+桥接程序缺失时，先按[桥接排查说明](README.md#桥接程序缺失时)确认是否已准备。
+
 本指南适用于 macOS 上的本地 Claude Code CLI 和 X Island 2.3.7。接入使用 Claude Code 用户级 hooks，可以显示会话与工具活动。权限请求、问答和计划审查的覆盖范围见兼容性总览。 [X Island 2.3.7 发行说明](https://github.com/Meteorkid/XIsland/releases/tag/v2.3.7) · [兼容性总览](README.md#交互回传边界)
 
 ## 1. 准备配置

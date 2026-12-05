@@ -1,0 +1,36 @@
+# VS Code Copilot Local 接入 X Island
+
+更新日期 2026-12-05
+
+本指南适用于 macOS 上的 X Island 2.3.7 和 VS Code 的 **Local** 会话。VS Code 的新 Copilot harness、Agent Host、SSH/容器、云端 Agent 和独立 Copilot CLI 各有配置入口。需要独立 CLI 时，见 [GitHub Copilot CLI 接入](copilot-cli-setup.md)。
+
+## 配置
+
+1. 在本机 VS Code 或 VS Code Insiders 打开并登录 GitHub Copilot 扩展，确认可打开 Local 会话。打开 X Island 的「设置 → 代理 → 软件接入与授权 → 查看与处理」，开启 VS Code Copilot 后点「准备接入」。
+2. X Island 生成 `~/.xisland/hooks/vscode-local.json`。其中八类观察事件调用 `~/.xisland/bin/di-bridge` 的绝对路径，并使用 `--agent copilot --adapter vscode_local`。
+3. 在 VS Code 的命令面板打开 **Preferences: Open User Settings (JSON)**，核对实际活动 profile 的用户设置。X Island 会在受支持的 Code、Code - Insiders 用户目录和已存在的命名 profile 中注册 `chat.hookFilesLocations` 下的 `"~/.xisland/hooks/vscode-local.json": true`。自动配置会保留其他字段和 JSONC 注释。显式关闭这一条或配置格式损坏时，先审阅对应设置再重试。
+
+VS Code 的上游文档已将 Local 标为弃用，计划于 2027 年 2 月移除。`chat.hookFilesLocations` 是 Local 的发现入口。只有新 Copilot harness 的版本需要分别验证其接入。 [VS Code Local 与 Copilot hooks 说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)
+
+## 在 VS Code 核对与授权
+
+保存工作后，按 VS Code 提示重新加载窗口或打开新会话，选择本地 **Local**。核对用户级 hooks 执行设置和工作区信任状态。客户端出现启用或信任提示时，先检查设置来源与脚本路径，再在 VS Code 内确认。组织托管策略按 VS Code 原有规则处理。X Island 的这一入口用于活动观察，工具许可仍由 VS Code 处理。
+
+## 验证收到真实活动
+
+1. 保持 X Island 运行，在 VS Code 中打开本地工作区，创建新的 **Local** 聊天。
+2. 发送「请只回复 VSCODE-LOCAL-XISLAND-CHECK-01，不调用工具、不修改文件。」
+3. 在 X Island 看到这轮 **VS Code Copilot** 新会话后，回到「查看与处理」核对是否显示「已接入」。匹配活动标记或发生时间。主 Stop 和子代理停止按来源区分，主任务以实际结束事件为准。
+
+八类 Local 事件和用户设置注册经过契约测试，主 Stop 曾使用合成载荷验证真实桥接程序、隔离 X Island 和 SQLite 留痕。真实客户端各 harness、远程环境与完整交互仍需单独验收。
+
+## 失败后如何重试
+
+| 现象 | 下一步 |
+| --- | --- |
+| 未检测到 | 检查本机 VS Code/Insiders 是否装有 GitHub Copilot 或 Copilot Chat 扩展。打开实际使用的 profile，再回 X Island 点「重新检查」。 |
+| 自动配置失败 | 核对可执行桥接、`vscode-local.json` 以及各现有用户设置文件是否可解析。若某个 profile 显式关闭该路径，先确认原有选择，再决定是否修改并重试。 |
+| 主目录里的配置存在，仍等待活动 | 核对本次会话是否为 Local、是否使用受支持的用户数据目录以及是否受信任或受组织策略管理。重新加载窗口，用不同编号重试。 |
+| 当前会话只有 Copilot、Agent Host 或远程运行目标 | 查客户端提供的运行目标。Local 已不可选的版本可记录需要另验的入口，原配置和策略仍可保留。 |
+
+可向本机 Agent 复制[VS Code Copilot 配置提示](llm-setup-prompts.md#vs-code-copilot)。

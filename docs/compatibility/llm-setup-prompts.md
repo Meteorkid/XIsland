@@ -4,7 +4,7 @@
 
 本页给每个客户端一段可直接复制给本机 LLM Agent 的提示，让 Agent 代你检查版本、合并 hooks 或插件、准备需要手动导入的文件，并完成基础验证。适用于 Claude Code、Codex、Cursor 等能读写本机文件的 Agent，不要求你手写配置文件。
 
-已有单独接入指南的客户端，提示写在对应指南末尾；本页覆盖其余来源，以及停用来源的替代建议。所有提示都遵循同一条边界：**配置不等于接通，信任必须由你在原客户端确认，Agent 不得代你授权。**
+接入前可从[接入路线表](README.md#接入路线)打开对应的独立指南，核对本机版本、授权入口、实测范围和失败后的步骤。下方提示可以整段复制，也可以用指南链接定位具体操作。所有提示都遵循同一条边界：**配置不等于接通，信任必须由你在原客户端确认，Agent 不得代你授权。**
 
 ## 使用方式
 
@@ -93,6 +93,8 @@
 
 ## Gemini CLI
 
+[查看 Gemini CLI 的独立接入指南](gemini-cli-setup.md)
+
 适用：仅企业 Gemini Code Assist 或付费 API Key；个人版已于 2026-06-18 停止服务。
 
 ```text
@@ -116,6 +118,8 @@
 ```
 
 ## Antigravity
+
+[查看 Antigravity 的独立接入指南](antigravity-setup.md)
 
 适用：App / CLI / IDE 共用 `~/.gemini/config/hooks.json` 的命名分组全局 hooks；只观察，不接管审批。
 
@@ -167,6 +171,8 @@
 
 ## OpenCode
 
+[查看 OpenCode 的独立接入指南](opencode-setup.md)
+
 适用：OpenCode 专用本地插件；权限、单选、多选和自由文本通道按当前 SDK 合同工作。
 
 ```text
@@ -191,6 +197,8 @@
 
 ## Factory Droid
 
+[查看 Factory Droid 的独立接入指南](droid-setup.md)
+
 适用：原生 `hooks.json`，若不存在则回退 `settings.json`；只观察。
 
 ```text
@@ -214,6 +222,8 @@
 
 ## Qoder CN
 
+[查看 Qoder CN 的独立接入指南](qoder-setup.md)
+
 适用：Qoder CN（原通义灵码）。不同版本和 IDE/CLI 入口的能力可能不同，先以 X Island 当前接入页显示的方式为准。
 
 ```text
@@ -221,7 +231,7 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- Qoder CN 原生 hooks 的可用性随版本和 IDE/CLI 入口变化；不要按旧文档强行写入未经确认的配置文件。
+- X Island 2.3.7 自动准备 ~/.qoder/settings.json。有的 Qoder CN 版本实际读取 ~/.qoder-cn/settings.json，先核对实际加载的绝对路径与格式。
 - 如果 X Island 当前接入页只显示进程观察，就只验证进程观察，不要伪造 hooks。
 
 执行：
@@ -237,6 +247,8 @@
 ```
 
 ## VS Code Copilot
+
+[查看 VS Code Copilot 的独立接入指南](vscode-copilot-setup.md)
 
 适用：VS Code Copilot Local hooks；Agent Host、Remote 和自定义数据目录不在同一入口。
 
@@ -264,6 +276,8 @@
 
 ## CodeBuddy Code
 
+[查看 CodeBuddy Code 的独立接入指南](codebuddy-code-setup.md)
+
 适用：CodeBuddy Code CLI 原生 `settings.json` hooks；WorkBuddy 是单独插件，不走此入口。
 
 ```text
@@ -286,6 +300,8 @@
 ```
 
 ## Qwen Code
+
+[查看 Qwen Code 的独立接入指南](qwen-setup.md)
 
 适用：Qwen Code 原生 `settings.json` hooks；支持权限和计划审查合同，但仍以实际版本为准。
 
@@ -311,6 +327,8 @@
 
 ## Kimi Code CLI
 
+[查看 Kimi Code CLI 的独立接入指南](kimi-setup.md)
+
 适用：Kimi Code 的 Python / Node 两套运行时；配置路径和事件集不同，不能混用。
 
 ```text
@@ -333,6 +351,8 @@
 ```
 
 ## Amp
+
+[查看 Amp 的独立接入指南](amp-setup.md)
 
 适用：Amp 本地 Plugin API 插件；只观察，不接管工具许可。
 
@@ -357,6 +377,8 @@
 
 ## Pi
 
+[查看 Pi 的独立接入指南](pi-setup.md)
+
 适用：Pi 原生 TypeScript extension；只观察。
 
 ```text
@@ -379,6 +401,8 @@
 ```
 
 ## Devin Desktop / Devin CLI
+
+[查看 Devin Desktop / Devin CLI 的独立接入指南](devin-setup.md)
 
 适用：Devin 原生 hooks（沿用原 Windsurf 应用身份）；Windsurf 已停用，不再新建配置。
 
@@ -403,6 +427,8 @@
 
 ## Tabnine
 
+[查看 Tabnine 的独立接入指南](tabnine-setup.md)
+
 适用：仅旧版 Tabnine CLI 的 `settings.json`；6.x 是 OpenCode 分支，不走这条旧配置。
 
 ```text
@@ -426,6 +452,8 @@
 
 ## Cline
 
+[查看 Cline 的独立接入指南](cline-setup.md)
+
 适用：Cline VS Code 扩展的 `~/Documents/Cline/Hooks` 事件脚本；独立 CLI / SDK 另验。
 
 ```text
@@ -448,6 +476,8 @@
 ```
 
 ## GitHub Copilot CLI
+
+[查看 GitHub Copilot CLI 的独立接入指南](copilot-cli-setup.md)
 
 适用：GitHub Copilot CLI 原生 JSON hooks；与 VS Code Copilot Local 是两套协议。
 
@@ -492,15 +522,16 @@ Hermes、Windsurf、Continue、Roo Code、Amazon Q CLI 不再提供新的接入�
 - [接入总览与矩阵](README.md)
 - [Trae hooks 配置指南](../integrations/trae-hooks.md)
 - [Kilo Code 接入](kilo-setup.md)
-- [Aider 与 Codewhale](aider-codewhale-usage.md)
+- [Aider](aider-setup.md) · [Codewhale](codewhale-setup.md)
 - [Kiro CLI V3](kiro-setup.md)
 - [WorkBuddy 观察插件](workbuddy-setup.md)
 - [Codex 接入指南](codex-setup.md)
 - [Claude Code 接入指南](claude-code-setup.md)
 - [Cursor 接入指南](cursor-setup.md)
 - [豆包工作连接器](doubao-work-setup.md)
-- [Zed / JetBrains 外部 ACP Agent](acp-setup.md)
+- [Zed](zed-setup.md) · [JetBrains](jetbrains-ai-setup.md) · [外部 ACP 条目配置](acp-setup.md)
 - [Cody Agent](cody-setup.md)
+- [PearAI 实验观察](pearai-setup.md)
 - [GLM 多客户端](glm-setup.md)
 - [Approval graph MCP](approval-graph-mcp.md)
 - [VS Code 伴生扩展](../../Sources/XIslandVSCode/README.md)
