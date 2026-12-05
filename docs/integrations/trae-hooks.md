@@ -22,11 +22,13 @@ TRAE 国际版 3.5.87 的用户级文件是 `~/.trae/hooks.json`，项目级文�
 
 ## 验证真实活动
 
-在 TRAE CN 本地会话发送「只回复 TRAE-XISLAND-CHECK-01，勿调用工具或读写文件」。到 X Island 核对同一来源的新会话、任务标记与「已接入」状态。TRAE 的会话列表恢复或模型回复可分别检查。
+在 TRAE CN 本地会话发送「只回复 TRAE-XISLAND-CHECK-01，勿调用工具或读写文件」。到 X Island 核对同一来源的新会话、任务标记与接入状态。2.3.7 的「设置 → 代理」显示「已接通」，「软件接入与授权」面板使用「已接入」。
 
 **2026-12-05 macOS 实测**使用 TRAE CN 3.4.25 的本地 IDE 与 X Island 2.3.7。测试在单独的项目目录启用六项 X Island Hook，用户在 TRAE 的「安全警示」中确认启用，保持「沙箱运行」。真实模型原样回复测试标记。同一轮的 `SessionStart`、`UserPromptSubmit`、`Stop` 和 `Notification`（`idle_prompt`）均执行成功。隔离 X Island 收到带同一标记的 TRAE CN 会话，最终状态为空闲。
 
-测试时也保留了原有的全局 Hook 和 Claude Code 导入开关。多路事件按会话归并为一条隔离库记录。各来源独立运行的行为、工具前后事件、审批交互、国际版和 Solo 仍待分别实测。 [实机记录](../compatibility/native-agent-validation-2026-12-05.md#trae-cn-3425) · [兼容性矩阵](../compatibility/agent-matrix.json)
+同日用 TRAE CN 3.4.28 补测一次真实 `Read`。客户端继续使用此前确认的项目 Hook，未再次弹窗。原生日志中 `PreToolUse` 与 `PostToolUse` 对应同一调用，X Island 隔离库保存一条已完成的工具记录，设置中的 Trae 行显示「已接通」。 [工具与状态回执](../compatibility/native-agent-validation-2026-12-05.md#trae-cn-3428)
+
+两轮均保留原有的全局 Hook 和 Claude Code 导入，多路事件按会话归并。各来源独立运行、写入工具、审批交互、国际版和 Solo 仍待分别实测。 [3.4.25 会话活动记录](../compatibility/native-agent-validation-2026-12-05.md#trae-cn-3425) · [兼容性矩阵](../compatibility/agent-matrix.json)
 
 ## 失败后如何重试
 
