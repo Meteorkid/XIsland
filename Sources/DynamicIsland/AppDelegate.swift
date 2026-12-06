@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let performProductionGlobalStartup: StartupAction
         var performLicensedStartup: StartupAction = { _ in }
         var performLicenseLockdown: StartupAction = { _ in }
+        var presentSoftwareLicense: StartupAction? = nil
 
         static let live = Self(
             performInitialStartup: { appDelegate in
@@ -202,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         softwareLicense?.onAccessChange = { [weak self] allowed in self?.applyLicenseAccess(allowed) }
         applyLicenseAccess(softwareLicense?.allowsAccess ?? allowsIsolatedLicenseFixture)
         softwareLicense?.start()
-        if !licensedRuntimeRunning, !AppPreferences.isIsolated { openSoftwareLicense() }
+        if !licensedRuntimeRunning { presentFirstUseLicenseIfNeeded() }
 
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -433,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         installApplicationMenuItems()
-        softwareLicense?.revalidate()
+        softwareLicense?.checkAccessAndRefreshIfNeeded()
     }
 
     private func setupLinkedIslandPreviewService() {
@@ -774,7 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let pendingIslandShowURL { handleIslandCommand(pendingIslandShowURL) }
         } else {
             launchHooks.performLicenseLockdown(self)
-            if !AppPreferences.isIsolated { openSoftwareLicense() }
+            presentFirstUseLicenseIfNeeded()
         }
     }
 
@@ -1085,7 +1086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleNotch() {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         if let w = notchWindow {
             if w.isVisible {
                 AppSwitcher.shared.cancelSwitch()
@@ -1131,7 +1132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showIsland(preferMouseScreen: Bool, hidePeers: Bool) {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         guard let window = notchWindow else { return }
         hasExplicitIslandVisibilityRequest = true
         AppSwitcher.shared.cancelSwitch()
@@ -1234,7 +1235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showIntegrationSetup(focusing agent: AgentType?) {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         let request = agent.map { IntegrationSetupFocusRequest(agent: $0) }
         if let window = integrationWindow, window.isVisible {
             if let request {
@@ -1329,7 +1330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 恢复旧系统窗口不应盖住首次接入引导；明确菜单操作直接走 openPreferences。
     func routeSettingsScene() {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         guard !integrationSetupManager.rows.isEmpty, !integrationSetupManager.isRefreshing,
               !integrationSetupManager.hasUnpresentedReminder, integrationWindow?.isVisible != true else { return }
         openPreferences()
@@ -1420,9 +1421,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func openSoftwareLicense() {
+        if let present = launchHooks.presentSoftwareLicense { present(self); return }
         AppPreferences.defaults.set(PreferencesRouting.licensePaneValue, forKey: PreferencesRouting.pendingPaneSelectionKey)
         openPreferences()
         NotificationCenter.default.post(name: .xislandShowLicensePane, object: nil)
+    }
+
+    private func presentFirstUseLicenseIfNeeded() {
+        guard softwareLicense?.isKnownFirstUse == true,
+              !AppPreferences.isIsolated || launchHooks.presentSoftwareLicense != nil else { return }
+        openSoftwareLicense()
     }
 
     /// Apply the resolved color scheme to the notch window.

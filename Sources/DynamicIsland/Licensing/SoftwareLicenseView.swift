@@ -6,6 +6,7 @@ struct SoftwareLicenseView: View {
     @Environment(\.softwareLicenseController) private var controller
     @State private var code = ""
     @State private var confirmsDeactivation = false
+    @State private var isRebinding = false
 
     private var isChinese: Bool { L10n.isChinese }
     private var locale: String { isChinese ? "zh" : "en" }
@@ -14,16 +15,23 @@ struct SoftwareLicenseView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text(isChinese ? "XIsland 软件授权" : "XIsland Software License")
                 .font(.title2.bold())
-            Text(isChinese
-                 ? "完整试用 14 天。可选一个月、一年或永久激活，每份授权最多同时使用 3 台设备。"
-                 : "Try all features for 14 days. Choose 1 month, 1 year, or Lifetime access for up to 3 devices.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if controller?.presentationMode == .setup || controller?.presentationMode == .trial {
+                Text(isChinese
+                     ? "完整试用 14 天。可选一个月、一年或永久激活，每份授权最多同时使用 3 台设备。"
+                     : "Try all features for 14 days. Choose 1 month, 1 year, or Lifetime access for up to 3 devices.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
 
             if let controller {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(statusTitle(controller.state), systemImage: controller.allowsAccess ? "checkmark.shield.fill" : "lock.shield")
+                    Label(statusTitle(controller), systemImage: controller.allowsAccess ? "checkmark.shield.fill" : "lock.shield")
                         .font(.headline)
+                    if controller.presentationMode == .recovering {
+                        Text(isChinese ? "正在后台自动验证，恢复后会继续运行。本地数据已保留。"
+                             : "Verification will retry automatically. Features resume when access is restored. Your local data is retained.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     if case .active(let payload) = controller.state {
                         if payload.kind == .lifetime {
                             // 永久授权没有到期日；expiresAt 只是离线凭证的刷新周期，
@@ -40,7 +48,8 @@ struct SoftwareLicenseView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if let error = controller.lastError {
+                    if showsActivationForm(controller) || controller.presentationMode == .unavailable,
+                       let error = controller.lastError {
                         Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
                     }
                 }
@@ -48,19 +57,23 @@ struct SoftwareLicenseView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
 
-                HStack {
-                    TextField(isChinese ? "输入此软件的激活码" : "Enter the activation code for this product", text: $code)
-                        .textFieldStyle(.roundedBorder)
-                        .accessibilityIdentifier("xisland.license.code")
-                        .onSubmit { activate(controller) }
-                    Button(isChinese ? "激活" : "Activate") { activate(controller) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(controller.isBusy || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if showsActivationForm(controller) {
+                    HStack {
+                        TextField(isChinese ? "输入此软件的激活码" : "Enter the activation code for this product", text: $code)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityIdentifier("xisland.license.code")
+                            .onSubmit { activate(controller) }
+                        Button(isChinese ? "激活" : "Activate") { activate(controller) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(controller.isBusy || code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } else if controller.offersRebinding {
+                    Button(isChinese ? "重新绑定…" : "Bind this device again…") { isRebinding = true }
+                        .accessibilityIdentifier("xisland.license.rebind")
+                        .disabled(controller.isBusy)
                 }
                 HStack(spacing: 12) {
-                    Button(isChinese ? "联网核验" : "Verify online") { controller.revalidate() }
-                        .disabled(controller.isBusy)
-                    if case .needsConnection = controller.state {
+                    if controller.isKnownFirstUse {
                         Button(isChinese ? "开启 14 天试用" : "Start 14-day trial") {
                             Task { await controller.requestTrial() }
                         }.disabled(controller.isBusy)
@@ -70,7 +83,9 @@ struct SoftwareLicenseView: View {
                             confirmsDeactivation = true
                         }.disabled(controller.isBusy)
                     }
-                    if controller.isBusy { ProgressView().controlSize(.small) }
+                    if controller.isBusy, controller.presentationMode != .licensed {
+                        ProgressView().controlSize(.small)
+                    }
                 }
             } else {
                 Text(isChinese ? "此隔离测试窗口未连接授权服务。" : "Licensing is disconnected in this isolated test window.")
@@ -78,13 +93,20 @@ struct SoftwareLicenseView: View {
             }
 
             HStack(spacing: 16) {
-                Link(isChinese ? "购买 / 续费" : "Buy / Renew", destination: URL(string: "https://www.imagentx.top/\(locale)/products/xisland#pricing")!)
-                Link(isChinese ? "管理设备与激活码" : "Manage devices and licenses", destination: URL(string: "https://www.imagentx.top/\(locale)/account#software-licenses")!)
+                if let controller, showsActivationForm(controller) {
+                    Link(isChinese ? "购买 / 续费" : "Buy / Renew", destination: URL(string: "https://www.imagentx.top/\(locale)/products/xisland#pricing")!)
+                }
+                Link(isChinese ? "管理设备" : "Manage devices", destination: URL(string: "https://www.imagentx.top/\(locale)/account#software-licenses")!)
             }
-            Text(isChinese
-                 ? "首次试用、激活和解绑需要联网。到期后保留购买、激活及历史导出，不删除已有数据。"
-                 : "Starting a trial, activation, and deactivation require a connection. When access expires, purchase, activation, and history export remain available; your data is retained.")
-                .font(.caption).foregroundStyle(.secondary)
+            if let controller, showsActivationForm(controller) {
+                Text(isChinese
+                     ? "首次试用、激活和解绑需要联网。已绑定设备会自动验证，无需重复输入激活码；本地数据始终保留。"
+                     : "Starting a trial, activation, and deactivation require a connection. Bound devices verify automatically without re-entering a code. Local data is retained.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of: controller?.presentationMode) { _, mode in
+            if mode == .licensed { isRebinding = false; code = "" }
         }
         .confirmationDialog(isChinese ? "解绑本机后，XIsland 将停止运行主要功能。" : "Deactivating this device will stop XIsland's main features.", isPresented: $confirmsDeactivation) {
             Button(isChinese ? "解绑本机" : "Deactivate this device", role: .destructive) {
@@ -92,6 +114,16 @@ struct SoftwareLicenseView: View {
             }
             Button(isChinese ? "取消" : "Cancel", role: .cancel) { }
         }
+    }
+
+    private func showsActivationForm(_ controller: SoftwareLicenseController) -> Bool {
+        Self.showsActivationForm(mode: controller.presentationMode,
+                                 offersRebinding: controller.offersRebinding, requestedRebinding: isRebinding)
+    }
+
+    static func showsActivationForm(mode: SoftwareLicenseController.PresentationMode,
+                                    offersRebinding: Bool, requestedRebinding: Bool) -> Bool {
+        mode == .setup || mode == .trial || (requestedRebinding && offersRebinding)
     }
 
     private func activate(_ controller: SoftwareLicenseController) {
@@ -106,12 +138,15 @@ struct SoftwareLicenseView: View {
         )
     }
 
-    private func statusTitle(_ state: SoftwareLicenseState) -> String {
-        switch state {
+    private func statusTitle(_ controller: SoftwareLicenseController) -> String {
+        if controller.presentationMode == .recovering {
+            return isChinese ? "正在自动恢复授权" : "Restoring license access automatically"
+        }
+        switch controller.state {
         case .unconfigured: return isChinese ? "此版本尚未配置授权" : "This build is not configured for licensing"
         case .needsConnection: return isChinese ? "请联网开启试用或输入激活码" : "Connect to start a trial or enter your activation code"
-        case .expired: return isChinese ? "使用期限已到，请联网核验或续费" : "Access expired. Verify online or renew"
-        case .blocked: return isChinese ? "授权暂不可用，请重新激活" : "License unavailable. Please activate again"
+        case .expired: return isChinese ? "授权暂不可用" : "License access is unavailable"
+        case .blocked: return isChinese ? "授权暂不可用" : "License access is unavailable"
         case .active(let payload):
             switch payload.kind {
             case .trial: return isChinese ? "14 天试用中" : "14-day trial active"

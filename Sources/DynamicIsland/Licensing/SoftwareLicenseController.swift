@@ -7,11 +7,18 @@ import SwiftUI
 @MainActor
 @Observable
 final class SoftwareLicenseController {
+    enum PresentationMode: Equatable { case setup, trial, licensed, recovering, rebind, unavailable }
+
     private(set) var state: SoftwareLicenseState
     private(set) var lastError: String?
     private(set) var isBusy = false
+    private(set) var hasStoredAuthorization: Bool
+    private(set) var canRecoverAuthorizationAutomatically: Bool
     @ObservationIgnored var onAccessChange: ((Bool) -> Void)?
     @ObservationIgnored private let session: SoftwareLicenseSession?
+    @ObservationIgnored private let clock: () -> Date
+    @ObservationIgnored private let workspaceNotifications: NotificationCenter
+    @ObservationIgnored private var hasHadAuthorization: Bool
     @ObservationIgnored private var heartbeat: Timer?
     @ObservationIgnored private var deadlineTimer: Timer?
     @ObservationIgnored private var wakeObserver: NSObjectProtocol?
@@ -20,16 +27,39 @@ final class SoftwareLicenseController {
     @ObservationIgnored private var isStopped = false
     @ObservationIgnored private var lastOnlineCheck = Date.distantPast
     private let refreshInterval: TimeInterval = 15 * 60
+    private let recoveryInterval: TimeInterval = 60
 
     var allowsAccess: Bool { state.allowsAccess }
+    var isKnownFirstUse: Bool {
+        state == .needsConnection && !hasStoredAuthorization && !hasHadAuthorization
+            && !canRecoverAuthorizationAutomatically
+    }
+    var offersRebinding: Bool {
+        guard session != nil, !allowsAccess, !isKnownFirstUse else { return false }
+        if case .blocked = state { return true }
+        return state != .unconfigured && !canRecoverAuthorizationAutomatically
+    }
+    var presentationMode: PresentationMode {
+        if case .active(let payload) = state { return payload.kind == .trial ? .trial : .licensed }
+        if isKnownFirstUse { return .setup }
+        if canRecoverAuthorizationAutomatically { return .recovering }
+        return offersRebinding ? .rebind : .unavailable
+    }
 
-    init(session: SoftwareLicenseSession) {
+    init(session: SoftwareLicenseSession, clock: @escaping () -> Date = Date.init,
+         workspaceNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         self.session = session
+        self.clock = clock
+        self.workspaceNotifications = workspaceNotifications
         self.state = session.state
         self.lastError = session.lastError
+        self.hasStoredAuthorization = session.hasStoredAuthorization
+        self.canRecoverAuthorizationAutomatically = session.canRecoverAuthorizationAutomatically
+        self.hasHadAuthorization = session.hasStoredAuthorization
         session.onStateChange = { [weak self] state in
             guard let self, !self.isStopped else { return }
             self.state = state
+            self.synchronizeRecoveryState()
             self.lastError = self.session?.lastError
             self.scheduleDeadline()
             self.onAccessChange?(state.allowsAccess)
@@ -38,6 +68,11 @@ final class SoftwareLicenseController {
 
     private init(error: String) {
         session = nil
+        clock = Date.init
+        workspaceNotifications = NSWorkspace.shared.notificationCenter
+        hasStoredAuthorization = false
+        canRecoverAuthorizationAutomatically = false
+        hasHadAuthorization = false
         state = .blocked(error)
         lastError = error
     }
@@ -75,7 +110,7 @@ final class SoftwareLicenseController {
         }
         RunLoop.main.add(timer, forMode: .common)
         heartbeat = timer
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        wakeObserver = workspaceNotifications.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.revalidate() }
@@ -95,7 +130,7 @@ final class SoftwareLicenseController {
         requestTask = nil
         isBusy = false
         if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            workspaceNotifications.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
     }
@@ -106,19 +141,20 @@ final class SoftwareLicenseController {
         synchronizeState()
     }
 
-    private func checkAccessAndRefreshIfNeeded() {
-        checkAccess()
-        if Date().timeIntervalSince(lastOnlineCheck) >= refreshInterval { revalidate() }
+    func checkAccessAndRefreshIfNeeded() {
+        checkAccess(now: clock())
+        let interval = !allowsAccess && canRecoverAuthorizationAutomatically ? recoveryInterval : refreshInterval
+        if clock().timeIntervalSince(lastOnlineCheck) >= interval { revalidate() }
     }
 
     func revalidate() {
         guard !isStopped else { return }
-        checkAccess()
+        checkAccess(now: clock())
         guard !isBusy, let session else { return }
         isBusy = true
         requestGeneration &+= 1
         let generation = requestGeneration
-        lastOnlineCheck = Date()
+        lastOnlineCheck = clock()
         requestTask = Task { [weak self] in
             await session.start()
             guard let self, !self.isStopped, self.requestGeneration == generation else { return }
@@ -161,16 +197,24 @@ final class SoftwareLicenseController {
     private func synchronizeState(operationError: String? = nil) {
         guard !isStopped, let session else { return }
         state = session.state
+        synchronizeRecoveryState()
         lastError = operationError ?? session.lastError
         scheduleDeadline()
         onAccessChange?(state.allowsAccess)
+    }
+
+    private func synchronizeRecoveryState() {
+        guard let session else { return }
+        hasStoredAuthorization = session.hasStoredAuthorization
+        canRecoverAuthorizationAutomatically = session.canRecoverAuthorizationAutomatically
+        hasHadAuthorization = hasHadAuthorization || hasStoredAuthorization
     }
 
     private func scheduleDeadline() {
         deadlineTimer?.invalidate()
         deadlineTimer = nil
         guard !isStopped, let session, let deadline = session.nextDeadline else { return }
-        let interval = max(0.01, deadline.timeIntervalSince(session.effectiveNow()))
+        let interval = max(0.01, deadline.timeIntervalSince(session.effectiveNow(now: clock())))
         let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in self?.checkAccess() }
         }
