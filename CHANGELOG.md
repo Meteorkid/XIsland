@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.3.11 (2026-12-10)
+
+### 精准窗口与会话跳转
+
+- 修复 Codex 桌面端（`com.openai.codex`）因校验已过时的 `~/.codex/session_index.jsonl` 导致 `codex://threads/<id>` 被误拦截的问题，现直接通过线程深链接精准跳到对应会话。
+- 为多窗口桌面客户端（Antigravity、VS Code、Trae、Windsurf、Zed、Claude Desktop 降级路径、豆包工作等）新增按工作区目录名置顶唯一匹配窗口的 AX 定位，并在点击会话行前先置顶其所在窗口，避免多窗口场景下切到无关窗口。
+- 扩展桌面宿主防终端环境变量污染范围至 Claude Desktop、豆包工作与 WorkBuddy，避免从终端/tmux 启动时误跳旧终端标签页。
+
+详细内容见 [2.3.11 更新说明](docs/releases/2.3.11.md)。
+
 ## v2.3.10 (2026-12-10)
 
 ### 窗口跳转与桌面端适配
