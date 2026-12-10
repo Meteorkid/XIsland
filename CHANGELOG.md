@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.3.10 (2026-12-10)
+
+### 窗口跳转与桌面端适配
+
+- 修复 Antigravity 桌面端继承残留终端环境变量（如 `ITERM_SESSION_ID`）导致点击会话误跳终端并报 `targetNotFound` 的问题，同时支持无工作区目录的 Antigravity 对话前置应用与按标题定位（`agy` CLI 在真实终端内仍正常跳回终端）。
+- 补齐 Codex 桌面端（`com.openai.codex`）防终端/tmux 环境变量污染，避免从终端启动的 Codex 桌面端被误判为终端会话。
+- 新增豆包工作（`Doubao.app` / `DoubaoWork.app`）点击卡片前置应用与 AX 按标题定位支持。
+
+详细内容见 [2.3.10 更新说明](docs/releases/2.3.10.md)。
+
 ## v2.3.9 (2026-12-06)
 
 ### 授权体验
