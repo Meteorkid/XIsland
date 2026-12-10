@@ -252,18 +252,6 @@ enum TerminalJumpManager {
         }
     }
 
-    /// Codex 的 deeplink 只对本机存在的 thread 有效；索引缺失时放行，交给客户端判断。
-    /// 也遵循官方 `CODEX_HOME`，否则自定义配置目录的用户会被错误降级为打开项目。
-    private static func codexThreadExists(_ id: String) -> Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let override = (ProcessInfo.processInfo.environment["CODEX_HOME"] ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let directory = override.hasPrefix("/") ? URL(fileURLWithPath: override) : home.appendingPathComponent(".codex")
-        let url = directory.appendingPathComponent("session_index.jsonl")
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return true }
-        return text.contains(id)
-    }
-
     static func snapshot(_ session: AgentSession) -> SessionSnapshot {
         SessionSnapshot(id: session.id, agentType: session.agentType, terminal: session.terminal,
                         workingDirectory: session.workingDirectory, termSessionId: session.termSessionId,
@@ -331,14 +319,9 @@ enum TerminalJumpManager {
         case .codex:
             guard snap.agentType == .codex, let id = nativeID(snap.id, prefix: "codex-"),
                   UUID(uuidString: id) != nil, id.count == 36 else { return .failure(.missingIdentity) }
-            // codex://threads/<id> 只对本机存在的 thread 有效，否则 ChatGPT 会显示
-            // 「Chat unavailable on this computer」。先用本地索引校验，再决定是否跳转。
-            guard codexThreadExists(id) else {
-                if !snap.workingDirectory.isEmpty {
-                    return .project(.codex, URL(fileURLWithPath: snap.workingDirectory), snap.title)
-                }
-                return .failure(.targetNotFound)
-            }
+            // `codex://threads/<id>` 是唯一能精确定位 thread 的入口。本地
+            // `session_index.jsonl` 已落后于桌面端 sqlite 状态库；拿它当硬门槛
+            // 会把新会话错误降级成「打开项目」，因此只校验 UUID 形态，交由客户端定位。
             return conversation(app: app, host: "threads", id: id)
         case .workBuddy:
             guard snap.agentType == .workBuddy, snap.id.hasPrefix("workbuddy-"),
@@ -490,6 +473,11 @@ enum TerminalJumpManager {
             // 表现为“窗口被搬到当前位置”。空选项交给系统切换到该应用窗口所在的桌面。
             if let running = resolved.running {
                 running.activate(options: [])
+                // 多窗口 IDE（Antigravity / VS Code / Trae / Zed 等）按工作区目录名先置顶对应窗口，
+                // 再在窗口内按标题定位会话行，避免只唤醒上次聚焦的无关窗口。
+                if let workspaceName = url?.lastPathComponent, !workspaceName.isEmpty {
+                    _ = AXConversationFocus.raiseWindow(matchingWorkspaceName: workspaceName, in: running)
+                }
                 // 进一步尝试在界面里点开对应会话；Electron 客户端可能在前置后
                 // 才把侧栏行挂进 AX 树，所以在 notFound 时短暂重试两次。歧义
                 // 不重试：同名行出现多次时绝不能靠时间差点中其中一个。

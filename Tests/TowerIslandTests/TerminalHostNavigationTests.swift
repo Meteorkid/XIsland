@@ -86,6 +86,27 @@ final class TerminalHostNavigationTests: XCTestCase {
         XCTAssertNil(message.termSessionId)
     }
 
+    func testClaudeDesktopBundleSkipsInheritedITermAndTmuxEnv() {
+        let env = [
+            "__CFBundleIdentifier": "com.anthropic.claudefordesktop",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:11111111-2222-4333-8444-555555555555",
+            "TMUX_PANE": "%2",
+        ]
+        var message = DIBridge.buildSessionStart(
+            sessionId: "claude-11111111-2222-4333-8444-555555555555",
+            agentType: "claude_code",
+            data: ["cwd": "/tmp/project"],
+            environment: env
+        )
+        XCTAssertEqual(message.terminal, "Claude Desktop")
+        XCTAssertNil(message.termSessionId)
+
+        DIBridge.enrichProcessContext(&message, environment: env)
+        XCTAssertNil(message.hostTermSessionId)
+        XCTAssertNil(message.termSessionId)
+    }
+
     // MARK: - Ghostty
 
     func testGhosttyScriptUsesTTYThenFallsBackToWorkingDirectory() {

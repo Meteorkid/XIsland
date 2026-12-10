@@ -12,20 +12,26 @@ final class SessionJumpRoutingTests: XCTestCase {
     }
 
     func testCodexUsesConversationIDRatherThanSharedDirectoryOrCapturedWindow() throws {
-        // 用官方 CODEX_HOME 指向临时索引；否则本机已有的索引会把测试线程降级成打开项目。
-        let codexHome = FileManager.default.temporaryDirectory
-            .appendingPathComponent("xisland-codex-home-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: codexHome) }
-        try "{\"id\":\"\(thread)\"}\n".write(
-            to: codexHome.appendingPathComponent("session_index.jsonl"), atomically: true, encoding: .utf8)
-        setenv("CODEX_HOME", codexHome.path, 1)
-        defer { unsetenv("CODEX_HOME") }
-
         let first = TerminalJumpManager.plan(for: snapshot("codex-" + thread))
         XCTAssertEqual(first, .conversation(.codex, URL(string: "codex://threads/" + thread)!))
         let second = TerminalJumpManager.plan(for: snapshot("codex-AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"))
         XCTAssertNotEqual(first, second)
+    }
+
+    /// 回归：Codex 桌面端已迁至 sqlite 状态库，`session_index.jsonl` 陈旧或缺失当前会话时，
+    /// 仍必须直接走 `codex://threads/<id>`，不能降级成「打开项目」。
+    func testCodexThreadMissingFromStaleCLIIndexStillUsesDeepLink() throws {
+        let codexHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xisland-codex-stale-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: codexHome) }
+        try "{\"id\":\"01a216a3-0dc1-7d31-9a72-27ae0e55e764\"}\n".write(
+            to: codexHome.appendingPathComponent("session_index.jsonl"), atomically: true, encoding: .utf8)
+        setenv("CODEX_HOME", codexHome.path, 1)
+        defer { unsetenv("CODEX_HOME") }
+
+        XCTAssertEqual(TerminalJumpManager.plan(for: snapshot("codex-" + thread)),
+                       .conversation(.codex, URL(string: "codex://threads/" + thread)!))
     }
 
     func testCodexRejectsFallbackHashesAndMalformedConversationIDs() {

@@ -483,11 +483,25 @@ struct DIBridge {
 
     private static func isDesktopGUIHost(message: DIMessage, environment: [String: String]) -> Bool {
         let bundle = environment["__CFBundleIdentifier"]?.lowercased()
-        if bundle == "com.google.antigravity" || bundle == "com.openai.codex" {
+        let guiBundles: Set<String> = [
+            "com.google.antigravity",
+            "com.openai.codex",
+            "com.anthropic.claudefordesktop",
+            "com.bot.pc.doubao",
+            "com.tencent.workbuddy.mac",
+        ]
+        if let bundle, guiBundles.contains(bundle) {
             return true
         }
         let terminal = message.terminal?.lowercased()
-        if terminal == "antigravity" || terminal == "codex" {
+        let guiTerminals: Set<String> = [
+            "antigravity",
+            "codex",
+            "claude desktop",
+            "doubao work",
+            "workbuddy",
+        ]
+        if let terminal, guiTerminals.contains(terminal) {
             return true
         }
         return false
