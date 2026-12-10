@@ -65,6 +65,27 @@ final class TerminalHostNavigationTests: XCTestCase {
                        .terminal(.appleTerminalTTY("tty:/dev/ttys004")))
     }
 
+    func testCodexDesktopBundleWinsOverInheritedITermAndTmuxEnv() {
+        let env = [
+            "__CFBundleIdentifier": "com.openai.codex",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:11111111-2222-4333-8444-555555555555",
+            "TMUX_PANE": "%1",
+        ]
+        var message = DIBridge.buildSessionStart(
+            sessionId: "codex-11111111-2222-4333-8444-555555555555",
+            agentType: "codex",
+            data: ["cwd": "/tmp/project"],
+            environment: env
+        )
+        XCTAssertEqual(message.terminal, "Codex")
+        XCTAssertNil(message.termSessionId)
+
+        DIBridge.enrichProcessContext(&message, environment: env)
+        XCTAssertNil(message.hostTermSessionId)
+        XCTAssertNil(message.termSessionId)
+    }
+
     // MARK: - Ghostty
 
     func testGhosttyScriptUsesTTYThenFallsBackToWorkingDirectory() {

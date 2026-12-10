@@ -103,4 +103,33 @@ final class AntigravityHookAdapterTests: XCTestCase {
             hookType: "Notification", stdinData: base
         ))
     }
+
+    func testDesktopAppHostSetsTerminalAndSkipsStaleTerminalEnv() throws {
+        let env = [
+            "__CFBundleIdentifier": "com.google.antigravity",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:D66E1442-0262-49C9-BA60-D17E809A19BE",
+            "TERM_SESSION_ID": "w0t0p0:D66E1442-0262-49C9-BA60-D17E809A19BE",
+        ]
+        var message = try AntigravityHookAdapter.normalize(
+            hookType: "SessionStart", stdinData: base, environment: env
+        )
+        XCTAssertEqual(message.terminal, "Antigravity")
+
+        DIBridge.enrichProcessContext(&message, environment: env)
+        XCTAssertNil(message.hostTermSessionId)
+        XCTAssertNil(message.termSessionId)
+    }
+
+    func testCLIHostInITermDoesNotForceDesktopTerminal() throws {
+        let env = [
+            "__CFBundleIdentifier": "com.googlecode.iterm2",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:11111111-2222-4333-8444-555555555555",
+        ]
+        let message = try AntigravityHookAdapter.normalize(
+            hookType: "SessionStart", stdinData: base, environment: env
+        )
+        XCTAssertNil(message.terminal)
+    }
 }

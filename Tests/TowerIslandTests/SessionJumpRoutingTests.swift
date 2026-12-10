@@ -47,6 +47,69 @@ final class SessionJumpRoutingTests: XCTestCase {
             terminal: "unknown-client")), .failure(.unavailable))
     }
 
+    func testAntigravityDesktopIgnoresStaleHostTerminalAndAllowsEmptyWorkspace() {
+        let staleHost = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-1",
+            agentType: .antigravity,
+            terminal: "",
+            workingDirectory: "/tmp/same-project",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "修复跳转",
+            hostTermSessionId: "iterm:w0t0p0:" + thread
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: staleHost),
+            .project(.antigravity, URL(fileURLWithPath: "/tmp/same-project"), "修复跳转")
+        )
+
+        let noWorkspace = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-2",
+            agentType: .antigravity,
+            terminal: "Antigravity",
+            workingDirectory: "",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "纯对话"
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: noWorkspace),
+            .project(.antigravity, nil, "纯对话")
+        )
+
+        // agy CLI 在真实终端中运行时（带 terminal 或 tty termSessionId）仍应跳回终端标签页。
+        let cliInITerm = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-3",
+            agentType: .antigravity,
+            terminal: "iTerm2",
+            workingDirectory: "/tmp/same-project",
+            termSessionId: "tty:/dev/ttys004",
+            windowNumber: nil,
+            title: "CLI 会话",
+            hostTermSessionId: "iterm:w0t0p0:" + thread
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: cliInITerm),
+            .terminal(.iTerm(id: "iterm:w0t0p0:" + thread))
+        )
+    }
+
+    func testDoubaoWorkRaisesDesktopApplicationWithoutWorkspace() {
+        let session = TerminalJumpManager.SessionSnapshot(
+            id: "doubao-a1b2c3d4",
+            agentType: .doubaoWork,
+            terminal: "",
+            workingDirectory: "",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "整理周报"
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: session),
+            .project(.doubaoWork, nil, "整理周报")
+        )
+    }
+
     func testClaudeDesktopRequiresItsOwnLocalSessionMapping() throws {
         let support = FileManager.default.temporaryDirectory
             .appendingPathComponent("xisland-claude-plan-\(UUID().uuidString)", isDirectory: true)

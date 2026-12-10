@@ -8,7 +8,11 @@ import DIShared
 /// `Stop` 带 `terminationReason` 与 `fullyIdle`。官方没有 SessionEnd，
 /// 因此 Stop 只标「完成未确认」，不冒充会话结束。
 enum AntigravityHookAdapter {
-    static func normalize(hookType: String, stdinData: [String: Any]?) throws -> DIMessage {
+    static func normalize(
+        hookType: String,
+        stdinData: [String: Any]?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> DIMessage {
         guard let data = stdinData, JSONSerialization.isValidJSONObject(data) else {
             throw DIBridge.NativePayloadError.invalidField("payload")
         }
@@ -27,6 +31,11 @@ enum AntigravityHookAdapter {
         message.agentType = "antigravity"
         message.nativeEvent = hookType
         message.statusIsAssistantReply = false
+        // Antigravity 桌面客户端通过 __CFBundleIdentifier 标识自身；从终端启动时可能继承
+        // 旧的 TERM_PROGRAM / ITERM_SESSION_ID，必须明确记为 Antigravity，避免误跳终端。
+        if environment["__CFBundleIdentifier"]?.lowercased() == "com.google.antigravity" {
+            message.terminal = "Antigravity"
+        }
         if let paths = data["workspacePaths"] as? [String],
            let first = paths.first, first.hasPrefix("/") {
             message.workingDir = first

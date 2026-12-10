@@ -17,6 +17,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
     case traeWorkCn = "TRAE SOLO CN"
     case codex = "Codex"
     case workBuddy = "WorkBuddy"
+    case doubaoWork = "Doubao Work"
     /// Claude Desktop 的 Code / Cowork 标签页；不是终端，也不应该作为
     /// Claude Code CLI 的默认宿主。
     case claudeDesktop = "Claude Desktop"
@@ -45,6 +46,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .traeWorkCn: ["cn.trae.solo.app"]
         case .codex: ["com.openai.codex"]
         case .workBuddy: ["com.tencent.workbuddy.mac"]
+        case .doubaoWork: ["com.bot.pc.doubao"]
         case .claudeDesktop: ["com.anthropic.claudefordesktop"]
         case .wezTerm: ["org.wezfurlong.wezterm"]
         case .zellij: ["no.bundle.id.zellij"] // multiplexer, runs inside another terminal
@@ -77,6 +79,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .traeWorkCn: ["trae work cn", "trae solo cn", "trae-work-cn", "trae-solo-cn", "traeworkcn", "traesolocn", "trae aicc", "trae-aicc"]
         case .codex: ["codex"]
         case .workBuddy: ["workbuddy", "work-buddy"]
+        case .doubaoWork: ["doubao work", "doubao_work", "doubao-work", "doubaowork", "doubao", "豆包", "豆包工作"]
         case .claudeDesktop: ["claude desktop", "claude.app"]
         case .wezTerm: ["wezterm"]
         case .zellij: ["zellij"]
@@ -109,6 +112,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         if lower.contains("wezterm") { return .wezTerm }
         if lower.contains("zellij") { return .zellij }
         if lower.contains("antigravity") { return .antigravity }
+        if lower.contains("doubao") || lower.contains("豆包") { return .doubaoWork }
         if lower.contains("hyper") { return .hyper }
         if lower.contains("zed") { return .zed }
         if lower.contains("cmux") { return .cmux }
@@ -149,6 +153,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .antigravity: return .antigravity
         case .codex: return .codex
         case .workBuddy: return .workBuddy
+        case .doubaoWork: return .doubaoWork
         case .copilot: return .vscode
         case .windsurf: return .windsurf
         case .zed: return .zed
@@ -157,8 +162,8 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .claudeCode, .geminiCli, .openCode, .droid, .qoder, .codeBuddy,
              .qwen, .kimi, .deepseek, .kiro, .amp, .pi, .hermes, .glm, .aider,
              .devin, .amazonQ, .tabnine, .cody, .cline, .`continue`, .copilotCli,
-             .rooCode, .pearai, .jetbrainsAi, .doubaoWork, .kiloCode:
-            // 豆包工作与 Kilo 没有已核实的会话级跳转链接，跳转目标交给会话上报的 terminal。
+             .rooCode, .pearai, .jetbrainsAi, .kiloCode:
+            // Kilo 没有已核实的会话级跳转链接，跳转目标交给会话上报的 terminal。
             return nil
         }
     }
@@ -200,8 +205,8 @@ enum SessionJumpPlan: Equatable {
     /// IDE 伴生扩展：只请求它显示已存在的终端/标签，不新建、不写内容。
     case companion(TerminalApp, URL)
     case terminal(TerminalSessionTarget)
-    /// 无会话级 deeplink 的客户端：打开项目目录并前置应用；title 用于尝试在界面里定位会话。
-    case project(TerminalApp, URL, String)
+    /// 无会话级 deeplink 的客户端：打开项目目录（若有）并前置应用；title 用于尝试在界面里定位会话。
+    case project(TerminalApp, URL?, String)
     case failure(SessionJumpResult)
 }
 
@@ -382,11 +387,14 @@ enum TerminalJumpManager {
             }
             guard !cwd.isEmpty else { return .failure(.missingIdentity) }
             return .project(app, URL(fileURLWithPath: cwd), snap.title)
-        case .trae, .traeCn, .traeWorkCn, .windsurf, .zed, .antigravity:
+        case .trae, .traeCn, .traeWorkCn, .windsurf, .zed:
             // 这些 IDE 只注册登录/文件 scheme，没有会话级 deeplink，也没有可脚本化的窗口定位。
             // 退化为打开会话所在目录并前置客户端，由用户在聊天列表中继续。
             guard !cwd.isEmpty else { return .failure(.missingIdentity) }
             return .project(app, URL(fileURLWithPath: cwd), snap.title)
+        case .antigravity, .doubaoWork:
+            // 无会话级 deeplink 且可能没有工作区目录；直接前置应用并尝试按标题定位。
+            return .project(app, cwd.isEmpty ? nil : URL(fileURLWithPath: cwd), snap.title)
         default:
             // 工作目录、窗口标题与曾经的前台窗口都不能唯一标识聊天或标签页。
             return .failure(.unavailable)
@@ -477,14 +485,10 @@ enum TerminalJumpManager {
                 }
             }
         case .project(let app, let url, let title):
-            guard let bundleID = app.bundleId,
-                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
-                completion(.applicationUnavailable); return
-            }
+            let resolved = resolveApplication(for: app)
             // 客户端已运行时只前置：不要传 .activateAllWindows，它会把窗口整体提到当前 Space，
             // 表现为“窗口被搬到当前位置”。空选项交给系统切换到该应用窗口所在的桌面。
-            if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
-               !running.isTerminated {
+            if let running = resolved.running {
                 running.activate(options: [])
                 // 进一步尝试在界面里点开对应会话；Electron 客户端可能在前置后
                 // 才把侧栏行挂进 AX 树，所以在 notFound 时短暂重试两次。歧义
@@ -509,10 +513,22 @@ enum TerminalJumpManager {
                 focusAttempt(0)
                 return
             }
-            NSWorkspace.shared.open([url], withApplicationAt: appURL,
-                                    configuration: NSWorkspace.OpenConfiguration()) { application, error in
-                DispatchQueue.main.async {
-                    completion(error == nil && application != nil ? .projectOpened : .applicationUnavailable)
+            guard let appURL = resolved.url else {
+                completion(.applicationUnavailable); return
+            }
+            if let url {
+                NSWorkspace.shared.open([url], withApplicationAt: appURL,
+                                        configuration: NSWorkspace.OpenConfiguration()) { application, error in
+                    DispatchQueue.main.async {
+                        completion(error == nil && application != nil ? .projectOpened : .applicationUnavailable)
+                    }
+                }
+            } else {
+                NSWorkspace.shared.openApplication(at: appURL,
+                                                   configuration: NSWorkspace.OpenConfiguration()) { application, error in
+                    DispatchQueue.main.async {
+                        completion(error == nil && application != nil ? .applicationRaised : .applicationUnavailable)
+                    }
                 }
             }
         case .terminal(let target):
@@ -527,6 +543,32 @@ enum TerminalJumpManager {
                 DispatchQueue.main.async { completion(result) }
             }
         }
+    }
+
+    /// 解析运行中或已安装的客户端。豆包工作独立端（DoubaoWork.app）未公布 bundle id，
+    /// 当标准 bundle id 未命中时按应用名回退查找。
+    private static func resolveApplication(for app: TerminalApp) -> (running: NSRunningApplication?, url: URL?) {
+        for bundleID in app.bundleIds {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .first { !$0.isTerminated }
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            if running != nil || url != nil {
+                return (running, url)
+            }
+        }
+        if app == .doubaoWork {
+            let running = NSWorkspace.shared.runningApplications.first {
+                !$0.isTerminated && $0.bundleURL?.deletingPathExtension().lastPathComponent == "DoubaoWork"
+            }
+            let candidates = [
+                URL(fileURLWithPath: "/Applications/DoubaoWork.app"),
+                FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Applications/DoubaoWork.app"),
+            ]
+            let url = candidates.first { FileManager.default.fileExists(atPath: $0.path) }
+            return (running, url)
+        }
+        return (nil, nil)
     }
 
     /// 保留初始化注入接口；hook 到达时的前台窗口并不能证明会话来自该窗口。
@@ -555,7 +597,12 @@ enum TerminalJumpManager {
                 if appFromTerminal == .cursor || appFromTerminal == .windsurf {
                     return appFromTerminal
                 }
-                if appFromTerminal == .terminal {
+                if snap.agentType == .antigravity, snap.terminal.isEmpty, (snap.termSessionId ?? "").isEmpty {
+            // Antigravity 桌面端无控制终端；历史或未带 terminal 的会话不能被残留的 hostTermSessionId 劫持到终端。
+            return .antigravity
+        }
+
+        if appFromTerminal == .terminal {
                     if let termSessionId = snap.termSessionId, !termSessionId.isEmpty {
                         return .terminal
                     }
@@ -580,6 +627,11 @@ enum TerminalJumpManager {
                 return appFromTerminal
             }
             return .trae
+        }
+
+        if snap.agentType == .antigravity, snap.terminal.isEmpty, (snap.termSessionId ?? "").isEmpty {
+            // Antigravity 桌面端无控制终端；历史或未带 terminal 的会话不能被残留的 hostTermSessionId 劫持到终端。
+            return .antigravity
         }
 
         if appFromTerminal == .terminal {

@@ -447,11 +447,19 @@ struct DIBridge {
 
     /// Record process identity while the process is alive. Resolving TTY later
     /// from a stored PID would race PID reuse and could focus an unrelated tab.
-    static func enrichProcessContext(_ message: inout DIMessage) {
+    static func enrichProcessContext(
+        _ message: inout DIMessage,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
         if message.processId == nil { message.processId = getppid() }
         guard message.type == .sessionStart else { return }
 
-        let environment = ProcessInfo.processInfo.environment
+        // GUI 桌面客户端（如 Antigravity App）若从终端启动，会继承已失效的
+        // ITERM_SESSION_ID / TERM_SESSION_ID；跳过采集，避免跳转被误路由到旧终端标签页。
+        if isDesktopGUIHost(message: message, environment: environment) {
+            return
+        }
+
         let tmuxPresent = (environment["TMUX_PANE"] ?? "").hasPrefix("%")
         let treeTTY = tmuxPresent ? nil : ProcessTreeResolver.controllingTTY(startingAt: getppid())
         let tty = currentControllingTTY ?? treeTTY
@@ -471,6 +479,18 @@ struct DIBridge {
            (current.isEmpty || current.hasPrefix("ts:") || current.hasPrefix("tty:")) {
             message.termSessionId = "tty:\(tty)"
         }
+    }
+
+    private static func isDesktopGUIHost(message: DIMessage, environment: [String: String]) -> Bool {
+        let bundle = environment["__CFBundleIdentifier"]?.lowercased()
+        if bundle == "com.google.antigravity" || bundle == "com.openai.codex" {
+            return true
+        }
+        let terminal = message.terminal?.lowercased()
+        if terminal == "antigravity" || terminal == "codex" {
+            return true
+        }
+        return false
     }
 
     /// `$TMUX` is `<socket>,<pid>,<index>`. Only the socket is useful to the
@@ -880,12 +900,16 @@ struct DIBridge {
         return msg
     }
 
-    static func buildSessionStart(sessionId: String, agentType: String, data: [String: Any]?) -> DIMessage {
+    static func buildSessionStart(
+        sessionId: String,
+        agentType: String,
+        data: [String: Any]?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> DIMessage {
         var msg = DIMessage(type: .sessionStart, sessionId: sessionId)
         msg.agentType = agentType
 
         // 空字符串视同缺失：否则 ?? 链会被空串截断，TERM_PROGRAM 永远用不上。
-        let environment = ProcessInfo.processInfo.environment
         let terminalFromData = data?["terminal"] as? String
         let termProgram = environment["TERM_PROGRAM"]
         let bundleID = environment["__CFBundleIdentifier"]
@@ -895,11 +919,12 @@ struct DIBridge {
         let tmuxHostName = termProgram?.lowercased() == "tmux"
             ? bundleID.map(terminalName(forBundleID:))
             : nil
-        // Claude Desktop 的 Code/Cowork 标签页可能给内嵌 CLI 留下一个通用
-        // TERM_PROGRAM（例如 Apple_Terminal），但宿主 bundle id 是可靠的。
-        // 必须在 termProgram 之前判断，否则会被误判成普通终端。
+        // 桌面客户端（Claude Desktop / Codex Desktop）可能继承启动终端留下的
+        // TERM_PROGRAM 或 ITERM_SESSION_ID，但宿主 bundle id 是可靠的，必须在
+        // termProgram 之前判断，否则会被误判成普通终端。
         let desktopHostName: String? = {
             if bundleID?.lowercased() == "com.anthropic.claudefordesktop" { return "Claude Desktop" }
+            if bundleID?.lowercased() == "com.openai.codex" { return "Codex" }
             if let host = environment["CLAUDE_CODE_HOST_SESSION_ID"], !host.isEmpty { return "Claude Desktop" }
             return nil
         }()
@@ -910,8 +935,10 @@ struct DIBridge {
             ?? bundleID.map(terminalName(forBundleID:))
             ?? "Terminal"
 
-        let termSession = currentTermSessionId
-        if !termSession.isEmpty { msg.termSessionId = termSession }
+        if !isDesktopGUIHost(message: msg, environment: environment) {
+            let termSession = resolveTermSessionId(environment: environment, tty: currentControllingTTY)
+            if !termSession.isEmpty { msg.termSessionId = termSession }
+        }
 
         let cwdFromData = data?["working_dir"] as? String
             ?? data?["cwd"] as? String
@@ -922,7 +949,7 @@ struct DIBridge {
         // 不回退到 FileManager.default.currentDirectoryPath——那是 di-bridge 自身的
         // 工作目录，而非用户项目根目录。
         msg.workingDir = (cwdFromData?.isEmpty == false ? cwdFromData : nil)
-            ?? ProcessInfo.processInfo.environment["PROJECT_DIR"]
+            ?? environment["PROJECT_DIR"]
 
         let prompt = extractUserPrompt(data)
         msg.prompt = agentType == "codex" ? CodexPromptText.normalized(prompt) : prompt
@@ -937,6 +964,8 @@ struct DIBridge {
         case "com.mitchellh.ghostty": return "Ghostty"
         case "dev.warp.warp-stable", "dev.warp.warp": return "Warp"
         case "com.anthropic.claudefordesktop": return "Claude Desktop"
+        case "com.openai.codex": return "Codex"
+        case "com.google.antigravity": return "Antigravity"
         case "org.wezfurlong.wezterm": return "WezTerm"
         case "net.kovidgoyal.kitty": return "kitty"
         default: return bundleID
