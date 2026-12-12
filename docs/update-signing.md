@@ -15,6 +15,24 @@ X Island 2.3.4 起，应用内更新不再依赖 Developer ID Team ID，而是�
 3. 同时上传 DMG、`XIsland-<version>.manifest.json`、`XIsland-<version>.manifest.sig`。
 4. 运行 `bash Scripts/preflight-release.sh --require-dmg`，确认清单字段、DMG SHA256 和 Ed25519 签名一致。
 
+## 发布后的分发校验
+
+稳定版在 GitHub 发布时，[Published release checks](https://github.com/Meteorkid/XIsland/actions/workflows/published-release.yml) 在 macOS 上自动运行。它只读检查，不自动改官网、Tap 或信任设置。也能在 Actions 中选择 main，手动指定当前版本重跑。首次配置这一工作流前已发布的版本需要手动触发一次。
+
+1. 用正式发布分支合入 main。确认发行代码、`VERSION`、`Casks/x-island.rb` 以及发布说明同步，保留原 tag。
+2. 在 [独立 Tap](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) 同步版本、DMG 地址及 SHA-256。不要从 Cask 自动执行外部 Ruby 代码来取版本。
+3. 官网通过现有产品更新功能检查并同步已核验的 X Island 安装包。只改 X Island 的下载目录，保留其他产品的版本和旧安装包。
+4. 校验器要求 GitHub Latest 为目标稳定版。先用仓库公钥验证 Ed25519 清单，再从正式附件、主仓库 Cask、独立 Tap、中文与英文官网分别下载完整文件。五份必须与签名清单和发行记录的字节数、哈希一致，并具备 DMG 尾部标记。正式包另做只读挂载、应用身份、包内版本、更新公钥和代码签名检查。官网检查直接读取下载按钮与真实重定向，不把更新日志中的版本号当作下载证明。
+
+本地复核需 macOS、Python 3.9+ 和 Swift 工具链。校验器默认使用当前检出的 `VERSION`。匿名 GitHub API 额度不足时可使用已登录的 `gh`。下载不依赖商店管理员凭据。
+
+```bash
+python3 -B Scripts/test-verify-published-release.py
+python3 -B Scripts/verify_published_release.py
+```
+
+如需留下五份已核验副本，附加 `--save-dir "$(mktemp -d)"`。线上任务不保存安装包或临时下载链接。若官网尚未同步或 CDN 仍返回旧版本，检查会失败，修正后再运行。输出里的 `main` 和 `homebrew` 分别对应两个仓库的 Cask。发布机另用干净缓存执行 `brew fetch --cask meteorkid/tap/x-island` 检验 Homebrew 本身的解析与下载。
+
 ## 备份与轮换
 
 私钥丢失后无法继续签出旧版本可验证的更新。备份私钥时应使用加密介质，不要复制到仓库或云端明文目录。

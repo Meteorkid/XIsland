@@ -1,0 +1,34 @@
+name: Published release checks
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Stable macOS version (e.g. 2.4.0). Defaults to main/VERSION."
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!github.event.release.draft && !github.event.release.prerelease &&
+       startsWith(github.event.release.tag_name, 'v') &&
+       !contains(github.event.release.tag_name, '-'))
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify all published downloads
+        env:
+          EXPECTED_VERSION: ${{ github.event.release.tag_name || inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B Scripts/verify_published_release.py --version "$EXPECTED_VERSION"

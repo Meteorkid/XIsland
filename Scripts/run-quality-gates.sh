@@ -66,6 +66,8 @@ else
 fi
 run_gate "Release preflight failure paths" \
     env XISLAND_RELEASE_ROOT="$ROOT" bash "$ROOT/Scripts/test-preflight-release.sh"
+run_gate "Published release checks (offline)" \
+    python3 -B "$ROOT/Scripts/test-verify-published-release.py"
 
 echo
 echo "Quality gates passed."

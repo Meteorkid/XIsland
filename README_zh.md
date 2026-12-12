@@ -135,6 +135,17 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 详见 [辅助功能权限说明](docs/accessibility-permission.md)。
 
+### 通过 Homebrew 安装
+
+官方 Tap 为 [meteorkid/tap](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb)。Apple Silicon Mac 可执行以下命令。
+
+```bash
+brew tap meteorkid/tap
+brew install --cask meteorkid/tap/x-island
+```
+
+如 Homebrew 提示第三方来源需要信任，请先核对上面的 Cask。决定信任后可用 `brew trust --cask meteorkid/tap/x-island` 仅确认此应用。只想下载校验时用 `brew fetch --cask meteorkid/tap/x-island`。
+
 ### CLI 升级
 
 X Island 会安装一个配套命令行工具到 `~/.xisland/bin/xisland`。

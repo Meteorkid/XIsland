@@ -137,6 +137,17 @@ The **Continue** action sends ⌘V to the terminal window, which macOS only allo
 
 See [Accessibility permission](docs/accessibility-permission.md) for details.
 
+### Install with Homebrew
+
+On an Apple silicon Mac, use the [official tap](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb).
+
+```bash
+brew tap meteorkid/tap
+brew install --cask meteorkid/tap/x-island
+```
+
+If Homebrew requests trust, review the cask before deciding whether to run `brew trust --cask meteorkid/tap/x-island`. To download and verify without installing, run `brew fetch --cask meteorkid/tap/x-island`.
+
 ### CLI Upgrade
 
 X Island installs a companion CLI at `~/.xisland/bin/xisland`.

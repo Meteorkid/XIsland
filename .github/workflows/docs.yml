@@ -37,3 +37,5 @@ jobs:
         run: bash Scripts/preflight-release.sh
       - name: Test release preflight failure paths
         run: bash Scripts/test-preflight-release.sh
+      - name: Test published release checks offline
+        run: python3 -B Scripts/test-verify-published-release.py
