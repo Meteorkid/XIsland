@@ -76,11 +76,12 @@ These are the intended integration routes. See the [compatibility matrix](docs/c
 | Gemini CLI (enterprise / paid API key) | Native settings hooks; ACP planned | Individual plans ended 2026-06-18; enterprise and paid-key contracts passed, client verification pending |
 | Antigravity (App / CLI / IDE) | Named global hooks in `~/.gemini/config/hooks.json` | Five official events contract-tested; PreToolUse returns neutral allow only; real-client loading pending |
 | Cursor | Native Cursor hooks | 11 event contracts passed; shell/MCP only supports deny and native-confirmation handoff (no fake allow); same-session approval queue tested, real client verification pending |
-| Trae／Trae CN／Solo | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | CN and international paths supported; TRAE Work merged into Doubao Work in 2026-08 |
+| TRAE CN / International | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | Project tool calls verified in CN 3.4.28. Version 2.4.0 prepares international profiles. Native verification pending. Solo requires separate checks. |
 | Doubao Work | STDIO custom connector → MCP activity reporting ([guide](docs/compatibility/doubao-work-setup.md)) | Observation only; no native hooks, no approvals; real-client loading pending |
 | OpenCode | Plugin and same-instance SDK | Contract tests passed; client and remaining interaction verification pending |
 | Factory Droid | Native hooks.json or settings fallback | Contract tests passed; real client verification pending |
-| Qoder CN (formerly Lingma) | Native settings hooks | Renamed 2026-05-20; contracts passed, real client verification pending |
+| [Qoder CLI / Qoder CN CLI](docs/compatibility/qoder-setup.md) | Per-edition settings hooks | Version 2.4.0 recognizes qodercn and its custom directory. Real clients pending. |
+| [Hermes Agent](docs/compatibility/hermes-setup.md) | Export a local observer plugin | Enable it in Hermes. Approvals and questions stay there. Available in 2.4.0. Native loading pending. |
 | VS Code Copilot | Local-specific hooks; Agent Host separately | Local contracts passed; clients and other harnesses pending |
 | CodeBuddy Code | CLI native settings hooks | CLI contracts passed; IDE/WorkBuddy and clients pending |
 | Qwen Code | Native settings hooks | Contract tests passed; real client verification pending |
@@ -251,7 +252,7 @@ Sources/
 
 Sources/XIslandUITestDriver/    # UI test driver & scenario runner
 Tests/
-├── TowerIslandTests/            # 125 Swift XCTest tests
+├── TowerIslandTests/            # Swift XCTest suites
 ├── Fixtures/                    # Test fixture data
 └── TestUtilities/               # Shared test helpers
 
@@ -268,7 +269,7 @@ Scripts/
 The project includes both Swift XCTest and bash integration test suites:
 
 ```bash
-# Swift tests (125 tests, no running app required)
+# Swift tests (no running app required)
 swift test
 
 # Full bash integration test suite (requires app running)

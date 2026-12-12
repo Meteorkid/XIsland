@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-11-26",
-  "goal": "全部30项原定目标 + 额外客户端：30项可接入、5项已停用保留历史；逐项保留未完成与能力限制",
+  "checkedAt": "2026-12-12",
+  "goal": "2.4.0 保留 30 个原定目标与 5 个额外客户端。30 个客户端和 1 个模型场景可接入，另有 4 个历史来源停用。",
   "verificationRule": "只有协议证据、契约测试和真实版本验收均通过，才能标记该目标已完成。接口缺口不等于完成。",
   "targets": [
     {
@@ -124,13 +124,13 @@
       "route": "各发行版原生 hooks",
       "protocolEvidence": "partial",
       "implementation": "implemented_contract_tested",
-      "component": "Trae CN configuration / explicit trae_cn adapter",
-      "contractTests": "swift_full_887_passed_2026-10-11; main stop-finality verified through bundled bridge, isolated app and SQLite with synthetic payloads",
-      "runtimeVerification": "bridge_fixture_passed_client_pending",
+      "component": "EditionHookFiles / TraeHookConfiguration / trae_cn adapter",
+      "contractTests": "swift_full_887_passed_2026-10-11; main stop-finality verified through bundled bridge, isolated app and SQLite with synthetic payloads; EditionHookFilesTests: single and dual editions, repair and removal",
+      "runtimeVerification": "CN project hooks activity verified in 3.4.25, Read and connected status verified in 3.4.28. International client pending.",
       "verifiedVersions": [],
       "complete": false,
-      "limits": "当前固定范围是 Trae CN 协议；国际版与 Solo 不借用 CN 验收结果。Claude Code hooks 路径的权限与 ExitPlanMode 计划审查已接入，独立 hooks 仍只观察。TRAE Work 已于 2026-08-25 并入豆包工作",
-      "lastCheckedAt": "2026-10-11",
+      "limits": "CN 项目级活动与 Read 已有 2026-12-05 原生记录。国际版仍待登录后验收，Solo 未验证。独立 Hooks 只观察，审批与计划审查属于 Claude Code 兼容入口。TRAE Work 见豆包工作。",
+      "lastCheckedAt": "2026-12-12",
       "observedVersions": [
         {
           "client": "CN",
@@ -152,7 +152,8 @@
         "state": "completionUnconfirmed",
         "scope": "synthetic vendor events; no native client launch"
       },
-      "publicVerification": "release-verification-2.0.0.json"
+      "publicVerification": "release-verification-2.0.0.json",
+      "automaticConfiguration": "2.4.0 按安装情况分别处理 ~/.trae-cn/hooks.json 与 ~/.trae/hooks.json，Solo 手动核对"
     },
     {
       "id": "opencode",
@@ -189,22 +190,23 @@
     },
     {
       "id": "qoder",
-      "product": "Qoder CN (formerly Lingma)",
+      "product": "Qoder CLI / Qoder CN CLI",
       "route": "原生 settings hooks",
       "protocolEvidence": "verified",
       "implementation": "implemented_contract_tested",
-      "component": "NativeHookProfile",
-      "contractTests": "swift_full_887_passed_2026-10-11; main stop-finality verified through bundled bridge, isolated app and SQLite with synthetic payloads",
+      "component": "EditionHookFiles / NativeHookProfile",
+      "contractTests": "swift_full_887_passed_2026-10-11; main stop-finality verified through bundled bridge, isolated app and SQLite with synthetic payloads; EditionHookFilesTests: single and dual editions, repair and removal",
       "runtimeVerification": "bridge_fixture_passed_client_pending",
       "verifiedVersions": [],
       "complete": false,
-      "limits": "2026-05-20 通义灵码更名 Qoder CN；QoderWork 一支并入千问办公，不共用本入口。ExitPlanMode 计划审查路径已实现；IDE、完整问答及真实版本待验",
-      "lastCheckedAt": "2026-10-11",
+      "limits": "按 CLI 版本核对用户级目录，完整权限、问答、IDE 与真实客户端加载仍待验。QoderWork 不共用本入口。",
+      "lastCheckedAt": "2026-12-12",
       "mainStopVerification": {
         "state": "completionUnconfirmed",
         "scope": "synthetic vendor events; no native client launch"
       },
-      "publicVerification": "release-verification-2.0.0.json"
+      "publicVerification": "release-verification-2.0.0.json",
+      "automaticConfiguration": "macOS 2.4.0 uses ~/.qoder/settings.json for qodercli or qoder and ~/.qoder-cn/settings.json or absolute QODERCN_CONFIG_DIR for qodercn"
     },
     {
       "id": "copilot",
@@ -652,11 +654,12 @@
       "protocolEvidence": "verified_official_hooks_docs_2026-11-25",
       "implementation": "implemented_contract_tested",
       "component": "AntigravityHookConfiguration / AntigravityHookAdapter",
-      "contractTests": "Swift: 7 tests for hooks.json structure, merge/remove, five-event mapping, Stop never claims completion",
-      "runtimeVerification": "client_pending",
+      "contractTests": "AntigravityHookTests cover configuration, five events, parallel toolCall.id correlation and unconfirmed Stop",
+      "runtimeVerification": "App 2.13.0 configuration checked, login pending. CLI and IDE pending.",
       "verifiedVersions": [],
       "complete": false,
-      "limits": "五类官方事件（SessionStart / PreInvocation / PreToolUse / PostToolUse / Stop）已按文档核对；PreToolUse 只回中性 allow，不做岛上审批；App、CLI、IDE 三形态的真实加载仍待验收"
+      "limits": "五类官方事件（SessionStart / PreInvocation / PreToolUse / PostToolUse / Stop）已按文档核对；PreToolUse 只回中性 allow，不做岛上审批；App、CLI、IDE 三形态的真实加载仍待验收",
+      "lastCheckedAt": "2026-12-12"
     },
     {
       "id": "doubao_work",
@@ -689,6 +692,22 @@
       "automaticConfiguration": "writes owned ~/.config/kilo/plugin/xisland.js; host restart or window reload required",
       "limits": "只观察会话、提示、工具、助手文本与等待状态；权限、问答、计划审阅和取消留在 Kilo；会话删除/归档才结束；KILO_PURE=1、企业禁用插件与 JetBrains 插件不在覆盖内",
       "lastCheckedAt": "2026-11-25"
+    },
+    {
+      "id": "hermes",
+      "product": "Hermes Agent",
+      "relationToOriginalScope": "2.4.0 启用原先预留的 Hermes 来源，旧会话标识不变",
+      "route": "本地 Python 观察插件，默认目录 ~/.hermes/plugins/xisland",
+      "protocolEvidence": "official plugin and lifecycle documentation with tools/calls.py and agent/turn_finalizer.py",
+      "implementation": "implemented_contract_tested",
+      "component": "HermesPluginConfiguration / HermesHookAdapter",
+      "contractTests": "HermesHookTests cover event validation, task finality, observer failures and plugin delivery via the compiled bridge to an isolated socket",
+      "runtimeVerification": "native_client_pending",
+      "verifiedVersions": [],
+      "complete": false,
+      "automaticConfiguration": "prepares reviewable files only, user installs and enables the plugin in the active Hermes profile",
+      "limits": "仅观察任务、带调用标识的工具事件和本轮结束状态。审批及问答由 Hermes 处理。原生安装、真实活动及多配置切换待验。",
+      "lastCheckedAt": "2026-12-12"
     }
   ],
   "remainingAppLifecycleChecks": [
