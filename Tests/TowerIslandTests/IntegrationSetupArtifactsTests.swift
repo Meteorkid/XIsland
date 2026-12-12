@@ -124,4 +124,20 @@ final class IntegrationSetupArtifactsTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
+
+    func testDoubaoWorkReportsMissingOrUnusableBridgeBeforeWritingArtifacts() throws {
+        let root = try root()
+        let directory = root.appendingPathComponent("integrations")
+        let missing = root.appendingPathComponent("missing-bridge")
+        let nonExecutable = root.appendingPathComponent("non-executable-bridge")
+        XCTAssertTrue(FileManager.default.createFile(atPath: nonExecutable.path, contents: Data(),
+                                                      attributes: [.posixPermissions: 0o600]))
+        for candidate in [missing, nonExecutable, root] {
+            XCTAssertThrowsError(try IntegrationSetupArtifacts.prepare(for: .doubaoWork,
+                directory: directory, bridgeURL: candidate)) {
+                XCTAssertEqual($0 as? IntegrationSetupArtifacts.PreparationError, .bridgeUnavailable)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
 }

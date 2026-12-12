@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let performProductionGlobalStartup: StartupAction
         var performLicensedStartup: StartupAction = { _ in }
         var performLicenseLockdown: StartupAction = { _ in }
+        var presentSoftwareLicense: StartupAction? = nil
 
         static let live = Self(
             performInitialStartup: { appDelegate in
@@ -202,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         softwareLicense?.onAccessChange = { [weak self] allowed in self?.applyLicenseAccess(allowed) }
         applyLicenseAccess(softwareLicense?.allowsAccess ?? allowsIsolatedLicenseFixture)
         softwareLicense?.start()
-        if !licensedRuntimeRunning, !AppPreferences.isIsolated { openSoftwareLicense() }
+        if !licensedRuntimeRunning { presentFirstUseLicenseIfNeeded() }
 
         defaultsObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
@@ -433,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         installApplicationMenuItems()
-        softwareLicense?.revalidate()
+        softwareLicense?.checkAccessAndRefreshIfNeeded()
     }
 
     private func setupLinkedIslandPreviewService() {
@@ -774,7 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let pendingIslandShowURL { handleIslandCommand(pendingIslandShowURL) }
         } else {
             launchHooks.performLicenseLockdown(self)
-            if !AppPreferences.isIsolated { openSoftwareLicense() }
+            presentFirstUseLicenseIfNeeded()
         }
     }
 
@@ -868,7 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor [weak self] in
                 guard let self, !self.isTerminating, self.licensedRuntimeRunning else { return }
                 self.integrationRefreshTask = Task { [weak self] in
-                    await self?.integrationSetupManager.refresh(prepareAutomatically: true)
+                    await self?.integrationSetupManager.refreshIfIdle(prepareAutomatically: true)
                 }
             }
         }
@@ -877,9 +878,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.isTerminating, self.licensedRuntimeRunning,
-                      self.recheckIntegrationOnActivation || self.integrationWindow?.isVisible == true else { return }
+                      self.recheckIntegrationOnActivation || self.integrationWindow?.isVisible == true,
+                      !self.integrationSetupManager.isRefreshing else { return }
                 self.recheckIntegrationOnActivation = false
-                await self.integrationSetupManager.refresh()
+                await self.integrationSetupManager.refreshIfIdle()
             }
         }
     }
@@ -1084,7 +1086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleNotch() {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         if let w = notchWindow {
             if w.isVisible {
                 AppSwitcher.shared.cancelSwitch()
@@ -1130,7 +1132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showIsland(preferMouseScreen: Bool, hidePeers: Bool) {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         guard let window = notchWindow else { return }
         hasExplicitIslandVisibilityRequest = true
         AppSwitcher.shared.cancelSwitch()
@@ -1233,7 +1235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showIntegrationSetup(focusing agent: AgentType?) {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         let request = agent.map { IntegrationSetupFocusRequest(agent: $0) }
         if let window = integrationWindow, window.isVisible {
             if let request {
@@ -1289,7 +1291,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, !self.testConfiguration.isEnabled,
                           let url = await self.integrationSetupManager.prepareFiles(for: agent),
                           !Task.isCancelled else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    if agent == .doubaoWork { NSWorkspace.shared.open(url) }
+                    else if agent == .hermes {
+                        NSWorkspace.shared.activateFileViewerSelecting([url.appendingPathComponent("xisland")])
+                    }
+                    else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             }, focusRequest: focusRequest, clientLauncher: integrationClientLauncher)
     }
@@ -1327,7 +1333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 恢复旧系统窗口不应盖住首次接入引导；明确菜单操作直接走 openPreferences。
     func routeSettingsScene() {
-        guard allowsFeatureActions else { openSoftwareLicense(); return }
+        guard allowsFeatureActions else { presentFirstUseLicenseIfNeeded(); return }
         guard !integrationSetupManager.rows.isEmpty, !integrationSetupManager.isRefreshing,
               !integrationSetupManager.hasUnpresentedReminder, integrationWindow?.isVisible != true else { return }
         openPreferences()
@@ -1337,6 +1343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installApplicationMenuItems()
 
         if let w = settingsWindow, w.isVisible {
+            fitSettingsWindow(w)
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -1354,16 +1361,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.isFloatingPanel = true
         w.hidesOnDeactivate = false
         w.title = "X Island Settings"
-        w.minSize = NSSize(width: 900, height: 560)
         w.identifier = NSUserInterfaceItemIdentifier("xisland.preferences")
-        if let screen = notchWindow?.screen ?? NSScreen.main {
-            let sf = screen.visibleFrame
-            let x = sf.origin.x + (sf.width - 1000) / 2
-            let y = sf.origin.y + (sf.height - 700) / 2
-            w.setFrameOrigin(NSPoint(x: x, y: y))
-        } else {
-            w.center()
-        }
         w.isReleasedWhenClosed = false
         w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         w.contentView = NSHostingView(
@@ -1379,6 +1377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         settingsWindow = w
+        fitSettingsWindow(w, center: true)
         w.level = .statusBar + 2
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -1395,14 +1394,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if let settingsWindow { fitSettingsWindow(settingsWindow) }
+    }
+
+    private func fitSettingsWindow(_ window: NSWindow, center: Bool = false) {
+        let visibleFrames = NSScreen.screens.map(\.visibleFrame)
+        guard !visibleFrames.isEmpty else { return }
+        let fallback = notchWindow?.screen?.visibleFrame ?? NotchWindow.bestScreen().visibleFrame
+        guard let target = Self.settingsFrame(window.frame, in: visibleFrames, fallback: fallback, center: center) else { return }
+        window.minSize = NSSize(width: min(900, target.width), height: min(560, target.height))
+        if target != window.frame { window.setFrame(target, display: window.isVisible) }
+    }
+
+    static func settingsFrame(_ frame: NSRect, in visibleFrames: [NSRect], fallback: NSRect, center: Bool) -> NSRect? {
+        let index = center ? nil : NotchWindow.indexOfScreen(bestOverlapping: frame, in: visibleFrames)
+        guard let bounds = index.map({ visibleFrames[$0] })
+                ?? visibleFrames.first(where: { $0 == fallback }) ?? visibleFrames.first else { return nil }
+        let width = min(frame.width, bounds.width)
+        let height = min(frame.height, bounds.height)
+        let x = index == nil ? bounds.midX - width / 2 : frame.minX
+        let y = index == nil ? bounds.midY - height / 2 : frame.minY
+        return NSRect(x: min(max(x, bounds.minX), bounds.maxX - width),
+                      y: min(max(y, bounds.minY), bounds.maxY - height), width: width, height: height)
+    }
+
     @objc private func quit() {
         NSApp.terminate(nil)
     }
 
     @objc func openSoftwareLicense() {
+        if let present = launchHooks.presentSoftwareLicense { present(self); return }
         AppPreferences.defaults.set(PreferencesRouting.licensePaneValue, forKey: PreferencesRouting.pendingPaneSelectionKey)
         openPreferences()
         NotificationCenter.default.post(name: .xislandShowLicensePane, object: nil)
+    }
+
+    private func presentFirstUseLicenseIfNeeded() {
+        guard softwareLicense?.isKnownFirstUse == true,
+              !AppPreferences.isIsolated || launchHooks.presentSoftwareLicense != nil else { return }
+        openSoftwareLicense()
     }
 
     /// Apply the resolved color scheme to the notch window.

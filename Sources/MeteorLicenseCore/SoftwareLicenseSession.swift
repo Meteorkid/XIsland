@@ -1,13 +1,22 @@
 import Foundation
+import OSLog
 
 /// 两个产品共用协议与离线判定；调用方负责定时器、唤醒通知及停止产品服务。
 @MainActor
 public final class SoftwareLicenseSession {
+    private static let logger = Logger(subsystem: "com.meteorkid.software-license", category: "Renewal")
+
     public private(set) var state: SoftwareLicenseState = .needsConnection {
         didSet { if state != oldValue { onStateChange?(state) } }
     }
     public private(set) var lastError: String?
     public var onStateChange: ((SoftwareLicenseState) -> Void)?
+    public var hasStoredAuthorization: Bool {
+        record.lease != nil || record.deviceToken != nil
+    }
+    public var canRecoverAuthorizationAutomatically: Bool {
+        verifier != nil && (storageFailed || record.deviceToken != nil)
+    }
     public var nextDeadline: Date? {
         if case .active(let payload) = state { return payload.deadline }
         return nil
@@ -87,7 +96,7 @@ public final class SoftwareLicenseSession {
         guard verifier != nil, !storageFailed else { return }
         do {
             if record.deviceToken != nil { try await refreshOnline() }
-            else if !record.serverBlocked { try await requestTrial() }
+            else if !hasStoredAuthorization, !record.serverBlocked { try await requestTrial() }
         } catch { lastError = error.localizedDescription }
     }
 
@@ -118,8 +127,10 @@ public final class SoftwareLicenseSession {
         guard let token = record.deviceToken else { throw SoftwareLicenseError.expired }
         try beginRequest()
         defer { isBusy = false }
-        do { try accept(await api.refresh(productId: productId, deviceId: deviceId, deviceToken: token)) }
-        catch {
+        do {
+            try accept(await api.refresh(productId: productId, deviceId: deviceId, deviceToken: token))
+            Self.logger.info("Existing device authorization refreshed successfully.")
+        } catch {
             handleCredentialFailure(error)
             throw error
         }
@@ -168,8 +179,10 @@ public final class SoftwareLicenseSession {
 
     private func handleCredentialFailure(_ error: Error) {
         lastError = error.localizedDescription
-        if case SoftwareLicenseError.server(let status, _, _) = error,
-           [401, 403, 404, 410].contains(status) {
+        // 网关或网络返回的通用失败没有判定设备状态，明确的授权拒绝才应落盘。
+        if case SoftwareLicenseError.server(let status, let code, _) = error,
+           [401, 403, 404, 410].contains(status),
+           ["device_revoked", "revoked", "license_revoked", "expired", "invalid_trial"].contains(code) {
             record.serverBlocked = true
             do { try persist() } catch { failStorage(error) }
         }

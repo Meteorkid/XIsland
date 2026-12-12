@@ -10,6 +10,7 @@ final class ObservationHistoryTests: XCTestCase {
         session.sourceInstanceId = UUID().uuidString.lowercased()
         session.nativeTaskId = "native-task"
         session.observationEndedAt = Date(timeIntervalSince1970: end)
+        session.lastActivityTime = Date(timeIntervalSince1970: end)
         session.status = .observationUnavailable
         session.tokenUsage.inputTokens = tokens
         session.tokenUsage.estimatedCostUSD = cost

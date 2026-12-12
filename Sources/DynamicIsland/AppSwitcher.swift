@@ -131,31 +131,23 @@ final class AppSwitcher {
         islandSchemes[appName]
     }
 
-    /// 是否可切换到另一个灵动岛。
-    ///
-    /// 只把「正在运行」的对端算作可切换：仅安装但没运行的 XNook 无法接管显示，
-    /// 若仍允许切换，本岛让位后没有接管者，用户会彻底找不到岛。
-    var canSwitchToAnotherIsland: Bool {
-        IslandSwitchGate.canInitiateSwitch(isAnyPeerRunning: isOtherAppRunning())
-    }
-
     func switchToNextIsland(direction: SwipeDirection? = nil) {
         guard let currentName = currentAppName else { return }
         let allNames = Array(islandApps.keys).sorted()
 
-        // 找到下一个可接管的（运行中的）应用
-        guard let currentIndex = allNames.firstIndex(of: currentName) else { return }
+        // 松手后允许启动已安装的对端。让位仍由目标岛可见性确认决定。
         let count = allNames.count
-        for i in 1...count {
+        guard count > 1, let currentIndex = allNames.firstIndex(of: currentName) else { return }
+        for i in 1..<count {
             let increment = direction == .right ? -i : i
             let nextIndex = (currentIndex + increment + count) % count
             let nextName = allNames[nextIndex]
-            if isIslandRunning(named: nextName) {
+            if isIslandInstalled(named: nextName) {
                 switchToIsland(named: nextName, direction: direction)
                 return
             }
         }
-        // 没有其他正在运行的应用：不切换、不隐藏，保持当前岛可见。
+        environment.cancelPreview()
     }
 
     func switchToIslandWithPreview(named targetName: String, direction: SwipeDirection = .left) {

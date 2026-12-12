@@ -1,5 +1,6 @@
 import XCTest
 import DIShared
+@testable import DIBridge
 @testable import XIsland
 
 @MainActor
@@ -22,6 +23,39 @@ final class PermissionQueueTests: XCTestCase {
         return message
     }
 
+    func testDisabledEditionsReturnControlBeforeAnyLocalDecision() {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let manager = SessionManager()
+        let previousBypass = manager.bypassMode
+        defer { manager.bypassMode = previousBypass }
+        manager.bypassMode = true
+        for agent in [AgentType.qoder, .trae] {
+            let defaults = AppPreferences.defaults
+            let key = "autoConfigure." + agent.rawValue
+            let old = defaults.object(forKey: key)
+            defaults.set(false, forKey: key)
+            defer {
+                if let old { defaults.set(old, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            let closed = Recorder()
+            var message = permission(agent.rawValue + "-disabled", "one")
+            message.agentType = agent.rawValue
+            manager.handlePermissionRequest(message, cancel: { closed.record("permission") }) { _ in XCTFail("不应批准或拒绝") }
+            message.type = .planReview
+            manager.handlePlanReview(message, cancel: { closed.record("plan") }) { _, _ in XCTFail("不应审阅") }
+            message.type = .question
+            message.questionText = "pick"
+            message.options = ["first"]
+            manager.handleQuestionRequest(message, respond: { _ in XCTFail("不应回答") }, cancel: { closed.record("question") })
+            XCTAssertEqual(closed.values, ["permission", "plan", "question"])
+            XCTAssertTrue(manager.sessions.isEmpty)
+            for kind in [DIMessageType.permissionRequest, .planReview, .question] {
+                XCTAssertEqual(DIBridge.abstentionOutput(agentType: agent.rawValue, messageType: kind), "{}")
+            }
+        }
+    }
+
     func testSecondPermissionIsQueuedInsteadOfCancellingTheBlockingHook() throws {
         let manager = SessionManager()
         let cancellations = Recorder()
@@ -38,6 +72,42 @@ final class PermissionQueueTests: XCTestCase {
         XCTAssertTrue(cancellations.values.isEmpty)
         XCTAssertEqual(session.pendingPermissionDepth, 2)
         XCTAssertEqual(session.status, .waitingPermission)
+    }
+
+    func testDisablingSourceDrainsOnlyItsOwnOpenAndQueuedRequests() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let defaults = AppPreferences.defaults
+        for agent in [AgentType.trae, .qoder] {
+            let key = "autoConfigure." + agent.rawValue
+            let old = defaults.object(forKey: key)
+            defer {
+                if let old { defaults.set(old, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            defaults.set(true, forKey: key)
+            let manager = SessionManager()
+            let cancelled = Recorder()
+            let sessionID = agent.rawValue + "-queued"
+            for id in ["one", "two"] {
+                var request = permission(sessionID, id)
+                request.agentType = agent.rawValue
+                manager.handlePermissionRequest(request, cancel: { cancelled.record(id) }) { _ in XCTFail("不能替用户决策") }
+            }
+            let session = try XCTUnwrap(manager.sessions.first)
+            let firstID = try XCTUnwrap(session.pendingPermission?.id)
+            XCTAssertEqual(session.pendingPermissionDepth, 2)
+            manager.handlePermissionRequest(permission("claude_code-other", "other"),
+                cancel: { cancelled.record("other") }, respond: { _ in XCTFail("不应影响另一来源") })
+            manager.focusInteraction(session: session, kind: .permission)
+            defaults.set(false, forKey: key)
+            manager.cancelInteractionsForDisabledSource(agent)
+            manager.approvePermission(session: session, requestID: firstID)
+            XCTAssertEqual(cancelled.values, ["one", "two"])
+            XCTAssertEqual(session.pendingPermissionDepth, 0)
+            XCTAssertEqual(session.status, .observationUnavailable)
+            XCTAssertEqual(manager.focusedInteraction?.sessionID, "claude_code-other")
+            XCTAssertEqual(manager.pendingInteractionSessions.map(\.id), ["claude_code-other"])
+        }
     }
 
     func testApprovingCurrentPermissionPromotesTheNextQueuedRequest() async throws {

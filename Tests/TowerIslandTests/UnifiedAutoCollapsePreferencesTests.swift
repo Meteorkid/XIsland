@@ -29,40 +29,44 @@ final class UnifiedAutoCollapsePreferencesTests: XCTestCase {
 
         let first = makeHost(defaults: defaults)
         defer { first.window.close() }
-        await settle { self.sliders(in: first.host).count == 2 }
-        // SwiftUI的原生NSSlider以0...1传值，产品数值通过Binding映射为0...600秒。
-        let delaySliders = sliders(in: first.host).filter { abs($0.doubleValue - AutoCollapseSettings.defaultDelay / 600) < 0.000001 }
-        XCTAssertEqual(delaySliders.count, 1)
-        let slider = try XCTUnwrap(delaySliders.first)
-        slider.scrollToVisible(slider.bounds.insetBy(dx: -12, dy: -75))
-        slider.doubleValue = 0
-        XCTAssertTrue(slider.sendAction(slider.action, to: slider.target))
+        let delay = try await delayControl(in: first.host)
+        XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), AutoCollapseSettings.defaultDelay)
+        try snapshot(first.host, name: "unified-delay-initial")
+        try await move(delay, in: first.window, from: 0, to: 0)
         await settle { defaults.double(forKey: AutoCollapseSettings.delayKey) == 0 }
         XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
         try snapshot(first.host, name: "unified-delay-zero-enabled")
 
-        // 此处验证偏好到控件的反向绑定；SwiftUI按钮未导出Cocoa action，真实点击另行验收。
         defaults.set(false, forKey: AutoCollapseSettings.enabledKey)
-        await settle { !defaults.bool(forKey: AutoCollapseSettings.enabledKey) && !slider.isEnabled }
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertFalse(defaults.bool(forKey: AutoCollapseSettings.enabledKey))
-        XCTAssertFalse(slider.isEnabled)
-        XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
+        if let native = delay.native { XCTAssertFalse(native.isEnabled) }
+        try await move(delay, in: first.window, from: 0, to: 0.5)
+        XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0, "禁用时拖动不能改变已保存的延迟")
         try snapshot(first.host, name: "unified-delay-zero-disabled")
 
         defaults.set(true, forKey: AutoCollapseSettings.enabledKey)
-        await settle { defaults.bool(forKey: AutoCollapseSettings.enabledKey) && slider.isEnabled }
+        try await Task.sleep(for: .milliseconds(100))
         XCTAssertTrue(defaults.bool(forKey: AutoCollapseSettings.enabledKey))
-        XCTAssertTrue(slider.isEnabled)
+        if let native = delay.native { XCTAssertTrue(native.isEnabled) }
         XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
         first.window.close()
 
         let reopened = makeHost(defaults: defaults)
         defer { reopened.window.close() }
-        await settle { self.sliders(in: reopened.host).count == 2 }
-        let reopenedSlider = try XCTUnwrap(sliders(in: reopened.host).first { $0.doubleValue == 0 })
-        XCTAssertEqual(reopenedSlider.doubleValue, 0)
-        XCTAssertTrue(reopenedSlider.isEnabled)
-        reopenedSlider.scrollToVisible(reopenedSlider.bounds.insetBy(dx: -12, dy: -75))
+        let reopenedDelay = try await delayControl(in: reopened.host)
+        XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
+        if let native = reopenedDelay.native {
+            XCTAssertEqual(native.doubleValue, 0)
+            XCTAssertTrue(native.isEnabled)
+        }
+        try await move(reopenedDelay, in: reopened.window, from: 0, to: 0.5)
+        await settle { defaults.double(forKey: AutoCollapseSettings.delayKey) > 0 }
+        XCTAssertGreaterThan(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
+        try await move(reopenedDelay, in: reopened.window, from: 0.5, to: 0)
+        await settle { defaults.double(forKey: AutoCollapseSettings.delayKey) == 0 }
+        XCTAssertEqual(defaults.double(forKey: AutoCollapseSettings.delayKey), 0)
+        XCTAssertEqual(defaults.double(forKey: "completedLingerDuration"), 120)
         XCTAssertEqual(defaults.double(forKey: "autoCollapseDelay"), 2)
         XCTAssertEqual(defaults.double(forKey: "expandedInactivityAutoHideDelay"), 9)
         XCTAssertEqual(defaults.double(forKey: "hoverExitCollapseDelay"), 0.3, accuracy: 0.001)
@@ -90,8 +94,53 @@ final class UnifiedAutoCollapsePreferencesTests: XCTestCase {
         [view] + view.subviews.flatMap(descendants)
     }
 
-    private func sliders(in host: NSView) -> [NSSlider] {
-        descendants(host).compactMap { $0 as? NSSlider }
+    private struct DelayControl {
+        let rect: NSRect
+        let native: NSSlider?
+    }
+
+    private func delayControl(in host: NSView) async throws -> DelayControl {
+        // 新增设置后滑块在首屏下方，先显示「行为」部分。
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }.first)
+        let document = try XCTUnwrap(scroll.documentView)
+        await settle { document.bounds.height > scroll.contentSize.height }
+        let bottom = document.isFlipped ? document.bounds.maxY - 1 : document.bounds.minY
+        document.scrollToVisible(NSRect(x: 0, y: bottom, width: 1, height: 1))
+        host.layoutSubtreeIfNeeded()
+        let views = descendants(document)
+        if let native = views.compactMap({ $0 as? NSSlider }).max(by: {
+            $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY
+        }) {
+            return DelayControl(rect: native.convert(native.bounds, to: nil), native: native)
+        }
+        // 新版 SwiftUI 直接绘制 Slider。取两个 140pt 滑块中靠上的一个，避免依赖私有类名或屏幕坐标。
+        let tracks = views.filter { $0.bounds.width == 140 && (10...32).contains($0.bounds.height) }
+            .map { $0.convert($0.bounds, to: nil) }
+        XCTAssertEqual(Set(tracks.map(\.midY)).count, 2)
+        return DelayControl(rect: try XCTUnwrap(tracks.max { $0.midY < $1.midY }), native: nil)
+    }
+
+    private func move(_ control: DelayControl, in window: NSWindow, from: CGFloat, to: CGFloat) async throws {
+        if let slider = control.native {
+            guard slider.isEnabled else { return }
+            slider.doubleValue = slider.minValue + Double(to) * (slider.maxValue - slider.minValue)
+            XCTAssertTrue(slider.sendAction(slider.action, to: slider.target))
+            return
+        }
+        // 只给本测试的离屏窗口发送局部事件，不移动系统指针。
+        let rect = control.rect
+        let points: [(NSEvent.EventType, CGFloat)] = [
+            (.leftMouseDown, rect.minX + 10 + from * (rect.width - 20)),
+            (.leftMouseDragged, rect.minX + to * rect.width),
+            (.leftMouseUp, rect.minX + to * rect.width)
+        ]
+        for (type, x) in points {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: rect.midY),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(30))
+        }
     }
 
     private func settle(until condition: () -> Bool) async {

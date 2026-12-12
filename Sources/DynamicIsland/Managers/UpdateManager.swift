@@ -48,9 +48,29 @@ final class UpdateManager {
 
         var dmgURL: URL? {
             let expectedName = AppUpdater.dmgFilename(for: normalizedVersion)
-            let candidate = assets.first(where: { $0.name.compare(expectedName, options: .caseInsensitive) == .orderedSame })?.browserDownloadURL
-                ?? assets.first(where: { $0.name.localizedCaseInsensitiveContains(".dmg") })?.browserDownloadURL
-            guard let candidate, let host = candidate.host?.lowercased(),
+            return assetURL(named: expectedName)
+                ?? assetURL(matching: ".dmg")
+        }
+
+        var manifestURL: URL? {
+            assetURL(named: "XIsland-\(normalizedVersion).manifest.json")
+        }
+
+        var signatureURL: URL? {
+            assetURL(named: "XIsland-\(normalizedVersion).manifest.sig")
+        }
+
+        private func assetURL(named expectedName: String) -> URL? {
+            assetURL(where: { $0.name.compare(expectedName, options: .caseInsensitive) == .orderedSame })
+        }
+
+        private func assetURL(matching fragment: String) -> URL? {
+            assetURL(where: { $0.name.localizedCaseInsensitiveContains(fragment) })
+        }
+
+        private func assetURL(where predicate: (Asset) -> Bool) -> URL? {
+            guard let candidate = assets.first(where: predicate)?.browserDownloadURL,
+                  let host = candidate.host?.lowercased(),
                   Self.allowedDownloadHosts.contains(host) else {
                 return nil
             }
@@ -96,6 +116,8 @@ final class UpdateManager {
 
     @ObservationIgnored private let fetchReleaseData: ReleaseFetcher
     @ObservationIgnored private let updater: AppUpdater
+    @ObservationIgnored private let updatePublicKey: String?
+    @ObservationIgnored private let updateKeyID: String?
     @ObservationIgnored private var autoCheckTimer: Timer?
     @ObservationIgnored private var isInstalling = false
 
@@ -108,10 +130,14 @@ final class UpdateManager {
     private static let latestReleaseURL = URL(string: "https://github.com/Meteorkid/XIsland/releases/latest")!
     init(
         fetchReleaseData: @escaping ReleaseFetcher = UpdateManager.fetchLatestReleaseData,
-        updater: AppUpdater = AppUpdater()
+        updater: AppUpdater = AppUpdater(),
+        updatePublicKey: String? = AppUpdater.expectedUpdatePublicKey,
+        updateKeyID: String? = AppUpdater.expectedUpdateKeyID
     ) {
         self.fetchReleaseData = fetchReleaseData
         self.updater = updater
+        self.updatePublicKey = updatePublicKey
+        self.updateKeyID = updateKeyID
         // 注册默认设置
         AppPreferences.defaults.register(defaults: [
             "autoCheckForUpdates": true
@@ -260,18 +286,23 @@ final class UpdateManager {
             return
         }
 
-        let expectedSHA256: String?
+        let publicKey = updatePublicKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let signedManifestRequired = !(publicKey?.isEmpty ?? true)
+        if signedManifestRequired, (release.manifestURL == nil || release.signatureURL == nil) {
+            state = .failed(message: "This release does not include a signed update manifest. Please download and install the DMG manually.")
+            return
+        }
+
+        var expectedSHA256: String?
         if let body = release.body {
             let dmgFilename = AppUpdater.dmgFilename(for: release.normalizedVersion)
             expectedSHA256 = Self.extractSHA256(from: body, for: dmgFilename)
-            if expectedSHA256 == nil {
+            if expectedSHA256 == nil, !signedManifestRequired {
                 os_log(.info, "SHA256 not found in release notes for %{public}@", dmgFilename)
-                // SHA256 缺失时提示用户
                 state = .failed(message: "Release notes 中未包含 SHA256 校验和，无法验证下载完整性。请手动下载安装。")
                 return
             }
-        } else {
-            expectedSHA256 = nil
+        } else if !signedManifestRequired {
             state = .failed(message: "Release notes 为空，无法验证下载完整性。请手动下载安装。")
             return
         }
@@ -286,6 +317,10 @@ final class UpdateManager {
                 releaseURL: dmgURL,
                 appPath: installedAppPath,
                 expectedSHA256: expectedSHA256,
+                manifestURL: signedManifestRequired ? release.manifestURL : nil,
+                signatureURL: signedManifestRequired ? release.signatureURL : nil,
+                expectedPublicKey: publicKey,
+                expectedKeyID: updateKeyID,
                 onStage: stageHandler
             )
             state = .idle
@@ -369,13 +404,28 @@ final class UpdateManager {
             throw URLError(.badServerResponse)
         }
 
-        // 注意：不再伪造 DMG URL。如果没有真实的 DMG 资产，assets 数组为空，
-        // 用户将看到 "Download..." 而非 "Install..."，点击后会打开发布页面。
+        // GitHub API 的匿名配额只有 60 次/小时；配额耗尽时仍要用可预测的
+        // Release 资产 URL 还原 DMG、清单和签名，避免界面直接失去 Install 按钮。
+        let normalizedVersion = normalize(version: tag)
+        let assetNames = [
+            AppUpdater.dmgFilename(for: normalizedVersion),
+            "XIsland-\(normalizedVersion).manifest.json",
+            "XIsland-\(normalizedVersion).manifest.sig"
+        ]
+        let assetBase = "https://github.com/Meteorkid/XIsland/releases/download/\(tag)/"
+        let assets: [[String: String]] = assetNames.compactMap { name in
+            guard let url = URL(string: assetBase + name) else { return nil }
+            return [
+                "name": name,
+                "browser_download_url": url.absoluteString
+            ]
+        }
+
         var payload: [String: Any] = [
             "tag_name": tag,
             "html_url": finalURL.absoluteString,
             "published_at": ISO8601DateFormatter().string(from: checkedAt),
-            "assets": []
+            "assets": assets
         ]
         if let body {
             payload["body"] = body

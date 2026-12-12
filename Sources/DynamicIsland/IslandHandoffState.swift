@@ -47,6 +47,8 @@ struct IslandHandoffState {
         isFadingOut = false
     }
 
+    mutating func releaseHoverSuppression() { isHoverSuppressed = false }
+
     mutating func beginFadeOut() -> UInt64? {
         guard !isFadingOut else { return nil }
         generation &+= 1

@@ -66,6 +66,7 @@ enum SessionSaveWorker {
                 let observed = snapshot.sourceInstanceId != nil
                 update(\.agentTypeRaw, to: snapshot.agentType.rawValue)
                 update(\.startTime, to: observed ? min(existing.startTime, snapshot.startTime) : snapshot.startTime)
+                update(\.lastActivityAt, to: max(existing.lastActivityAt ?? snapshot.lastActivityAt, snapshot.lastActivityAt))
                 update(\.completedAt, to: snapshot.completedAt)
                 update(\.completionNeedsReview, to: completionNeedsReview)
                 update(\.sourceNamespace, to: snapshot.sourceNamespace)
@@ -99,6 +100,7 @@ enum SessionSaveWorker {
                 stored.nativeTaskId = snapshot.nativeTaskId
                 stored.observationEndedAt = snapshot.observationEndedAt
                 stored.historyDate = snapshot.completedAt ?? snapshot.observationEndedAt ?? snapshot.startTime
+                stored.lastActivityAt = snapshot.lastActivityAt
                 stored.kimiCodeApprovalObservationData = approvalData
                 context.insert(stored)
                 let events = snapshot.events.map { StoredToolEvent(from: $0) }

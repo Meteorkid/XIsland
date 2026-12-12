@@ -216,7 +216,7 @@ final class SessionManager {
     private var kimiCodeOrphanObservations: [String: KimiCodeApprovalObservation] = [:]
     private var kimiCodeProjectionTransactions: [String: KimiCodeApprovalObservation] = [:]
     /// 与可见会话对象分离，隐藏再恢复不会丢失本次 App 已知的回合顺序。
-    @ObservationIgnored private var codexTurns: [String: (current: String, observed: Set<String>)] = [:]
+    @ObservationIgnored private var nativeTurns: [String: (current: String, observed: Set<String>)] = [:]
 
     /// Incremented to force SwiftUI to re-evaluate `visibleSessions` after linger expires.
     var visibleSessionsVersion: Int = 0
@@ -225,7 +225,7 @@ final class SessionManager {
     private let allowsExternalApplicationAccess: Bool
     private let captureWindowNumber: (AgentType, String) -> Int?
     private var observationLeases = ObservationLeaseLedger()
-    nonisolated(unsafe) private var observationTimer: Timer?
+    @ObservationIgnored private var observationTimer: Timer?
     private let observationClock: () -> TimeInterval
     private let observationWallClock: () -> Date
 
@@ -808,8 +808,16 @@ final class SessionManager {
             changed = true
         }
         guard changed else { return }
+        selectNextInteraction()
         publishToCompanion()
         AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
+    }
+
+    func cancelInteractionsForDisabledSource(_ agent: AgentType) {
+        guard !ZeroConfigManager.acceptsActivity(from: agent) else { return }
+        // 与切换开关同步释放当前及排队连接，不能等异步配置文件清理完成。
+        let affected = sessions.filter { $0.agentType == agent && $0.hasPendingInteraction }
+        reapStaleInteractionSessions(Set(affected.map(\.id)))
     }
 
     private func handleMessageImmediately(_ message: DIMessage) {
@@ -828,8 +836,12 @@ final class SessionManager {
             if closedAmazonQWrapperIDs.contains(message.sessionId) { return }
             if message.nativeEvent == "amazonq_wrapper_end" { closedAmazonQWrapperIDs.insert(message.sessionId) }
         }
-        if ZeroConfigManager.usesCompanionExtension(sourceAgent) || ZeroConfigManager.usesACPBridge(sourceAgent) || ZeroConfigManager.usesStateObserver(sourceAgent) || ZeroConfigManager.usesCodyBridge(sourceAgent) || ZeroConfigManager.usesAmazonQWrapper(sourceAgent) || ZeroConfigManager.usesWorkBuddyPlugin(sourceAgent),
-           !ZeroConfigManager.isAutoConfigEnabled(for: sourceAgent) { return }
+        guard ZeroConfigManager.acceptsActivity(from: sourceAgent) else { return }
+        if sourceAgent == .hermes, let turn = message.nativeTurnId,
+           let known = nativeTurns[message.sessionId], known.current != turn {
+            // 仅新提示能建立下一轮。旧轮的完成、中断和工具回执不得更改当前任务。
+            guard message.nativeEvent == "pre_llm_call", !known.observed.contains(turn) else { return }
+        }
         if message.hasObservationMetadata {
             expireObservationSources()
             switch observationLeases.accept(message, now: observationClock(), wallTime: observationWallClock()) {
@@ -861,7 +873,7 @@ final class SessionManager {
 
         if resolvedAgentType(for: message) == .codex,
            message.nativeEvent == "UserPromptSubmit", let turnID = message.nativeTurnId,
-           let known = codexTurns[message.sessionId],
+           let known = nativeTurns[message.sessionId],
            known.current != turnID, known.observed.contains(turnID) { return }
 
         if isCodexTurnObservation(message) {
@@ -873,9 +885,9 @@ final class SessionManager {
             if message.nativeEvent == "PreCompact" {
                 // 压缩开始本身就是活动证据，不要求伪造一个先行的用户提示。
                 // 只拒绝本次运行已见过且被新回合取代的 ID；跨重启的未知 ID 无法排序。
-                if let known = codexTurns[session.id], known.current != turnID,
+                if let known = nativeTurns[session.id], known.current != turnID,
                    known.observed.contains(turnID) { return }
-            } else if codexTurns[session.id]?.current != turnID { return }
+            } else if nativeTurns[session.id]?.current != turnID { return }
         }
 
         guard restoreArchivedSessionIfNeeded(message) else {
@@ -923,7 +935,7 @@ final class SessionManager {
             break
         }
 
-        if let session = sessionById(message.sessionId) { rememberCodexTurn(message, session: session) }
+        if let session = sessionById(message.sessionId) { rememberNativeTurn(message, session: session) }
 
         if message.hasObservationMetadata, let session = sessionById(message.sessionId) {
             session.sourceNamespace = message.sourceNamespace
@@ -954,7 +966,7 @@ final class SessionManager {
         guard let source, source.isSupported, source != .glm else { return }
         let agent = resolvedAgentType(for: message)
         guard agent == session.agentType else { return }
-        if agent == .codex, let turn = message.nativeTurnId, let known = codexTurns[session.id],
+        if agent == .codex, let turn = message.nativeTurnId, let known = nativeTurns[session.id],
            known.current != turn {
             let beginsNewTurn = ["UserPromptSubmit", "PreCompact"].contains(message.nativeEvent ?? "")
                 && !known.observed.contains(turn)
@@ -968,18 +980,22 @@ final class SessionManager {
             && ["Interrupt", "PreCompact", "PostCompact"].contains(message.nativeEvent ?? "")
     }
 
-    private func rememberCodexTurn(_ message: DIMessage, session: AgentSession) {
-        guard session.agentType == .codex, resolvedAgentType(for: message) == .codex,
-              let turnID = message.nativeTurnId,
-              ["UserPromptSubmit", "PreCompact", "PreToolUse", "PostToolUse", "PermissionRequest", "Stop"].contains(message.nativeEvent ?? ""),
-              message.nativeMessageReplay != true else { return }
-        // 新提示或压缩开始确认活动；工具、审批或结果仅补齐首次观测。
-        if message.nativeEvent == "UserPromptSubmit" || message.nativeEvent == "PreCompact" || codexTurns[session.id] == nil {
-            var known = codexTurns[session.id] ?? (current: turnID, observed: [])
-            known.current = turnID
-            known.observed.insert(turnID)
-            codexTurns[session.id] = known
+    private func rememberNativeTurn(_ message: DIMessage, session: AgentSession) {
+        guard let turnID = message.nativeTurnId, message.nativeMessageReplay != true,
+              session.agentType == resolvedAgentType(for: message) else { return }
+        switch session.agentType {
+        case .hermes:
+            guard message.nativeEvent == "pre_llm_call" else { return }
+        case .codex:
+            // 新提示或压缩开始确认活动，其他事件只补齐首次观测。
+            let event = message.nativeEvent ?? ""
+            guard ["UserPromptSubmit", "PreCompact"].contains(event)
+                || (nativeTurns[session.id] == nil && ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop"].contains(event))
+                else { return }
+        default: return
         }
+        nativeTurns[session.id, default: (current: turnID, observed: [])].observed.insert(turnID)
+        nativeTurns[session.id]?.current = turnID
     }
 
     private func kimiCodeRequest(_ message: DIMessage) -> KimiCodeApprovalObservation.Request? {
@@ -1412,6 +1428,13 @@ final class SessionManager {
         return session
     }
 
+    /// 排队中的请求也要按当前开关判断，早于自动批准与恢复历史。
+    private func acceptsInteraction(_ message: DIMessage) -> Bool {
+        !isLicenseSuspended && message.nativeMessageReplay != true && !message.hasObservationMetadata
+            && sessionById(message.sessionId)?.sourceInstanceId == nil
+            && ZeroConfigManager.acceptsActivity(from: resolvedAgentType(for: message))
+    }
+
     func handlePermissionRequest(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool) -> Void) {
         performPersistedOperation(onRejected: cancel) { [self] in
             handlePermissionRequestImmediately(message, delivery: delivery, cancel: cancel, respond: respond)
@@ -1419,10 +1442,7 @@ final class SessionManager {
     }
 
     private func handlePermissionRequestImmediately(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool) -> Void) {
-        // 请求可能在锁定前已入队，但尚未完成先前的历史写入。
-        guard !isLicenseSuspended else { cancel?(); return }
-        guard message.nativeMessageReplay != true, !message.hasObservationMetadata,
-              sessionById(message.sessionId)?.sourceInstanceId == nil,
+        guard acceptsInteraction(message),
               restoreArchivedSessionIfNeeded(message, activate: !bypassMode) else { cancel?(); return }
         if bypassMode {
             respond(true)
@@ -1430,9 +1450,8 @@ final class SessionManager {
         }
 
         let realAgent = resolvedAgentType(for: message)
-
         let session = findOrCreateSessionForInteraction(message)
-        rememberCodexTurn(message, session: session)
+        rememberNativeTurn(message, session: session)
         var request = PendingPermission(
             requestingAgent: realAgent,
             tool: message.tool ?? "unknown",
@@ -1500,9 +1519,7 @@ final class SessionManager {
     }
 
     private func handleQuestionRequestImmediately(_ message: DIMessage, delivery: InteractionDelivery? = nil, respond: @escaping @Sendable (String) -> Void, cancel: (@Sendable () -> Void)? = nil) {
-        guard !isLicenseSuspended else { cancel?(); return }
-        guard message.nativeMessageReplay != true, !message.hasObservationMetadata,
-              sessionById(message.sessionId)?.sourceInstanceId == nil else { cancel?(); return }
+        guard acceptsInteraction(message) else { cancel?(); return }
         let text = message.questionText ?? ""
         let options = message.options ?? []
         // Skip stub events (e.g. OpenCode fires a placeholder "Question" with no options
@@ -1562,9 +1579,7 @@ final class SessionManager {
     }
 
     private func handlePlanReviewImmediately(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool, String?) -> Void) {
-        guard !isLicenseSuspended else { cancel?(); return }
-        guard message.nativeMessageReplay != true, !message.hasObservationMetadata,
-              sessionById(message.sessionId)?.sourceInstanceId == nil,
+        guard acceptsInteraction(message),
               restoreArchivedSessionIfNeeded(message, activate: !bypassMode) else { cancel?(); return }
         if bypassMode {
             respond(true, nil)
@@ -2713,26 +2728,39 @@ final class SessionManager {
             if let id = message.toolCallId { return $0.toolCallId == id }
             return $0.toolCallId == nil && $0.tool == (message.tool ?? "") && !$0.isComplete
         }
+        let updatesToolMetadata = message.nativeEvent == "acp" || message.nativeEvent == "continue_snapshot"
+        let existingTool = matchingIndex.map { session.events[$0].tool }
+        let resultTool = updatesToolMetadata ? message.tool ?? existingTool : existingTool ?? message.tool
+        let imageSummary: String?
+        if resultTool?.lowercased() == "view_image", let bytes = message.toolResult?.utf8.count,
+           bytes > ToolEventPersistencePolicy.maxResultUTF8Bytes {
+            imageSummary = "[Image data omitted; original \(bytes) bytes]"
+        } else {
+            imageSummary = nil
+        }
+        let result = imageSummary ?? message.toolResult
+        let textOutput = imageSummary == nil ? result : nil
+        let linesRead = ToolEvent.estimateLinesRead(from: textOutput)
+        let testResults = ToolEvent.parseTestResults(from: textOutput)
         if let idx = matchingIndex {
-            if message.nativeEvent == "acp" || message.nativeEvent == "continue_snapshot" {
+            if updatesToolMetadata {
                 session.updateEvent(at: idx) { $0.tool = message.tool ?? session.events[idx].tool }
                 session.updateEvent(at: idx) { $0.input = message.toolInput }
             }
-            session.updateEvent(at: idx) { $0.result = message.toolResult }
+            session.updateEvent(at: idx) { $0.result = result }
             session.updateEvent(at: idx) { $0.linesAdded = message.linesAdded }
             session.updateEvent(at: idx) { $0.linesRemoved = message.linesRemoved }
             session.updateEvent(at: idx) { $0.isComplete = true }
             if resolvedAgentType(for: message) == .claudeCode, session.events[idx].tool != "Subagent" {
                 session.updateEvent(at: idx) { $0.completionUnconfirmed = false }
             }
-            session.updateEvent(at: idx) { $0.linesRead = ToolEvent.estimateLinesRead(from: message.toolResult) }
-            session.updateEvent(at: idx) { $0.testResults = ToolEvent.parseTestResults(from: message.toolResult) }
+            session.updateEvent(at: idx) { $0.linesRead = linesRead }
+            session.updateEvent(at: idx) { $0.testResults = testResults }
         } else {
             // Amp 等接口只提供结果；也可能在应用启动前已发出开始事件。
             session.appendEvent(ToolEvent(tool: message.tool ?? "unknown", input: message.toolInput,
-                result: message.toolResult, linesAdded: message.linesAdded, linesRemoved: message.linesRemoved,
-                isComplete: true, linesRead: ToolEvent.estimateLinesRead(from: message.toolResult),
-                testResults: ToolEvent.parseTestResults(from: message.toolResult), toolCallId: message.toolCallId))
+                result: result, linesAdded: message.linesAdded, linesRemoved: message.linesRemoved,
+                isComplete: true, linesRead: linesRead, testResults: testResults, toolCallId: message.toolCallId))
         }
         if !preservesTerminalState { session.currentTool = session.events.last(where: { $0.isRunning })?.tool }
         if message.observedState == "error", message.nativeMessageReplay != true, !preservesTerminalState {
@@ -3089,12 +3117,14 @@ final class SessionManager {
                 restored = matches.first
             }
             guard let stored = restored else {
-                codexTurns.removeValue(forKey: message.sessionId)
+                nativeTurns.removeValue(forKey: message.sessionId)
                 if unsavedKimiBackgroundTasks.removeValue(forKey: message.sessionId) != nil {
                     unsavedSessionIDs.remove(message.sessionId)
                 }
                 return true
             }
+            // Claude 兼容钩子可能实际属于已关闭的 IDE，依据恢复到的拥有者再核对一次。
+            guard ZeroConfigManager.acceptsActivity(from: stored.agentType) else { return false }
             let incomingAgent = AgentType.from(message.agentType)
                 ?? message.sessionId.split(separator: "-", maxSplits: 1).first.flatMap { AgentType(rawValue: String($0)) }
             let allowedMirror = source == .claudeCode && isCursorFamily(stored.agentType)

@@ -11,22 +11,37 @@ final class IntegrationSetupStateTests: XCTestCase {
 
     func testCatalogCoversAllSupportedSourcesExactlyOnce() {
         let agents = IntegrationSetupDescriptor.all.map(\.agent)
-        XCTAssertEqual(agents.count, 30)
+        XCTAssertEqual(agents.count, 31)
         XCTAssertEqual(Set(agents).count, agents.count)
         XCTAssertEqual(Set(agents), Set(AgentType.allCases.filter(\.isSupported)))
         XCTAssertTrue(agents.contains(.workBuddy))
-        XCTAssertFalse(agents.contains(.hermes))
+        XCTAssertTrue(agents.contains(.hermes))
     }
 
     func testManualRoutesMatchExistingInstallerBoundaries() {
         // 停用来源不再出现在接入目录；豆包工作只能手动添加连接器，不能自动配置。
-        let manual: Set<AgentType> = [.workBuddy, .kiro, .pearai, .zed, .jetbrainsAi,
+        let manual: Set<AgentType> = [.workBuddy, .kiro, .hermes, .pearai, .zed, .jetbrainsAi,
                                      .cody, .glm, .doubaoWork]
         for descriptor in IntegrationSetupDescriptor.all {
             XCTAssertEqual(descriptor.canAutoConfigure, !manual.contains(descriptor.agent), descriptor.agent.rawValue)
             XCTAssertEqual(descriptor.requiresManualSetup,
                            manual.contains(descriptor.agent) || descriptor.agent == .aider,
                            descriptor.agent.rawValue)
+        }
+    }
+
+    func testEveryOfferedSourceOpensItsOwnGuide() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        var targets = Set<URL>()
+        for descriptor in IntegrationSetupDescriptor.all {
+            let guide = try XCTUnwrap(descriptor.setupURL)
+            XCTAssertEqual(guide.host, "github.com")
+            let prefix = "/Meteorkid/XIsland/blob/main/"
+            XCTAssertTrue(guide.path.hasPrefix(prefix))
+            let path = String(guide.path.dropFirst(prefix.count))
+            XCTAssertTrue(targets.insert(guide).inserted, descriptor.agent.rawValue)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path), path)
         }
     }
 
@@ -164,12 +179,15 @@ final class IntegrationSetupStateTests: XCTestCase {
         XCTAssertEqual(phase(.aider, evidence), .connected)
     }
 
-    func testGLMAndUnsupportedHermesNeverBecomeIndependentConnections() {
+    func testHermesRequiresMatchingActivityAndGLMUsesItsHost() {
         let evidence = IntegrationSetupEvidence(installed: true, configured: true,
                                                configurationFingerprint: current, authorization: .granted,
                                                authorizationFingerprint: current, observedFingerprint: current)
         XCTAssertEqual(phase(.glm, evidence), .needsSetup)
-        XCTAssertEqual(phase(.hermes, evidence), .needsSetup)
+        XCTAssertEqual(phase(.hermes, evidence), .connected)
+        var waiting = evidence
+        waiting.observedFingerprint = nil
+        XCTAssertEqual(phase(.hermes, waiting), .needsSetup)
     }
 
     func testReminderStaysQuietForUnavailableDisabledConnectedAndWaitingSources() {
@@ -177,7 +195,7 @@ final class IntegrationSetupStateTests: XCTestCase {
             XCTAssertFalse(IntegrationSetupReminderPolicy.shouldPrompt(agent: .codex, phase: state,
                                                                       fingerprint: current, lastPrompted: [:]))
         }
-        for agent in [AgentType.glm, .hermes] {
+        for agent in [AgentType.glm, .windsurf] {
             XCTAssertFalse(IntegrationSetupReminderPolicy.shouldPrompt(agent: agent, phase: .needsSetup,
                                                                       fingerprint: current, lastPrompted: [:]))
         }

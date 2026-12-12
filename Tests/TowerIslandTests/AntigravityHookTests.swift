@@ -87,6 +87,18 @@ final class AntigravityHookAdapterTests: XCTestCase {
         XCTAssertEqual(complete.toolResult, "exit code 1")
     }
 
+    func testParallelToolsPreferTheirNativeIDsOverReusedStepNumbers() throws {
+        var data: [String: Any] = ["conversationId": "thread", "stepIdx": 3]
+        data["toolCall"] = ["name": "read_file", "id": "call-A"]
+        let first = try AntigravityHookAdapter.normalize(hookType: "PreToolUse", stdinData: data)
+        data["toolCall"] = ["name": "read_file", "id": "call-B"]
+        let second = try AntigravityHookAdapter.normalize(hookType: "PreToolUse", stdinData: data)
+        data["stepIdx"] = 4
+        let completion = try AntigravityHookAdapter.normalize(hookType: "PostToolUse", stdinData: data)
+        XCTAssertNotEqual(first.toolCallId, second.toolCallId)
+        XCTAssertEqual(second.toolCallId, completion.toolCallId)
+    }
+
     func testStopNeverClaimsCompletion() throws {
         let data: [String: Any] = base.merging(["terminationReason": "model_stop", "fullyIdle": true]) { _, new in new }
         let message = try AntigravityHookAdapter.normalize(hookType: "Stop", stdinData: data)
@@ -102,5 +114,34 @@ final class AntigravityHookAdapterTests: XCTestCase {
         XCTAssertThrowsError(try AntigravityHookAdapter.normalize(
             hookType: "Notification", stdinData: base
         ))
+    }
+
+    func testDesktopAppHostSetsTerminalAndSkipsStaleTerminalEnv() throws {
+        let env = [
+            "__CFBundleIdentifier": "com.google.antigravity",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:D66E1442-0262-49C9-BA60-D17E809A19BE",
+            "TERM_SESSION_ID": "w0t0p0:D66E1442-0262-49C9-BA60-D17E809A19BE",
+        ]
+        var message = try AntigravityHookAdapter.normalize(
+            hookType: "SessionStart", stdinData: base, environment: env
+        )
+        XCTAssertEqual(message.terminal, "Antigravity")
+
+        DIBridge.enrichProcessContext(&message, environment: env)
+        XCTAssertNil(message.hostTermSessionId)
+        XCTAssertNil(message.termSessionId)
+    }
+
+    func testCLIHostInITermDoesNotForceDesktopTerminal() throws {
+        let env = [
+            "__CFBundleIdentifier": "com.googlecode.iterm2",
+            "TERM_PROGRAM": "iTerm.app",
+            "ITERM_SESSION_ID": "w0t0p0:11111111-2222-4333-8444-555555555555",
+        ]
+        let message = try AntigravityHookAdapter.normalize(
+            hookType: "SessionStart", stdinData: base, environment: env
+        )
+        XCTAssertNil(message.terminal)
     }
 }

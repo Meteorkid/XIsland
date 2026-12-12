@@ -8,7 +8,11 @@ import DIShared
 /// `Stop` 带 `terminationReason` 与 `fullyIdle`。官方没有 SessionEnd，
 /// 因此 Stop 只标「完成未确认」，不冒充会话结束。
 enum AntigravityHookAdapter {
-    static func normalize(hookType: String, stdinData: [String: Any]?) throws -> DIMessage {
+    static func normalize(
+        hookType: String,
+        stdinData: [String: Any]?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> DIMessage {
         guard let data = stdinData, JSONSerialization.isValidJSONObject(data) else {
             throw DIBridge.NativePayloadError.invalidField("payload")
         }
@@ -27,6 +31,11 @@ enum AntigravityHookAdapter {
         message.agentType = "antigravity"
         message.nativeEvent = hookType
         message.statusIsAssistantReply = false
+        // Antigravity 桌面客户端通过 __CFBundleIdentifier 标识自身；从终端启动时可能继承
+        // 旧的 TERM_PROGRAM / ITERM_SESSION_ID，必须明确记为 Antigravity，避免误跳终端。
+        if environment["__CFBundleIdentifier"]?.lowercased() == "com.google.antigravity" {
+            message.terminal = "Antigravity"
+        }
         if let paths = data["workspacePaths"] as? [String],
            let first = paths.first, first.hasPrefix("/") {
             message.workingDir = first
@@ -45,8 +54,13 @@ enum AntigravityHookAdapter {
                 throw DIBridge.NativePayloadError.invalidField("toolCall")
             }
             message.tool = try text(call, "name")
-            let step = data["stepIdx"] as? Int
-            message.toolCallId = step.map { "antigravity-step-\($0)" } ?? "antigravity-tool"
+            // 同一步可以并行调用多个工具；新协议以 toolCall.id 配对，旧版退回步序。
+            if let id = call["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !id.utf8.contains(0) {
+                message.toolCallId = "antigravity-call-\(id)"
+            } else if let step = data["stepIdx"] as? Int {
+                message.toolCallId = "antigravity-step-\(step)"
+            }
             message.toolInput = DIBridge.outputText(call["args"])
             if hookType == "PostToolUse" {
                 let error = ((data["error"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

@@ -53,7 +53,6 @@ enum AgentType: String, CaseIterable, Codable, Identifiable, Sendable {
     /// 已停用、已并入其它产品、或从未完成接入的来源。
     /// 保留类型本身用于读取历史记录与旧事件，但不再出现在接入列表里提供新的配置。
     static let retiredSources: Set<AgentType> = [
-        .hermes,      // 从未列入接入目录
         .windsurf,    // 2026-06-02 起由 Cognition 更名为 Devin Desktop，走 devin
         .continue,    // 2026-06 被 Cursor 收购，仓库只读，最后版本 2.0.0
         .rooCode,     // 2026-05-15 停运，仓库归档

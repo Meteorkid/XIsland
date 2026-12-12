@@ -12,20 +12,26 @@ final class SessionJumpRoutingTests: XCTestCase {
     }
 
     func testCodexUsesConversationIDRatherThanSharedDirectoryOrCapturedWindow() throws {
-        // 用官方 CODEX_HOME 指向临时索引；否则本机已有的索引会把测试线程降级成打开项目。
-        let codexHome = FileManager.default.temporaryDirectory
-            .appendingPathComponent("xisland-codex-home-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: codexHome) }
-        try "{\"id\":\"\(thread)\"}\n".write(
-            to: codexHome.appendingPathComponent("session_index.jsonl"), atomically: true, encoding: .utf8)
-        setenv("CODEX_HOME", codexHome.path, 1)
-        defer { unsetenv("CODEX_HOME") }
-
         let first = TerminalJumpManager.plan(for: snapshot("codex-" + thread))
         XCTAssertEqual(first, .conversation(.codex, URL(string: "codex://threads/" + thread)!))
         let second = TerminalJumpManager.plan(for: snapshot("codex-AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"))
         XCTAssertNotEqual(first, second)
+    }
+
+    /// 回归：Codex 桌面端已迁至 sqlite 状态库，`session_index.jsonl` 陈旧或缺失当前会话时，
+    /// 仍必须直接走 `codex://threads/<id>`，不能降级成「打开项目」。
+    func testCodexThreadMissingFromStaleCLIIndexStillUsesDeepLink() throws {
+        let codexHome = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xisland-codex-stale-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: codexHome) }
+        try "{\"id\":\"01a216a3-0dc1-7d31-9a72-27ae0e55e764\"}\n".write(
+            to: codexHome.appendingPathComponent("session_index.jsonl"), atomically: true, encoding: .utf8)
+        setenv("CODEX_HOME", codexHome.path, 1)
+        defer { unsetenv("CODEX_HOME") }
+
+        XCTAssertEqual(TerminalJumpManager.plan(for: snapshot("codex-" + thread)),
+                       .conversation(.codex, URL(string: "codex://threads/" + thread)!))
     }
 
     func testCodexRejectsFallbackHashesAndMalformedConversationIDs() {
@@ -45,6 +51,69 @@ final class SessionJumpRoutingTests: XCTestCase {
             terminal: "Terminal", locator: "ts:" + thread)), .failure(.missingIdentity))
         XCTAssertEqual(TerminalJumpManager.plan(for: snapshot("codex-" + thread,
             terminal: "unknown-client")), .failure(.unavailable))
+    }
+
+    func testAntigravityDesktopIgnoresStaleHostTerminalAndAllowsEmptyWorkspace() {
+        let staleHost = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-1",
+            agentType: .antigravity,
+            terminal: "",
+            workingDirectory: "/tmp/same-project",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "修复跳转",
+            hostTermSessionId: "iterm:w0t0p0:" + thread
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: staleHost),
+            .project(.antigravity, URL(fileURLWithPath: "/tmp/same-project"), "修复跳转")
+        )
+
+        let noWorkspace = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-2",
+            agentType: .antigravity,
+            terminal: "Antigravity",
+            workingDirectory: "",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "纯对话"
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: noWorkspace),
+            .project(.antigravity, nil, "纯对话")
+        )
+
+        // agy CLI 在真实终端中运行时（带 terminal 或 tty termSessionId）仍应跳回终端标签页。
+        let cliInITerm = TerminalJumpManager.SessionSnapshot(
+            id: "antigravity-conv-3",
+            agentType: .antigravity,
+            terminal: "iTerm2",
+            workingDirectory: "/tmp/same-project",
+            termSessionId: "tty:/dev/ttys004",
+            windowNumber: nil,
+            title: "CLI 会话",
+            hostTermSessionId: "iterm:w0t0p0:" + thread
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: cliInITerm),
+            .terminal(.iTerm(id: "iterm:w0t0p0:" + thread))
+        )
+    }
+
+    func testDoubaoWorkRaisesDesktopApplicationWithoutWorkspace() {
+        let session = TerminalJumpManager.SessionSnapshot(
+            id: "doubao-a1b2c3d4",
+            agentType: .doubaoWork,
+            terminal: "",
+            workingDirectory: "",
+            termSessionId: nil,
+            windowNumber: nil,
+            title: "整理周报"
+        )
+        XCTAssertEqual(
+            TerminalJumpManager.plan(for: session),
+            .project(.doubaoWork, nil, "整理周报")
+        )
     }
 
     func testClaudeDesktopRequiresItsOwnLocalSessionMapping() throws {

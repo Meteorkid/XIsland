@@ -114,19 +114,52 @@ final class SessionPersistenceCleanupTests: XCTestCase {
         XCTAssertEqual(try freshContext.fetchCount(FetchDescriptor<StoredChatMessage>()), 0)
     }
 
-    func testCleanupRemovesStaleUnendedSessionsAndTheirOldOrphans() throws {
-        let manager = try makeManager()
-        let container = try XCTUnwrap(manager.modelContainer)
-        let old = Date(timeIntervalSinceNow: -90 * 86400)
-        insertSession("active", completedAt: old, status: .active, in: container.mainContext)
-        try insertOrphan("active", updatedAt: old, in: container.mainContext)
-        try container.mainContext.save()
+    func testRetentionUsesLatestActivityAndProtectsUnfinishedSessions() async throws {
+        for usesBackground in [false, true] {
+            let manager = try makeManager()
+            let container = try XCTUnwrap(manager.modelContainer)
+            let context = container.mainContext
+            let old = Date(timeIntervalSinceNow: -100 * 86400)
+            let unfinished: [SessionStatus] = [.active, .idle, .error, .waitingPermission, .completionUnconfirmed]
+            for status in unfinished {
+                insertSession(status.rawValue, completedAt: status == .active ? old : nil, status: status, in: context)
+            }
+            // 旧版行没有最近活动时间；有明确结束时间的旧行仍按配置保留。
+            insertSession("legacy-ended", completedAt: old, in: context)
+            try insertOrphan("active", updatedAt: old, in: context)
+            try context.save()
 
-        manager.cleanup(olderThanDays: 30)
+            let recent = AgentSession(id: "recent-activity", agentType: .codex, startTime: old)
+            recent.status = .completed
+            recent.completedAt = old
+            recent.lastActivityTime = old
+            let savedBeforeActivity = await save(recent, in: manager, usesBackground: usesBackground)
+            XCTAssertTrue(savedBeforeActivity)
 
-        XCTAssertEqual(manager.totalCount(), 0)
-        XCTAssertEqual(try orphanIDs(in: container), [])
-        XCTAssertEqual(manager.revision, 1)
+            recent.lastActivityTime = Date()
+            let savedRecent = await save(recent, in: manager, usesBackground: usesBackground)
+            XCTAssertTrue(savedRecent)
+
+            let ended = AgentSession(id: "expired-observation", agentType: .codex, startTime: old)
+            ended.status = .observationUnavailable
+            ended.observationEndedAt = old
+            ended.lastActivityTime = old
+            let savedEnded = await save(ended, in: manager, usesBackground: usesBackground)
+            XCTAssertTrue(savedEnded)
+
+            if usesBackground { try await manager.cleanupAsync(olderThanDays: 30) }
+            else { manager.cleanup(olderThanDays: 30) }
+
+            XCTAssertNil(manager.lastSaveError)
+            XCTAssertEqual(Set(manager.fetchHistory().map(\.sessionId)),
+                           ["recent-activity", "active", "idle", "error", "waitingPermission", "completionUnconfirmed"])
+            XCTAssertEqual(try orphanIDs(in: container), ["active"])
+        }
+    }
+
+    private func save(_ session: AgentSession, in manager: SessionPersistenceManager, usesBackground: Bool) async -> Bool {
+        if usesBackground { return await manager.saveAsync(session: session) }
+        return manager.save(session: session)
     }
 
     func testCleanupOrphansFollowTheirRetainedOrExpiredParentsBeforeAge() throws {

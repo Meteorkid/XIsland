@@ -82,9 +82,50 @@ enum AXConversationFocus {
             return .ambiguous
         case .unique(let index):
             guard index >= 0, index < scanned.elements.count else { return .notFound }
-            return AXUIElementPerformAction(scanned.elements[index], kAXPressAction as CFString) == .success
+            let target = scanned.elements[index]
+            if let window = enclosingWindow(of: target) {
+                raise(window)
+            }
+            return AXUIElementPerformAction(target, kAXPressAction as CFString) == .success
                 ? .focused : .notActionable
         }
+    }
+
+    /// 在多窗口客户端里按工作区目录名置顶唯一匹配的窗口。
+    /// 命中多个同名窗口时不做猜测，避免切到错误窗口。
+    @discardableResult
+    static func raiseWindow(matchingWorkspaceName workspaceName: String, in app: NSRunningApplication) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        guard let windows = windows(of: root), !windows.isEmpty else { return false }
+        let titles = windows.map { stringAttribute($0, kAXTitleAttribute) ?? "" }
+        guard case .unique(let index) = selectWindow(workspaceName: workspaceName, windowTitles: titles),
+              index >= 0, index < windows.count else {
+            return false
+        }
+        return raise(windows[index])
+    }
+
+    /// Pure window matcher, exposed for tests. Exact title match outranks
+    /// word-boundary segment match (e.g. `file.swift — xisland`); ties are ambiguous.
+    static func selectWindow(workspaceName: String, windowTitles: [String]) -> Selection {
+        let needle = normalized(workspaceName)
+        guard needle.count >= 2, needle.count <= maxLabelLength else { return .none }
+
+        var ranked: [(index: Int, rank: Int)] = []
+        for (index, rawTitle) in windowTitles.enumerated() {
+            let title = normalized(rawTitle)
+            guard !title.isEmpty else { continue }
+            if title == needle {
+                ranked.append((index, 0))
+            } else if containsAsSegment(title, needle) {
+                ranked.append((index, 1))
+            }
+        }
+        guard let bestRank = ranked.map(\.rank).min() else { return .none }
+        let best = ranked.filter { $0.rank == bestRank }
+        guard best.count == 1 else { return .ambiguous }
+        return .unique(best[0].index)
     }
 
     /// Pure matcher, exposed for tests. Exact matches outrank substring matches;
@@ -251,6 +292,50 @@ enum AXConversationFocus {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement) // swift-safety: allow CFTypeID-checked cast
+    }
+
+    private static func containsAsSegment(_ haystack: String, _ needle: String) -> Bool {
+        var searchStart = haystack.startIndex
+        while let range = haystack.range(of: needle, range: searchStart..<haystack.endIndex) {
+            let precededByWord = range.lowerBound > haystack.startIndex && {
+                let ch = haystack[haystack.index(before: range.lowerBound)]
+                return ch.isLetter || ch.isNumber || ch == "_" || ch == "-"
+            }()
+            let followedByWord = range.upperBound < haystack.endIndex && {
+                let ch = haystack[range.upperBound]
+                return ch.isLetter || ch.isNumber || ch == "_" || ch == "-"
+            }()
+            if !precededByWord && !followedByWord {
+                return true
+            }
+            searchStart = haystack.index(after: range.lowerBound)
+        }
+        return false
+    }
+
+    private static func enclosingWindow(of element: AXUIElement) -> AXUIElement? {
+        var current: AXUIElement? = element
+        for _ in 0..<16 {
+            guard let candidate = current else { return nil }
+            if stringAttribute(candidate, kAXRoleAttribute) == kAXWindowRole as String {
+                return candidate
+            }
+            current = elementAttribute(candidate, kAXParentAttribute)
+        }
+        return nil
+    }
+
+    @discardableResult
+    private static func raise(_ window: AXUIElement) -> Bool {
+        _ = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        return AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success
+    }
+
+    private static func windows(of appElement: AXUIElement) -> [AXUIElement]? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success,
+              let list = value as? [AXUIElement] else { return nil }
+        return list
     }
 
     private static func children(of element: AXUIElement) -> [AXUIElement]? {

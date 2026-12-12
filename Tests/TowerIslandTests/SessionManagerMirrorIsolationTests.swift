@@ -10,6 +10,30 @@ final class SessionManagerMirrorIsolationTests: XCTestCase {
         return message
     }
 
+    func testDisabledPluginAndEditionSourcesIgnoreLateActivity() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let defaults = AppPreferences.defaults
+        for agent in [AgentType.hermes, .doubaoWork, .kiro, .workBuddy, .qoder, .trae] {
+            let key = "autoConfigure." + agent.rawValue
+            let previous = defaults.object(forKey: key)
+            defer {
+                if let previous { defaults.set(previous, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            let manager = SessionManager()
+            defaults.set(false, forKey: key)
+            manager.handleMessage(message(.sessionStart, agent: agent))
+            XCTAssertTrue(manager.sessions.isEmpty, agent.rawValue)
+            defaults.set(true, forKey: key)
+            manager.handleMessage(message(.sessionStart, agent: agent))
+            let session = try XCTUnwrap(manager.sessions.first)
+            defaults.set(false, forKey: key)
+            manager.handleMessage(message(.sessionEnd, agent: agent))
+            XCTAssertFalse(session.completionNeedsReview)
+            XCTAssertNotEqual(session.status, .completed)
+        }
+    }
+
     func testRooAndPearSocketTasksRetainSixteenIndependentPrompts() {
         let manager = SessionManager()
         for agent in [AgentType.rooCode, .pearai] {
@@ -27,7 +51,7 @@ final class SessionManagerMirrorIsolationTests: XCTestCase {
 
     func testEveryIndependentSourceKeepsItsSessionWithSharedSuffix() {
         let manager = SessionManager()
-        let agents = AgentType.allCases.filter { $0 != .claudeCode && $0 != .hermes }
+        let agents = AgentType.allCases.filter { $0 != .claudeCode }
         for agent in agents {
             var start = message(.sessionStart, agent: agent)
             start.prompt = agent.rawValue

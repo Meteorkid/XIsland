@@ -13,10 +13,11 @@ struct IntegrationSetupDiscoveryEntry: Sendable {
     let detail: String?
     let canAutoConfigure: Bool
     let mcpRequired: Bool
+    let editionHooks: EditionHookFiles?
 
     init(agent: AgentType, installed: Bool, configured: Bool, fingerprint: String,
          appURL: URL?, codexBinary: URL?, detail: String?, canAutoConfigure: Bool,
-         mcpRequired: Bool = false) {
+         mcpRequired: Bool = false, editionHooks: EditionHookFiles? = nil) {
         self.agent = agent
         self.installed = installed
         self.configured = configured
@@ -26,6 +27,7 @@ struct IntegrationSetupDiscoveryEntry: Sendable {
         self.detail = detail
         self.canAutoConfigure = canAutoConfigure
         self.mcpRequired = mcpRequired
+        self.editionHooks = editionHooks
     }
 }
 
@@ -39,6 +41,7 @@ enum IntegrationSetupDiscovery {
         let isExecutable: @Sendable (URL) -> Bool
         let extensionIDs: Set<String>?
         let hasConfiguration: @Sendable (AgentType) -> Bool
+        var qoderCNDirectory: String?
 
         @MainActor
         static var live: Self {
@@ -63,7 +66,8 @@ enum IntegrationSetupDiscovery {
                             return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
                                 && !directory.boolValue && FileManager.default.isExecutableFile(atPath: url.path)
                         }, extensionIDs: nil,
-                        hasConfiguration: { ZeroConfigManager.hasConfiguration(for: $0) })
+                        hasConfiguration: { ZeroConfigManager.hasConfiguration(for: $0) },
+                        qoderCNDirectory: ProcessInfo.processInfo.environment["QODERCN_CONFIG_DIR"])
         }
     }
 
@@ -79,13 +83,24 @@ enum IntegrationSetupDiscovery {
     static func scan(environment: Environment) -> [IntegrationSetupDiscoveryEntry] {
         let bridge = environment.homeDirectory.appendingPathComponent(".xisland/bin/di-bridge").path
         let extensions = Set((environment.extensionIDs ?? installedExtensionIDs(home: environment.homeDirectory)).map { $0.lowercased() })
+        let directories = executableDirectories(in: environment)
+        func executable(_ names: [String]) -> URL? {
+            for name in names {
+                for directory in directories {
+                    guard !Task.isCancelled else { return nil }
+                    let url = directory.appendingPathComponent(name, isDirectory: false)
+                    if environment.isExecutable(url) { return url }
+                }
+            }
+            return nil
+        }
         var result: [IntegrationSetupDiscoveryEntry] = []
         for agent in AgentType.allCases where agent.isSupported {
             guard !Task.isCancelled else { return [] }
             let descriptor = IntegrationSetupDescriptor.descriptor(for: agent, language: "en")
             let appIDs = applicationIDs(for: agent)
             let applications = appIDs.compactMap { id in environment.applicationURL(id).map { (id, $0) } }
-            let binary = executable(names: executableNames(for: agent), environment: environment)
+            let binary = executable(executableNames(for: agent))
             let namedApp = namedApplication(for: agent).flatMap { environment.applicationNamedURL($0) }
             let extensionInstalled = extensionIDs(for: agent).contains { extensions.contains($0) }
             let app = applications.first?.1 ?? namedApp ?? (extensionInstalled
@@ -97,13 +112,26 @@ enum IntegrationSetupDiscovery {
             var installed = app != nil || binary != nil || extensionInstalled
             var automatic = descriptor.canAutoConfigure
             var detail: String?
+            var editionHooks: EditionHookFiles?
             if agent == .glm {
                 installed = false
                 automatic = false
                 detail = "GLM 是模型来源，需要通过已接入的客户端上报。"
             } else if agent == .trae {
-                automatic = applications.contains { $0.0 == "cn.trae.app" }
-                if installed && !automatic { detail = "已发现 Trae；自动配置仅覆盖 Trae CN。" }
+                let files = EditionHookFiles.trae(home: environment.homeDirectory,
+                    cn: applications.contains { $0.0 == "cn.trae.app" },
+                    international: applications.contains { $0.0 == "com.trae.app" })
+                editionHooks = files
+                automatic = !files.urls.isEmpty
+                if installed && !automatic { detail = "TRAE Solo 需单独核对 Hooks 设置。" }
+            } else if agent == .qoder {
+                let cn = executable(["qodercn"]) != nil
+                installed = installed || cn
+                let files = EditionHookFiles.qoder(home: environment.homeDirectory, cn: cn,
+                    international: binary != nil, cnDirectory: environment.qoderCNDirectory)
+                editionHooks = files
+                automatic = !files.invalidCNDirectory && !files.urls.isEmpty
+                if installed && !automatic { detail = "请为 QODERCN_CONFIG_DIR 指定绝对路径。" }
             } else if agent == .copilot {
                 // VS Code 宿主本身不证明用户安装了 Copilot。
                 installed = extensionInstalled
@@ -124,7 +152,8 @@ enum IntegrationSetupDiscovery {
             } else if agent == .kiloCode {
                 detail = "Kilo Code CLI 与 VS Code 扩展共用 ~/.config/kilo/plugin；插件只观察，权限与问答仍在 Kilo 内处理。"
             }
-            let hookConfigured = installed && agent != .glm && environment.hasConfiguration(agent)
+            let hookConfigured = installed && agent != .glm
+                && (editionHooks?.isConfigured(bridgePath: bridge) ?? environment.hasConfiguration(agent))
             let mcpRequired = installed && ApprovalContextMapSettings.isEnabled()
                 && MCPConfigurationManager.isSupported(agent)
                 && MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridge)
@@ -133,6 +162,9 @@ enum IntegrationSetupDiscovery {
             )
             let configured = hookConfigured && mcpConfigured
             var definition = try? expectedDefinition(for: agent, homeDirectory: environment.homeDirectory.path, bridgePath: bridge)
+            if let editionHooks, let current = definition {
+                definition = current + editionHooks.fingerprintSuffix
+            }
             if MCPConfigurationManager.isSupported(agent),
                let mcp = MCPConfigurationManager.expectedDefinition(
                 for: agent, bridgePath: bridge, homeDirectory: environment.homeDirectory
@@ -156,7 +188,8 @@ enum IntegrationSetupDiscovery {
             let fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             result.append(IntegrationSetupDiscoveryEntry(agent: agent, installed: installed, configured: configured,
                 fingerprint: fingerprint, appURL: app, codexBinary: codexBinary,
-                detail: detail, canAutoConfigure: installed && automatic, mcpRequired: mcpRequired))
+                detail: detail, canAutoConfigure: installed && automatic, mcpRequired: mcpRequired,
+                editionHooks: editionHooks))
         }
         return result
     }
@@ -209,33 +242,34 @@ enum IntegrationSetupDiscovery {
         case .amp: return try AmpPluginConfiguration.source(bridgePath: bridgePath)
         case .pi: return try PiPluginConfiguration.source(bridgePath: bridgePath)
         case .aider: return try AiderWrapperConfiguration.source(bridgePath: bridgePath)
-        case .workBuddy:
-            let files = try WorkBuddyPluginConfiguration.files(bridgePath: bridgePath)
+        case .workBuddy, .hermes, .doubaoWork:
+            let files: [String: Data]
+            switch agent {
+            case .workBuddy: files = try WorkBuddyPluginConfiguration.files(bridgePath: bridgePath)
+            case .hermes: files = try HermesPluginConfiguration.files(bridgePath: bridgePath)
+            default: files = try DoubaoWorkConnectorConfiguration.files(bridgePath: bridgePath)
+            }
             return files.keys.sorted().map { $0 + ":" + String(decoding: files[$0]!, as: UTF8.self) }.joined(separator: "\n")
         case .kiro:
             return try json(KiroHookConfiguration.merging(into: [:], bridgePath: bridgePath,
                 cliVersion: KiroHookConfiguration.documentedCLIVersion, engine: "v3"))
-        case .doubaoWork:
-            let files = try DoubaoWorkConnectorConfiguration.files(bridgePath: bridgePath)
-            return files.keys.sorted().map { $0 + ":" + String(decoding: files[$0]!, as: UTF8.self) }.joined(separator: "\n")
         default: return "manual-integration-v1:\(agent.rawValue)"
         }
     }
 
-    private static func executable(names: [String], environment: Environment) -> URL? {
+    private static func executableDirectories(in environment: Environment) -> [URL] {
         let home = environment.homeDirectory.path
         let directories = environment.path.split(separator: ":").map(String.init)
             + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin",
                "\(home)/.cargo/bin", "\(home)/.npm-global/bin", "\(home)/.bun/bin", "\(home)/.volta/bin",
                "\(home)/.opencode/bin", "\(home)/.claude/local"]
-        for name in names {
-            for directory in directories where directory.hasPrefix("/") {
-                guard !Task.isCancelled else { return nil }
-                let url = URL(fileURLWithPath: directory).appendingPathComponent(name)
-                if environment.isExecutable(url) { return url }
-            }
+        // GUI 的 PATH 与常用安装目录往往重合。按搜索顺序去重，每轮只生成一次。
+        var seen = Set<String>()
+        return directories.compactMap { path in
+            guard path.hasPrefix("/") else { return nil }
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            return seen.insert(directory.path).inserted ? directory : nil
         }
-        return nil
     }
 
     private static func namedApplication(for agent: AgentType) -> String? {
@@ -258,6 +292,7 @@ enum IntegrationSetupDiscovery {
         case .kimi: ["kimi", "kimi-code"]
         case .deepseek: ["codewhale", "deepseek"]
         case .kiro: ["kiro-cli"]
+        case .hermes: ["hermes"]
         case .amp: ["amp"]
         case .pi: ["pi"]
         case .aider: ["aider"]

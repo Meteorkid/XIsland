@@ -60,4 +60,21 @@ final class AXConversationFocusTests: XCTestCase {
         XCTAssertEqual(AXConversationFocus.select(title: "Fix login bug",
             candidates: [candidate(0, "Fix logout bug")]), .none)
     }
+
+    func testSelectWindowMatchesUniqueWorkspaceSegmentAndRejectsAmbiguousOrPartial() {
+        let titles = [
+            "README.md — meteor-store — Antigravity",
+            "TerminalJumpManager.swift — xisland — Antigravity",
+            "myxisland2 — Antigravity",
+        ]
+        XCTAssertEqual(AXConversationFocus.selectWindow(workspaceName: "xisland", windowTitles: titles), .unique(1))
+        XCTAssertEqual(AXConversationFocus.selectWindow(workspaceName: "meteor-store", windowTitles: titles), .unique(0))
+        XCTAssertEqual(AXConversationFocus.selectWindow(workspaceName: "unknown-repo", windowTitles: titles), .none)
+
+        let duplicate = [
+            "A.swift — xisland — Antigravity",
+            "B.swift — xisland — Antigravity",
+        ]
+        XCTAssertEqual(AXConversationFocus.selectWindow(workspaceName: "xisland", windowTitles: duplicate), .ambiguous)
+    }
 }

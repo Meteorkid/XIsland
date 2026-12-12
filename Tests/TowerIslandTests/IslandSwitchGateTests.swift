@@ -1,13 +1,7 @@
 import XCTest
 @testable import XIsland
 
-/// 岛切换让位判定：核心约束是「没有对端在运行就不隐藏」。
 final class IslandSwitchGateTests: XCTestCase {
-    func testCannotInitiateSwitchWithoutRunningPeer() {
-        XCTAssertFalse(IslandSwitchGate.canInitiateSwitch(isAnyPeerRunning: false))
-        XCTAssertTrue(IslandSwitchGate.canInitiateSwitch(isAnyPeerRunning: true))
-    }
-
     func testWatchdogRestoresOnlyWhenHiddenAndPeerAbsent() {
         XCTAssertTrue(IslandSwitchGate.shouldRestoreAfterHandoff(
             isHiddenByIslandSwitch: true, isVisible: false, isAnyPeerRunning: false))

@@ -6,6 +6,7 @@ struct IntegrationSetupRow: Identifiable {
     let detail: String
     let canConfigure: Bool
     let lastSeen: Date?
+    var filesReady = false
 
     var id: String { agent.rawValue }
 }
@@ -28,6 +29,7 @@ struct IntegrationSetupView: View {
     @State private var showsAllSources = false
     @State private var expandedDetails: Set<String> = []
     @State private var handledFocusID: UUID?
+    @State private var copiedHermesCommand = false
 
     private var pendingRows: [IntegrationSetupRow] { IntegrationSetupPresentation.pendingRows(rows) }
     private var readyRows: [IntegrationSetupRow] { IntegrationSetupPresentation.readyRows(rows) }
@@ -210,13 +212,13 @@ struct IntegrationSetupView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(row.phase == .connected ? Color.green : Color.secondary)
                     }
-                    Text(row.phase == .disabled
-                         ? copy("已在设置中关闭，可在 X Island 设置中重新开启。", "Disabled in settings. Re-enable this connection in X Island settings.")
-                         : row.agent == .codex && row.phase == .needsAuthorization
-                         ? copy("配置已准备，还需你在 Codex 中确认信任。", "Setup is ready. Confirm trust in Codex to continue.") : row.detail)
+                    Text(summary(for: row))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                    if row.agent == .hermes && row.phase == .needsSetup && row.filesReady {
+                        hermesCommand
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let action = IntegrationSetupPresentation.rowAction(
@@ -257,6 +259,53 @@ struct IntegrationSetupView: View {
         .accessibilityIdentifier("integration-setup.row.\(row.id)")
     }
 
+    private func summary(for row: IntegrationSetupRow) -> String {
+        if row.phase == .disabled {
+            return copy("已在设置中关闭，可在 X Island 设置中重新开启。", "Disabled in settings. Re-enable this connection in X Island settings.")
+        }
+        if row.agent == .codex && row.phase == .needsAuthorization {
+            return copy("配置已准备，还需你在 Codex 中确认信任。", "Setup is ready. Confirm trust in Codex to continue.")
+        }
+        guard row.filesReady, row.phase == .needsSetup else { return row.detail }
+        switch row.agent {
+        case .hermes:
+            return copy("将 xisland 文件夹放入 Hermes 的 plugins 目录。审阅后运行下方命令，重启会话。",
+                        "Copy xisland to your Hermes plugins folder. Review it, run this command and restart the session.")
+        case .workBuddy:
+            return copy("在 WorkBuddy 添加导出的本地插件，审阅并启用后新建任务。",
+                        "Add the local plugin in WorkBuddy, review and enable it, then start a task.")
+        case .doubaoWork:
+            return copy("在豆包工作添加 STDIO 连接器，再调用一次 xisland_activity。",
+                        "Add a STDIO connector in Doubao Work and call xisland_activity once.")
+        case .kiro:
+            return copy("将 V3 配置放到 Kiro 的 hooks 目录，重启客户端后新建任务。",
+                        "Place the V3 file in Kiro’s hooks directory, restart Kiro and start a task.")
+        default: return row.detail
+        }
+    }
+
+    private var hermesCommand: some View {
+        HStack(spacing: 8) {
+            Text(HermesPluginConfiguration.enableCommand)
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+            Button(copiedHermesCommand ? copy("已复制", "Copied") : copy("复制命令", "Copy command")) {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                copiedHermesCommand = pasteboard.setString(HermesPluginConfiguration.enableCommand, forType: .string)
+            }
+            .buttonStyle(.link)
+            .font(.system(size: 12))
+            .accessibilityIdentifier("integration-setup.copy.hermes")
+        }
+        .frame(minHeight: 24)
+        .task(id: copiedHermesCommand) {
+            guard copiedHermesCommand else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copiedHermesCommand = false
+        }
+    }
+
     private func rowDetails(_ row: IntegrationSetupRow) -> some View {
         DisclosureGroup(isExpanded: Binding(get: { expandedDetails.contains(row.id) }, set: {
             if $0 { expandedDetails.insert(row.id) } else { expandedDetails.remove(row.id) }
@@ -269,7 +318,7 @@ struct IntegrationSetupView: View {
                 }
                 Button(copy("打开完整指南", "Open full guide")) { onOpenGuide(row.agent) }
                     .buttonStyle(.link)
-                    .accessibilityIdentifier(row.phase == .needsSetup && onPrepareFiles != nil && [AgentType.workBuddy, .kiro].contains(row.agent)
+                    .accessibilityIdentifier(row.phase == .needsSetup && onPrepareFiles != nil && IntegrationSetupArtifacts.supportsPreparation(for: row.agent)
                         ? "integration-setup.action.\(row.id)" : "integration-setup.guide.\(row.id)")
             }
             .font(.system(size: 12))
@@ -322,6 +371,7 @@ struct IntegrationSetupView: View {
     private func primaryTitle(_ action: IntegrationSetupAction) -> String {
         switch action {
         case .prepareAll, .configure: copy("自动完成配置", "Set up automatically")
+        case .prepareFiles: copy("查看接入文件", "Show setup files")
         case .refresh: copy("重新检查", "Check again")
         default: copy("继续接入", "Continue setup")
         }
@@ -331,7 +381,7 @@ struct IntegrationSetupView: View {
         switch action {
         case .prepareAll, .configure: copy("准备接入", "Set up")
         case .openClient: copy("前往确认", "Open app")
-        case .prepareFiles: copy("接入文件", "Setup files")
+        case .prepareFiles: copy("查看接入文件", "Show setup files")
         case .openGuide: copy("查看步骤", "View steps")
         case .refresh: copy("重新检查", "Check again")
         }

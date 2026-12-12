@@ -1109,7 +1109,7 @@ struct PreferencesView: View {
             glmAPIKey = QuotaTracker.loadAPIKey(for: "glm") ?? ""
         }
         .task {
-            await AppDelegate.shared?.integrationSetupManager.refresh()
+            await AppDelegate.shared?.integrationSetupManager.refreshIfIdle()
         }
         .sheet(isPresented: $showAddServerSheet) {
             addServerSheet
@@ -1736,7 +1736,9 @@ struct PreferencesView: View {
                                 set: { enabled in
                                     configurationTasks[agent]?.cancel()
                                     configurationTasks[agent] = Task {
-                                        await ZeroConfigManager.setAutoConfigEnabled(enabled, for: agent)
+                                        await ZeroConfigManager.setAutoConfigEnabled(enabled, for: agent) {
+                                            sessionManager.cancelInteractionsForDisabledSource(agent)
+                                        }
                                         guard !Task.isCancelled else { return }
                                         await AppDelegate.shared?.integrationSetupManager.refresh()
                                     }
