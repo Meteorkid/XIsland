@@ -30,6 +30,7 @@ final class IntegrationSetupPresentationTests: XCTestCase {
         XCTAssertEqual(primary([row(.workBuddy, .needsSetup)]), .prepareFiles(.workBuddy))
         XCTAssertEqual(primary([row(.kiro, .needsSetup)]), .prepareFiles(.kiro))
         XCTAssertEqual(primary([row(.doubaoWork, .needsSetup)]), .prepareFiles(.doubaoWork))
+        XCTAssertEqual(primary([row(.hermes, .needsSetup)]), .prepareFiles(.hermes))
         XCTAssertEqual(primary([row(.zed, .needsSetup)]), .openGuide(.zed))
         XCTAssertEqual(primary([row(.aider, .needsSetup, canConfigure: true)]), .openGuide(.aider),
                        "等待手动启动的已准备入口不需要重写配置")
@@ -50,7 +51,7 @@ final class IntegrationSetupPresentationTests: XCTestCase {
 
     func testDisabledMissingAndModelSourcesNeverEnterThePrimaryWorkflow() {
         let rows = [row(.codex, .disabled, canConfigure: true), row(.cursor, .notInstalled, canConfigure: true),
-                    row(.glm, .needsSetup), row(.hermes, .needsSetup)]
+                    row(.glm, .needsSetup), row(.windsurf, .needsSetup)]
 
         XCTAssertNil(primary(rows))
         XCTAssertTrue(IntegrationSetupPresentation.pendingRows(rows).isEmpty)
@@ -72,7 +73,10 @@ final class IntegrationSetupPresentationTests: XCTestCase {
     }
 
     func testFailedChecksRetryAutomaticConfigurationWhenRepairIsAvailable() {
-        XCTAssertEqual(primary([row(.codex, .checkFailed, canConfigure: true)]), .prepareAll)
+        XCTAssertEqual(primary([row(.codex, .checkFailed, canConfigure: true)]), .configure(.codex))
+        XCTAssertEqual(IntegrationSetupPresentation.rowAction(
+            row(.qoder, .checkFailed, canConfigure: true), canPrepareAll: true, canPrepareFiles: true
+        ), .configure(.qoder))
         XCTAssertEqual(IntegrationSetupPresentation.primaryAction(
             [row(.codex, .checkFailed, canConfigure: true)],
             canPrepareAll: false, canPrepareFiles: true

@@ -11,7 +11,7 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
             return true
         }))
         XCTAssertEqual(Set(entries.map(\.agent)), Set(AgentType.allCases.filter(\.isSupported)))
-        XCTAssertFalse(entries.contains { $0.agent == .hermes })
+        XCTAssertTrue(entries.contains { $0.agent == .hermes && !$0.installed })
         XCTAssertFalse(entries.contains { $0.installed || $0.configured || $0.canAutoConfigure })
         XCTAssertEqual(configurationReads.withLock { $0 }, 0)
     }
@@ -48,6 +48,19 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
         XCTAssertFalse(entry.installed)
     }
 
+    func testOverlappingSearchDirectoriesAreCheckedOncePerBinary() {
+        let probe = expectation(description: "PATH 和内置查找路径重复时只查一次")
+        probe.assertForOverFulfill = true
+        let fixture = IntegrationSetupDiscovery.Environment(homeDirectory: URL(fileURLWithPath: "/fixture/home"),
+            path: "/opt/homebrew/bin:/opt/homebrew/bin/:/opt/homebrew/bin", applicationURL: { _ in nil },
+            isExecutable: { url in
+                if url.path == "/opt/homebrew/bin/hermes" { probe.fulfill() }
+                return false
+            }, extensionIDs: [], hasConfiguration: { _ in false })
+        _ = IntegrationSetupDiscovery.scan(environment: fixture)
+        wait(for: [probe], timeout: 1)
+    }
+
     func testCodexPrefersDesktopCoreOverPathBinary() throws {
         let app = URL(fileURLWithPath: "/Applications/ChatGPT.app")
         let embedded = app.appendingPathComponent("Contents/Resources/codex-cli/bin/codex")
@@ -65,12 +78,26 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
         XCTAssertEqual(entry.codexBinary?.path, "/fixture/bin/codex")
     }
 
-    func testOnlyTraeCNIsAutomaticallyConfigured() throws {
+    func testTraeUsesTheInstalledEditionAndLeavesSoloManual() throws {
         for id in ["com.trae.app", "cn.trae.solo.app", "cn.trae.app"] {
             let entry = try find(.trae, in: environment(applications: [id: URL(fileURLWithPath: "/Applications/Trae.app")]))
             XCTAssertTrue(entry.installed)
-            XCTAssertEqual(entry.canAutoConfigure, id == "cn.trae.app")
+            XCTAssertEqual(entry.canAutoConfigure, id != "cn.trae.solo.app")
         }
+    }
+
+    func testHermesIsDiscoveredByItsExecutableAndRequiresNativeEnablement() throws {
+        let entry = try find(.hermes, in: environment(executablePaths: ["/fixture/bin/hermes"]))
+        XCTAssertTrue(entry.installed)
+        XCTAssertFalse(entry.canAutoConfigure)
+        XCTAssertFalse(entry.configured)
+        XCTAssertTrue(IntegrationSetupArtifacts.supportsPreparation(for: .hermes))
+    }
+
+    func testQoderCNExecutableIsRecognized() throws {
+        let entry = try find(.qoder, in: environment(executablePaths: ["/fixture/bin/qodercn"]))
+        XCTAssertTrue(entry.installed)
+        XCTAssertTrue(entry.canAutoConfigure)
     }
 
     func testDoubaoWorkIsDetectedButNeverAutoConfigured() throws {
@@ -103,7 +130,7 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
         let cn = try find(.trae, in: environment(applications: ["cn.trae.app": URL(fileURLWithPath: "/Applications/Trae CN.app")], configured: { _ in true }))
         let international = try find(.trae, in: environment(applications: ["com.trae.app": URL(fileURLWithPath: "/Applications/Trae.app")], configured: { _ in true }))
         XCTAssertNotEqual(cn.fingerprint, international.fingerprint)
-        XCTAssertFalse(international.canAutoConfigure)
+        XCTAssertTrue(international.canAutoConfigure)
     }
 
     func testRetiredSourcesAreNotOfferedEvenWhenTheirBinariesExist() throws {
@@ -210,8 +237,8 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
         let entries = IntegrationSetupDiscovery.scan(environment: environment(
             applications: ["com.trae.app": URL(fileURLWithPath: "/Applications/Trae.app")],
             executablePaths: ["/fixture/bin/claude", "/fixture/bin/codex", "/fixture/bin/kiro-cli"]))
-        XCTAssertEqual(IntegrationSetupDiscovery.automaticAgents(in: entries), [.claudeCode, .codex])
-        XCTAssertEqual(IntegrationSetupDiscovery.automaticAgents(in: entries, requested: [.codex, .kiro, .trae, .hermes]), [.codex])
+        XCTAssertEqual(IntegrationSetupDiscovery.automaticAgents(in: entries), [.claudeCode, .codex, .trae])
+        XCTAssertEqual(IntegrationSetupDiscovery.automaticAgents(in: entries, requested: [.codex, .kiro, .trae, .hermes]), [.codex, .trae])
         XCTAssertTrue(IntegrationSetupDiscovery.automaticAgents(in: entries, requested: []).isEmpty)
     }
 

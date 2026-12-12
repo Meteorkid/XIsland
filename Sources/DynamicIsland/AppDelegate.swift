@@ -1292,6 +1292,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           let url = await self.integrationSetupManager.prepareFiles(for: agent),
                           !Task.isCancelled else { return }
                     if agent == .doubaoWork { NSWorkspace.shared.open(url) }
+                    else if agent == .hermes {
+                        NSWorkspace.shared.activateFileViewerSelecting([url.appendingPathComponent("xisland")])
+                    }
                     else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                 }
             }, focusRequest: focusRequest, clientLauncher: integrationClientLauncher)

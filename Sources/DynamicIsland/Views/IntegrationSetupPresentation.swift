@@ -67,7 +67,7 @@ enum IntegrationSetupPresentation {
                 ? .prepareFiles(row.agent) : .openGuide(row.agent)
         case .waitingForActivity: return .refresh
         case .checkFailed:
-            return canPrepareAll && row.canConfigure ? .prepareAll : .refresh
+            return canPrepareAll && row.canConfigure ? .configure(row.agent) : .refresh
         case .notInstalled: return .openGuide(row.agent)
         case .connected: return nil
         }

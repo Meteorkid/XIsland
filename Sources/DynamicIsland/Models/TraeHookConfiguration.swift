@@ -3,11 +3,10 @@ import CoreFoundation
 
 /// Trae hooks 配置。
 ///
-/// 官方文档（docs.trae.ai/ide/hook-configuration-reference）说明：国内版与国际版的**全局**
-/// Hook 都读取 `~/.trae-cn/hooks.json`；`~/.trae/hooks.json` 是项目级路径
-/// （`$PROJECT/.trae/hooks.json`），只在对应目录作为工作区时生效，不作为全局配置写入。
+/// 国内版与国际版共用事件格式，使用不同的用户级配置目录。
 enum TraeHookConfiguration {
     static let relativeConfigPath = ".trae-cn/hooks.json"
+    static let internationalConfigPath = ".trae/hooks.json"
     static let events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification"]
     enum ConfigurationError: Error { case invalidVersion, unsupportedLegacyEntry }
 

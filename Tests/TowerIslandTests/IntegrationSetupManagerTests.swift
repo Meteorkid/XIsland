@@ -6,7 +6,7 @@ import XCTest
 final class IntegrationSetupManagerTests: XCTestCase {
     func testUnsupportedEditionRequiresSetupEvenWhenOldConfigurationExists() async throws {
         let fixture = Fixture(entries: [IntegrationSetupDiscoveryEntry(agent: .trae, installed: true,
-            configured: true, fingerprint: "international", appURL: nil, codexBinary: nil,
+            configured: true, fingerprint: "solo", appURL: nil, codexBinary: nil,
             detail: nil, canAutoConfigure: false)])
         let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
         await manager.refresh()
@@ -405,7 +405,7 @@ final class IntegrationSetupManagerTests: XCTestCase {
         XCTAssertEqual(phase(.claudeCode, in: manager), .disabled)
         XCTAssertEqual(phase(.cursor, in: manager), .notInstalled)
         XCTAssertEqual(phase(.glm, in: manager), .needsSetup)
-        XCTAssertNil(row(.hermes, in: manager))
+        XCTAssertEqual(phase(.hermes, in: manager), .notInstalled)
     }
 
     func testWaitingForFirstActivityIsIntroducedOnlyOnceAcrossRestart() async throws {
@@ -510,18 +510,20 @@ final class IntegrationSetupManagerTests: XCTestCase {
 
     func testAutomaticManualArtifactsArePreparedWithoutConfiguringOrConnectingClients() async throws {
         let fixture = Fixture(entries: [entry(.workBuddy, configured: false), entry(.kiro, configured: false),
-                                        entry(.doubaoWork, configured: false), entry(.zed, configured: false),
+                                        entry(.doubaoWork, configured: false), entry(.hermes, configured: false),
+                                        entry(.zed, configured: false),
                                         entry(.claudeCode, installed: false)])
         let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
 
         await manager.refresh(prepareAutomatically: true)
         await manager.refresh(prepareAutomatically: true)
 
-        XCTAssertEqual(fixture.artifactCalls, [.workBuddy, .kiro, .doubaoWork], "同一运行内已准备的文件不应重复生成")
+        XCTAssertEqual(fixture.artifactCalls, [.workBuddy, .kiro, .doubaoWork, .hermes], "同一运行内已准备的文件不应重复生成")
         XCTAssertEqual(fixture.prepareCalls, 1)
         XCTAssertTrue(fixture.configurationCalls.isEmpty)
-        for agent in [AgentType.workBuddy, .kiro, .doubaoWork] {
+        for agent in [AgentType.workBuddy, .kiro, .doubaoWork, .hermes] {
             XCTAssertEqual(phase(agent, in: manager), .needsSetup)
+            XCTAssertEqual(row(agent, in: manager)?.filesReady, true)
             XCTAssertNil(row(agent, in: manager)?.lastSeen)
             let detail = try XCTUnwrap(row(agent, in: manager)?.detail)
             XCTAssertTrue(detail.contains("接入文件已准备") || detail.contains("Setup files are ready"))
@@ -828,7 +830,8 @@ final class IntegrationSetupManagerTests: XCTestCase {
             .init(scan: {
                 self.scanCalls += 1
                 return self.entries
-            }, isEnabled: { !self.disabledAgents.contains($0) }, configure: { agent in
+            }, isEnabled: { !self.disabledAgents.contains($0) }, configure: { entry, _ in
+                let agent = entry.agent
                 self.configurationCalls.append(agent)
                 guard self.successfulConfigurations.contains(agent),
                       let index = self.entries.firstIndex(where: { $0.agent == agent }) else { return }
@@ -838,8 +841,8 @@ final class IntegrationSetupManagerTests: XCTestCase {
                     appURL: previous.appURL, codexBinary: previous.codexBinary,
                     detail: previous.detail, canAutoConfigure: previous.canAutoConfigure,
                     mcpRequired: previous.mcpRequired)
-            }, configurationDiagnostic: { agent in
-                self.configurationDiagnostics[agent]
+            }, configurationDiagnostic: { entry in
+                self.configurationDiagnostics[entry.agent]
             }, prepareTools: {
                 self.prepareCalls += 1
             }, inspectCodex: {

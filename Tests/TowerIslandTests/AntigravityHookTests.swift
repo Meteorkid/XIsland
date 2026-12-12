@@ -87,6 +87,18 @@ final class AntigravityHookAdapterTests: XCTestCase {
         XCTAssertEqual(complete.toolResult, "exit code 1")
     }
 
+    func testParallelToolsPreferTheirNativeIDsOverReusedStepNumbers() throws {
+        var data: [String: Any] = ["conversationId": "thread", "stepIdx": 3]
+        data["toolCall"] = ["name": "read_file", "id": "call-A"]
+        let first = try AntigravityHookAdapter.normalize(hookType: "PreToolUse", stdinData: data)
+        data["toolCall"] = ["name": "read_file", "id": "call-B"]
+        let second = try AntigravityHookAdapter.normalize(hookType: "PreToolUse", stdinData: data)
+        data["stepIdx"] = 4
+        let completion = try AntigravityHookAdapter.normalize(hookType: "PostToolUse", stdinData: data)
+        XCTAssertNotEqual(first.toolCallId, second.toolCallId)
+        XCTAssertEqual(second.toolCallId, completion.toolCallId)
+    }
+
     func testStopNeverClaimsCompletion() throws {
         let data: [String: Any] = base.merging(["terminationReason": "model_stop", "fullyIdle": true]) { _, new in new }
         let message = try AntigravityHookAdapter.normalize(hookType: "Stop", stdinData: data)

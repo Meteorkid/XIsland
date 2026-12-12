@@ -28,6 +28,16 @@ final class IntegrationSetupRenderTests: XCTestCase {
         for language in ["zh", "en"] {
             defaults.set(language, forKey: "appLanguage")
             let chinese = language == "zh"
+            let editions = [AgentType.hermes, .trae, .qoder].map { agent in
+                let descriptor = IntegrationSetupDescriptor.descriptor(for: agent, language: language)
+                return IntegrationSetupRow(agent: agent, phase: agent == .hermes ? .needsSetup : .waitingForActivity,
+                    detail: descriptor.authorizationGuidance, canConfigure: descriptor.canAutoConfigure, lastSeen: nil,
+                    filesReady: agent == .hermes)
+            }
+            try render(editions, language: language, scheme: .dark,
+                       to: output.appendingPathComponent("\(language)-editions.png"))
+            try render(editions, language: language, scheme: .light,
+                       to: output.appendingPathComponent("\(language)-editions-light.png"))
             let authorization = IntegrationSetupRow(agent: .codex, phase: .needsAuthorization,
                 detail: chinese ? "配置已准备，尚未获得本次钩子的信任。" : "Configuration is ready. The current hooks still need your trust.",
                 canConfigure: true, lastSeen: nil)

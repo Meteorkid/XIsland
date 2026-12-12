@@ -279,4 +279,28 @@ final class ArchivedSessionLifecycleTests: XCTestCase {
         XCTAssertEqual(restored.agentType, .cursor)
         XCTAssertEqual(restored.pendingQuestion?.requestingAgent, .cursor)
     }
+
+    func testArchivedDisabledTraeCannotResumeViaAnImportedClaudeHook() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let (manager, _, _) = try context()
+        let session = AgentSession(id: "trae-disabled", agentType: .trae)
+        session.status = .completed
+        session.completedAt = Date()
+        XCTAssertTrue(manager.persistenceManager?.save(session: session) == true)
+        let key = "autoConfigure.trae"
+        let defaults = AppPreferences.defaults
+        let old = defaults.object(forKey: key)
+        defer {
+            if let old { defaults.set(old, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+        defaults.set(false, forKey: key)
+        var question = DIMessage(type: .question, sessionId: "claude_code-disabled")
+        question.agentType = "claude_code"
+        question.questionText = "Continue?"
+        let closed = expectation(description: "关闭桥接连接，交回原生")
+        manager.handleQuestionRequest(question, respond: { _ in XCTFail("不应回答") }, cancel: { closed.fulfill() })
+        wait(for: [closed], timeout: 1)
+        XCTAssertTrue(manager.sessions.isEmpty)
+    }
 }

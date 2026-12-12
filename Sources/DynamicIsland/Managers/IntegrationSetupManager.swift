@@ -11,8 +11,8 @@ final class IntegrationSetupManager {
     struct Environment {
         var scan: () async -> [IntegrationSetupDiscoveryEntry]
         var isEnabled: (AgentType) -> Bool
-        var configure: (AgentType) async -> Void
-        var configurationDiagnostic: (AgentType) async -> String? = { _ in nil }
+        var configure: (IntegrationSetupDiscoveryEntry, _ singleSourceRetry: Bool) async -> Void
+        var configurationDiagnostic: (IntegrationSetupDiscoveryEntry) async -> String? = { _ in nil }
         var prepareTools: () async -> Void
         var inspectCodex: (URL) async -> CodexHookTrustSnapshot
         var prepareArtifact: (AgentType) async throws -> URL? = { _ in nil }
@@ -21,25 +21,20 @@ final class IntegrationSetupManager {
         static var live: Self {
             Self(scan: { await IntegrationSetupDiscovery.scan() },
                  isEnabled: { ZeroConfigManager.isAutoConfigEnabled(for: $0) },
-                 configure: { agent in
-                    _ = try? await IntegrationSetupIO.run { ZeroConfigManager.configure(agent) }
+                 configure: { entry, singleSourceRetry in
+                    _ = try? await IntegrationSetupIO.run {
+                        ZeroConfigManager.configure(entry.agent, editionHooks: entry.editionHooks,
+                                                    userInitiated: singleSourceRetry)
+                    }
                  },
-                 configurationDiagnostic: { agent in
+                 configurationDiagnostic: { entry in
                     do {
-                        if let diagnostic = try await IntegrationSetupIO.run({
-                            ZeroConfigManager.mcpConfigurationDiagnostic(for: agent)
-                        }) {
-                            return diagnostic
+                        return try await IntegrationSetupIO.run {
+                            ZeroConfigManager.configurationDiagnostic(for: entry)
                         }
                     } catch {
                         return error.localizedDescription
                     }
-                    let discovered = await IntegrationSetupDiscovery.scan()
-                    guard let entry = discovered.first(where: { $0.agent == agent }),
-                          entry.installed, entry.canAutoConfigure, !entry.configured else {
-                        return nil
-                    }
-                    return "Configuration did not verify after the automatic repair pass."
                  },
                  prepareTools: {
                     _ = try? await IntegrationSetupIO.run { ZeroConfigManager.syncCommandLineTools() }
@@ -59,7 +54,7 @@ final class IntegrationSetupManager {
         }
 
         static var isolated: Self {
-            Self(scan: { [] }, isEnabled: { _ in false }, configure: { _ in },
+            Self(scan: { [] }, isEnabled: { _ in false }, configure: { _, _ in },
                  prepareTools: {}, inspectCodex: { _ in
                     CodexHookTrustSnapshot(state: .unavailable, fingerprint: nil,
                         configuredCount: 0, trustedCount: 0, reason: nil)
@@ -257,11 +252,12 @@ final class IntegrationSetupManager {
             for entry in eligible where !entry.configured && (retryFailed || attempts[entry.agent.rawValue] != entry.fingerprint) {
                 guard isCurrent(generation) else { return }
                 guard environment.isEnabled(entry.agent) else { continue }
-                await environment.configure(entry.agent)
+                // 批量重试只解除失败抑制，不能覆盖用户在其他来源精简的事件。
+                await environment.configure(entry, false)
                 guard isCurrent(generation) else { return }
                 changed = true
                 guard environment.isEnabled(entry.agent) else { continue }
-                let diagnostic = await environment.configurationDiagnostic(entry.agent)
+                let diagnostic = await environment.configurationDiagnostic(entry)
                 guard isCurrent(generation) else { return }
                 guard environment.isEnabled(entry.agent) else { continue }
                 if let diagnostic {
@@ -394,9 +390,9 @@ final class IntegrationSetupManager {
             await environment.prepareTools()
             guard isCurrent(generation), environment.isEnabled(agent) else { return }
             preparedTools = true
-            await environment.configure(agent)
+            await environment.configure(entry, true)
             guard isCurrent(generation), environment.isEnabled(agent) else { return }
-            let diagnostic = await environment.configurationDiagnostic(agent)
+            let diagnostic = await environment.configurationDiagnostic(entry)
             guard isCurrent(generation), environment.isEnabled(agent) else { return }
             if let diagnostic {
                 configurationErrors[agent.rawValue] = ConfigurationFailureRecord(
@@ -631,6 +627,9 @@ final class IntegrationSetupManager {
             if phase == .checkFailed {
                 detail = text("暂时无法确认客户端授权。请确认软件已安装且支持 hooks，完成原客户端设置后重新检查。",
                               "Client authorization could not be checked. Confirm the app supports hooks, complete its setup, then check again.")
+            } else if phase == .connected, entry?.editionHooks?.hasBothEditions == true {
+                detail = text("已收到活动。两个版本共用此状态，请在各自的客户端新建任务验证。",
+                              "Activity received. Both editions share this status. Start a task in each to verify both.")
             } else if phase == .connected {
                 detail = text("已收到此配置下的真实活动。不同客户端版本的具体能力请参阅接入说明。",
                               "Activity received with this configuration. See the guide for capabilities in your client version.")
@@ -648,7 +647,8 @@ final class IntegrationSetupManager {
             }
             return IntegrationSetupRow(agent: descriptor.agent, phase: phase, detail: detail,
                 canConfigure: entry?.canAutoConfigure ?? descriptor.canAutoConfigure,
-                lastSeen: phase == .connected ? observations[descriptor.agent.rawValue]?.lastSeen : nil)
+                lastSeen: phase == .connected ? observations[descriptor.agent.rawValue]?.lastSeen : nil,
+                filesReady: preparedArtifacts[descriptor.agent] != nil && artifactFailures[descriptor.agent] == nil)
         }
     }
 

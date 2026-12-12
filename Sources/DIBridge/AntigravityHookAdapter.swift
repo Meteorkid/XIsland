@@ -54,8 +54,13 @@ enum AntigravityHookAdapter {
                 throw DIBridge.NativePayloadError.invalidField("toolCall")
             }
             message.tool = try text(call, "name")
-            let step = data["stepIdx"] as? Int
-            message.toolCallId = step.map { "antigravity-step-\($0)" } ?? "antigravity-tool"
+            // 同一步可以并行调用多个工具；新协议以 toolCall.id 配对，旧版退回步序。
+            if let id = call["id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               !id.utf8.contains(0) {
+                message.toolCallId = "antigravity-call-\(id)"
+            } else if let step = data["stepIdx"] as? Int {
+                message.toolCallId = "antigravity-step-\(step)"
+            }
             message.toolInput = DIBridge.outputText(call["args"])
             if hookType == "PostToolUse" {
                 let error = ((data["error"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

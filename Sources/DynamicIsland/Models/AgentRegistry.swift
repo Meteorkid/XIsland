@@ -99,14 +99,14 @@ extension AgentType {
             aliases: []
         ),
         .qoder: AgentMeta(
-            displayName: "Qoder CN", shortName: "Qoder",
+            displayName: "Qoder / Qoder CN", shortName: "Qoder",
             color: Color(red: 0.9, green: 0.3, blue: 0.5),
             iconSymbol: "qrcode",
             // 通义灵码于 2026-05-20 更名为 Qoder CN 系列；IDE/CLI 仍独立存在，
             // QoderWork 那一支已并入千问办公，不与本入口混用。
             bundleIds: [], processNames: [],
             isDesktopApp: false, sendsSessionEnd: true,
-            aliases: ["qoder", "qoder cn", "qoder-cn", "lingma", "通义灵码"]
+            aliases: ["qoder", "qodercli", "qodercn", "qoder cn", "qoder-cn", "lingma", "通义灵码"]
         ),
         .copilot: AgentMeta(
             displayName: "Copilot", shortName: "Copilot",
@@ -197,7 +197,7 @@ extension AgentType {
             iconSymbol: "h.circle",
             bundleIds: [], processNames: [],
             isDesktopApp: false, sendsSessionEnd: true,
-            aliases: ["hermes"]
+            aliases: ["hermes", "hermes-agent", "hermes agent"]
         ),
         .glm: AgentMeta(
             displayName: "GLM (Zhipu)", shortName: "GLM",

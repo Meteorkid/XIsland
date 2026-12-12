@@ -652,6 +652,7 @@ struct DIBridge {
             switch (agentType, adapter) {
             case ("kimi", "kimi_code"): return try KimiCodeHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
             case ("workbuddy", "workbuddy_5_7_6"): return try WorkBuddyHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
+            case ("hermes", "hermes_plugin"): return try HermesHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
             case ("kiro", "kiro_cli"): return try KiroHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
             case ("trae", "trae_cn"): return try TraeHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
             case ("opencode", "opencode_plugin"): return try OpenCodeHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
@@ -664,7 +665,7 @@ struct DIBridge {
         }
         // 旧通用 Kiro 模板没有可证明的协议身份，禁止回退为 Claude 风格事件。
         if agentType == "kiro" { throw NativePayloadError.invalidField("adapter") }
-        if agentType == "workbuddy" { throw NativePayloadError.invalidField("adapter") }
+        if agentType == "workbuddy" || agentType == "hermes" { throw NativePayloadError.invalidField("adapter") }
         if agentType == "amazon_q" { throw NativePayloadError.invalidField("requires scoped wrapper") }
         // GLM 是模型来源；尚未核实独立 CLI，事件必须走实际客户端协议。
         if agentType == "glm" { throw NativePayloadError.invalidField("unverified GLM client") }

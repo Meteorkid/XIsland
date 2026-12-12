@@ -47,6 +47,50 @@ final class CompletionReviewTests: XCTestCase {
         XCTAssertNil(persistence.fetchHistory().first?.completionNeedsReview)
     }
 
+    func testActivationSkipsUnusedWindowQueriesAndReviewsOnlyAnUnambiguousTask() throws {
+        let manager = SessionManager()
+        var lookups = 0
+        func activate(_ agent: AgentType, _ title: String?) {
+            ViewedSessionObserver.reviewOnActivation(of: agent, manager: manager) {
+                lookups += 1
+                return title
+            }
+        }
+        activate(.codex, "X Island")
+        XCTAssertEqual(lookups, 0)
+        for (id, title) in [("a", "窗口适配验证"), ("b", "窗口适配验证"), ("c", "弹窗处理验证"), ("d", "")] {
+            var prompt = message(.sessionStart, id: "codex-" + id)
+            prompt.prompt = title
+            manager.handleMessage(prompt)
+            manager.handleMessage(message(.sessionEnd, id: prompt.sessionId))
+        }
+        activate(.cursor, "弹窗处理验证")
+        XCTAssertEqual(lookups, 0)
+        activate(.codex, "Codex")
+        activate(.codex, nil)
+        activate(.codex, "Codex - 窗口适配验证")
+        XCTAssertEqual(manager.sessions.filter(\.completionNeedsReview).count, 4)
+        activate(.codex, "Codex - 弹窗处理验证")
+        XCTAssertEqual(manager.sessions.filter { !$0.completionNeedsReview }.map(\.id), ["codex-c"])
+        XCTAssertEqual(lookups, 4)
+    }
+
+    func testOpeningAnEditorFileDoesNotReviewAProjectOrClientName() {
+        let manager = SessionManager()
+        for (id, title) in [("project", ""), ("named", "xisland"), ("client", "CURSOR")] {
+            var start = message(.sessionStart, id: "cursor-" + id, agent: .cursor)
+            start.workingDir = "/tmp/xisland"
+            start.prompt = title
+            manager.handleMessage(start)
+            manager.handleMessage(message(.sessionEnd, id: start.sessionId, agent: .cursor))
+            ViewedSessionObserver.reviewOnActivation(of: .cursor, manager: manager) {
+                "README.md — xisland — Cursor"
+            }
+            XCTAssertTrue(manager.sessions.allSatisfy(\.completionNeedsReview))
+        }
+        XCTAssertEqual(manager.sessions.count, 3)
+    }
+
     func testHistoryReviewIndicatorRequiresAConfirmedCompletedStatus() {
         let stored = StoredSession(sessionId: "review-indicator", agentTypeRaw: "codex", startTime: Date(),
             completedAt: Date(), prompt: "Result", workingDirectory: "", terminal: "",

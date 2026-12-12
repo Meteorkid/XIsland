@@ -41,7 +41,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var environment = environment()
         environment.scan = { await withCheckedContinuation { pendingScan = $0; started.fulfill() } }
         environment.prepareTools = { writes += 1 }
-        environment.configure = { _ in writes += 1 }
+        environment.configure = { _, _ in writes += 1 }
         let manager = IntegrationSetupManager(defaults: try defaults(), environment: environment)
         let pending = Task { await manager.prepareAll() }
         await fulfillment(of: [started], timeout: 2)
@@ -67,7 +67,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
             if scans == 1 { return await withCheckedContinuation { pendingScan = $0; started.fulfill() } }
             return [latest]
         }
-        environment.configure = { configured.append($0) }
+        environment.configure = { entry, _ in configured.append(entry.agent) }
         let manager = IntegrationSetupManager(defaults: try defaults(), environment: environment)
         let first = Task { await manager.refresh() }
         await fulfillment(of: [started], timeout: 2)
@@ -98,7 +98,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
             }
             return [configured ? ready : missing]
         }
-        environment.configure = { _ in
+        environment.configure = { _, _ in
             configurations += 1
             configured = configurations > 1
         }
@@ -132,7 +132,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
             return [missing]
         }
         environment.prepareTools = { writes += 1 }
-        environment.configure = { _ in writes += 1 }
+        environment.configure = { _, _ in writes += 1 }
         let manager = IntegrationSetupManager(defaults: try defaults(), environment: environment)
         let pending = Task { await manager.prepareAll() }
         await fulfillment(of: [started], timeout: 2)
@@ -159,7 +159,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
             return [missing]
         }
         environment.prepareTools = { writes += 1 }
-        environment.configure = { _ in writes += 1 }
+        environment.configure = { _, _ in writes += 1 }
         let manager = IntegrationSetupManager(defaults: try defaults(), environment: environment)
         let pending = Task { await manager.prepareAll() }
         await fulfillment(of: [started], timeout: 2)
@@ -180,7 +180,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var configurations = 0
         var environment = environment(entries: [entry(.claudeCode)])
         environment.prepareTools = { await withCheckedContinuation { tools = $0; started.fulfill() } }
-        environment.configure = { _ in configurations += 1 }
+        environment.configure = { _, _ in configurations += 1 }
         let manager = IntegrationSetupManager(defaults: try defaults(), environment: environment)
         let pending = Task { await manager.prepareAll() }
         await fulfillment(of: [started], timeout: 2)
@@ -198,7 +198,8 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var configuration: CheckedContinuation<Void, Never>?
         var configured: [AgentType] = []
         var environment = environment(entries: [entry(.claudeCode), entry(.cursor)])
-        environment.configure = { agent in
+        environment.configure = { entry, _ in
+            let agent = entry.agent
             configured.append(agent)
             await withCheckedContinuation { configuration = $0; started.fulfill() }
         }
@@ -234,7 +235,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
                 throw CancellationError()
             }
         }
-        environment.configure = { _ in
+        environment.configure = { _, _ in
             calls += 1
             await withCheckedContinuation { finishConfiguration = $0; configuring.fulfill() }
             configured = !Task.isCancelled
@@ -263,7 +264,8 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var configured: [AgentType] = []
         var environment = environment(entries: [entry(.claudeCode), entry(.cursor), entry(.geminiCli)])
         environment.isEnabled = { !disabled.contains($0) }
-        environment.configure = { agent in
+        environment.configure = { entry, _ in
+            let agent = entry.agent
             configured.append(agent)
             if agent == .claudeCode {
                 await withCheckedContinuation { firstConfiguration = $0; started.fulfill() }
@@ -288,7 +290,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var writes = 0
         var diagnosticCalls = 0
         var environment = environment(entries: [entry(.claudeCode)])
-        environment.configure = { _ in writes += 1 }
+        environment.configure = { _, _ in writes += 1 }
         environment.configurationDiagnostic = { _ in
             diagnosticCalls += 1
             if diagnosticCalls == 1 {
@@ -315,7 +317,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
         var configuration: CheckedContinuation<Void, Never>?
         var calls = 0
         var environment = environment(entries: [entry(.claudeCode)])
-        environment.configure = { _ in
+        environment.configure = { _, _ in
             calls += 1
             if calls == 1 { await withCheckedContinuation { configuration = $0; started.fulfill() } }
         }
@@ -434,7 +436,7 @@ final class IntegrationSetupConcurrencyTests: XCTestCase {
     }
 
     private func environment(entries: [IntegrationSetupDiscoveryEntry] = []) -> IntegrationSetupManager.Environment {
-        .init(scan: { entries }, isEnabled: { _ in true }, configure: { _ in }, prepareTools: {},
+        .init(scan: { entries }, isEnabled: { _ in true }, configure: { _, _ in }, prepareTools: {},
             inspectCodex: { _ in .init(state: .unavailable, fingerprint: nil, configuredCount: 0, trustedCount: 0, reason: nil) })
     }
 }

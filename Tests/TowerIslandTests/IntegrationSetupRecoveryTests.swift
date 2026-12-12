@@ -147,7 +147,7 @@ final class IntegrationSetupRecoveryTests: XCTestCase {
                 [IntegrationSetupDiscoveryEntry(agent: .claudeCode, installed: true, configured: configured,
                     fingerprint: configured ? "definition-configured" : "definition-missing",
                     appURL: nil, codexBinary: nil, detail: nil, canAutoConfigure: true)]
-            }, isEnabled: { _ in true }, configure: { [self] _ in
+            }, isEnabled: { _ in true }, configure: { [self] _, _ in
                 configurationCalls += 1
                 configured = configurationSucceeds
             }, prepareTools: {}, inspectCodex: { _ in
@@ -173,7 +173,7 @@ final class IntegrationSetupRecoveryTests: XCTestCase {
                 return [IntegrationSetupDiscoveryEntry(agent: .codex, installed: true, configured: configured,
                     fingerprint: fingerprint, appURL: nil, codexBinary: URL(fileURLWithPath: "/fixture/codex"),
                     detail: nil, canAutoConfigure: true)]
-            }, isEnabled: { [self] _ in enabled }, configure: { _ in XCTFail("本测试不得配置客户端") },
+            }, isEnabled: { [self] _ in enabled }, configure: { _, _ in XCTFail("本测试不得配置客户端") },
             prepareTools: { XCTFail("本测试不得同步工具") }, inspectCodex: { [self] _ in
                 guard suspends else { return snapshot(.granted) }
                 return await withCheckedContinuation { continuation in

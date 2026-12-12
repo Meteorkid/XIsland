@@ -75,7 +75,7 @@ enum SessionSummarizer {
         }
         // 云端失败时不再静默回退到本地模型：用户选择的后端与实际结果必须一致。
         guard let text = raw else { return nil }
-        lock.lock(); lastEventCount[session.id] = session.events.count; lock.unlock()
+        lock.withLock { lastEventCount[session.id] = session.events.count }
         return postProcess(text, status: session.status.displayName)
     }
 

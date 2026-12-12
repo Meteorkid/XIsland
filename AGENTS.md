@@ -1,0 +1,52 @@
+# X Island 开发速查
+
+本文适用于仓库根目录的 macOS Swift 包。
+Windows 客户端的构建和测试另见 [windows/AGENTS.md](windows/AGENTS.md)。
+
+## 构建
+
+- 从含有 `Package.swift` 和 `VERSION` 的目录运行命令。
+- macOS 14 及以上，使用项目 README 指定的 Xcode 工具链。
+- 本地调试构建用 `swift build`。
+- 单独构建桥接程序用 `swift build --product DIBridge`。
+- 需要可启动的应用包时查看 [源码构建说明](README_zh.md) 与 `Scripts/build.sh`。
+
+## 测试
+
+- 全量 Swift 回归用 `swift test`。
+- 接入流程用 `swift test --filter 'IntegrationSetup|EditionHookFilesTests'`。
+- Hermes 与 Antigravity 用 `swift test --filter 'HermesHookTests|AntigravityHook'`。
+- 会话隔离用 `swift test --filter SessionManagerMirrorIsolationTests`。
+- 文档链接、Swift 安全检查与发布元数据用 `bash Scripts/run-quality-gates.sh`。
+- 构建目录内的旧校验文件会影响发布预检，先核对其版本。
+- 应用联调脚本依赖运行中的客户端，先看脚本对测试目录和接收端的要求。
+
+接入页快照使用独立目录。
+
+```bash
+output="$(mktemp -d)"
+X_ISLAND_RENDER_INTEGRATION_SETUP=1 \
+X_ISLAND_RENDER_INTEGRATION_SETUP_DIR="$output" \
+swift test --filter IntegrationSetupRenderTests
+```
+
+## 核心目录
+
+- `Sources/DynamicIsland` 包含 macOS 应用、视图、会话模型和管理器。
+- `Sources/DIBridge` 解析客户端原生事件并生成统一消息。
+- `Sources/DIShared` 定义应用和桥接程序共享的消息及 socket 协议。
+- `Sources/CompanionShared` 存放设备端共享协议。
+- `Sources/XIslandVSCode` 是独立的扩展工程。
+- `Tests/TowerIslandTests` 包含应用、桥接、配置及界面回归。
+- `docs/compatibility` 保存接入指南、验证记录和能力矩阵。
+
+## 架构边界
+
+- 客户端发现由 `IntegrationSetupDiscovery` 负责，文件操作通过 `IntegrationSetupIO` 后台执行。
+- 配置写入和移除复用 `HookConfigurationFile`，保留第三方条目及损坏的原文件。
+- **同品牌多版本按实际安装路径写入和核对，测试覆盖单装和共存，不能用另一版的配置证明已接入。**
+- `IntegrationSetupManager` 区分文件就绪、客户端信任和实际活动。用户在原客户端决定信任。
+- 插件导出目录属于 X Island，导入后的插件属于用户。禁用时忽略迟到事件。
+- `SessionManager` 根据统一消息维护会话，工具前后事件优先用原生调用标识配对。
+- 合成回调可验证协议和桥接。原生验收另记客户端版本、操作和接收结果。
+- 测试使用独立偏好、临时配置及私有 socket，避免更改用户会话库。

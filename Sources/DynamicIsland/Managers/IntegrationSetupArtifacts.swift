@@ -26,7 +26,7 @@ enum IntegrationSetupArtifacts {
 
     static func supportsPreparation(for agent: AgentType) -> Bool {
         switch agent {
-        case .workBuddy, .doubaoWork, .kiro: return true
+        case .workBuddy, .doubaoWork, .kiro, .hermes: return true
         default: return false
         }
     }
@@ -43,7 +43,7 @@ enum IntegrationSetupArtifacts {
         switch agent {
         case .workBuddy:
             files = try WorkBuddyPluginConfiguration.files(bridgePath: bridgeURL.path)
-        case .doubaoWork:
+        case .doubaoWork, .hermes:
             // 生成的绝对路径会直接交给客户端执行，桥接未就绪时应先报告缺少前提。
             var isDirectory = ObjCBool(false)
             guard FileManager.default.fileExists(atPath: bridgeURL.path, isDirectory: &isDirectory),
@@ -51,7 +51,9 @@ enum IntegrationSetupArtifacts {
                   FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
                 throw PreparationError.bridgeUnavailable
             }
-            files = try DoubaoWorkConnectorConfiguration.files(bridgePath: bridgeURL.path)
+            files = try agent == .hermes
+                ? HermesPluginConfiguration.files(bridgePath: bridgeURL.path)
+                : DoubaoWorkConnectorConfiguration.files(bridgePath: bridgeURL.path)
         case .kiro:
             let document = try KiroHookConfiguration.merging(into: [:], bridgePath: bridgeURL.path,
                 cliVersion: KiroHookConfiguration.documentedCLIVersion, engine: "v3")

@@ -28,9 +28,9 @@ enum ZeroConfigManager {
         guard !detected.isEmpty else { return }
         _ = try? await IntegrationSetupIO.run {
             syncCommandLineTools()
-            for agent in AgentType.allCases where detected.contains(agent) && isAutoConfigEnabled(for: agent) {
+            for entry in discovered where detected.contains(entry.agent) && isAutoConfigEnabled(for: entry.agent) {
                 guard !Task.isCancelled else { return }
-                configure(agent)
+                configure(entry.agent, editionHooks: entry.editionHooks)
             }
         }
         guard !Task.isCancelled else { return }
@@ -39,7 +39,7 @@ enum ZeroConfigManager {
 
     /// 穷尽 switch，不留 default：新增 AgentType 时编译器会强制在这里做出选择。
     /// v1.13.0 新增的 4 个工具正是因为 default 分支而被静默漏配。
-    static func configure(_ agent: AgentType) {
+    static func configure(_ agent: AgentType, editionHooks: EditionHookFiles? = nil, userInitiated: Bool = false) {
         guard !Task.isCancelled else { return }
         if ApprovalContextMapSettings.isEnabled(), MCPConfigurationManager.isSupported(agent),
            MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridgePath) {
@@ -51,7 +51,14 @@ enum ZeroConfigManager {
                 print("[ZeroConfig] \(agent.rawValue) MCP configuration failed: \(error.localizedDescription)")
             }
         }
-        if usesCompanionExtension(agent) || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent) || usesWorkBuddyPlugin(agent) || hasUnverifiedIntegration(agent) { return }
+        if usesExternalIntegration(agent) { return }
+        if agent == .trae || agent == .qoder {
+            // 只有发现对应发行版时才能写入，不能回退到同品牌的另一份配置。
+            guard let editionHooks else { return }
+            do { try editionHooks.update(userInitiated ? .prepare : .automatic, bridgePath: bridgePath) }
+            catch { print("[ZeroConfig] \(agent.rawValue) hook configuration failed: \(error.localizedDescription)") }
+            return
+        }
         if let profile = effectiveNativeProfile(for: agent) {
             let url = URL(fileURLWithPath: home).appendingPathComponent(profile.relativeConfigPath)
             do {
@@ -97,15 +104,6 @@ enum ZeroConfigManager {
             }
             return
         }
-        if agent == .trae {
-            let url = URL(fileURLWithPath: home).appendingPathComponent(TraeHookConfiguration.relativeConfigPath)
-            do {
-                try HookConfigurationFile.update(at: url) { try TraeHookConfiguration.merging(into: $0, bridgePath: bridgePath) }
-            } catch {
-                print("[ZeroConfig] Trae hook configuration failed: \(error.localizedDescription)")
-            }
-            return
-        }
         if agent == .antigravity {
             let url = URL(fileURLWithPath: home).appendingPathComponent(AntigravityHookConfiguration.relativeConfigPath)
             do {
@@ -138,16 +136,15 @@ enum ZeroConfigManager {
         case .qwen, .codeBuddy, .droid, .geminiCli, .kiro:
             configureSettingsHooks(agent)
         case .cursor: configureCursor()
-        case .trae: configureTrae()
+        case .trae, .qoder: break // 按发现的发行版分别配置。
         case .openCode: configureOpenCode()
         case .kiloCode: configureKiloCode()
-        case .qoder: configureQoder()
         case .copilot: configureCopilot()
         case .kimi: configureKimi()
         case .deepseek: configureDeepSeek()
         case .amp: configureAmp()
         case .pi: configurePi()
-        case .hermes: configureHermes()
+        case .hermes: break // 只导出待审阅的观察插件，由用户在 Hermes 内启用。
         case .glm: break // 模型来源尚无独立客户端协议，不生成配置。
         case .workBuddy: break // 独立插件尚未通过客户端验收，不自动写入配置。
         case .doubaoWork: break // 没有公开 hooks；连接器由用户在客户端插件页手动添加。
@@ -158,24 +155,28 @@ enum ZeroConfigManager {
         }
     }
 
-    /// Re-check the optional MCP entry after a broader hook preparation pass.
-    /// The normal `configure` path keeps hook and MCP failures independent, but
-    /// integration setup needs a structured message to surface in its UI.
-    static func mcpConfigurationDiagnostic(for agent: AgentType) -> String? {
-        guard ApprovalContextMapSettings.isEnabled(), MCPConfigurationManager.isSupported(agent),
-              MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridgePath) else {
-            return nil
+    /// 每项只核对刚写过的目标。整批结束后由接入管理器统一刷新安装情况。
+    static func configurationDiagnostic(for entry: IntegrationSetupDiscoveryEntry) -> String? {
+        let agent = entry.agent
+        let bridge = "\(home)/.xisland/bin/di-bridge"
+        if entry.mcpRequired, ApprovalContextMapSettings.isEnabled(),
+           MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridge),
+           !MCPConfigurationManager.isConfigured(for: agent, bridgePath: bridge) {
+            do {
+                try MCPConfigurationManager.configure(agent, bridgePath: bridge)
+            } catch {
+                let path = MCPConfigurationManager.configurationPath(for: agent) ?? agent.displayName
+                return "\(path): \(error.localizedDescription)"
+            }
         }
-        do {
-            _ = try MCPConfigurationManager.configure(agent, bridgePath: bridgePath)
-            return nil
-        } catch MCPConfigurationManager.ConfigurationError.missingClientDirectory {
-            return nil
-        } catch {
-            let path = MCPConfigurationManager.configurationPath(for: agent)
-                ?? "(unsupported client)"
-            return "\(path): \(error.localizedDescription)"
+        if let files = entry.editionHooks {
+            guard let url = files.firstUnconfigured(bridgePath: bridge) else { return nil }
+            let name = url.deletingLastPathComponent().lastPathComponent + "/" + url.lastPathComponent
+            return L10n.effectiveLanguage == "zh"
+                ? "\(name) 未通过检查。请检查 JSON 格式和保留的事件，确认后再点「准备接入」。"
+                : "Check the JSON and selected events in \(name), then choose Set up to retry."
         }
+        return hasConfiguration(for: agent) ? nil : "Configuration did not verify after the automatic repair pass."
     }
 
     /// Factory 仍支持 settings.json 回退；不新建更高优先级文件去遮蔽用户既有 hooks。
@@ -398,13 +399,23 @@ enum ZeroConfigManager {
     }
 
     @MainActor
-    static func setAutoConfigEnabled(_ enabled: Bool, for agent: AgentType) async {
+    static func setAutoConfigEnabled(_ enabled: Bool, for agent: AgentType,
+                                     onDisabled: @MainActor () -> Void) async {
         guard !Task.isCancelled else { return }
         AppPreferences.defaults.set(enabled, forKey: autoConfigKey(for: agent))
+        if !enabled { onDisabled() }
+        let editionHooks: EditionHookFiles?
+        if enabled && (agent == .trae || agent == .qoder) {
+            guard let entry = await IntegrationSetupDiscovery.scan().first(where: { $0.agent == agent }),
+                  entry.canAutoConfigure else { return }
+            editionHooks = entry.editionHooks
+        } else {
+            editionHooks = nil
+        }
         _ = try? await IntegrationSetupIO.run {
             guard isAutoConfigEnabled(for: agent) == enabled else { return }
             if enabled {
-                configure(agent)
+                configure(agent, editionHooks: editionHooks, userInitiated: true)
             } else {
                 removeConfiguration(for: agent)
             }
@@ -461,6 +472,18 @@ enum ZeroConfigManager {
         return nil
     }
 
+    static func acceptsActivity(from agent: AgentType) -> Bool {
+        // 已加载的客户端、旧配置目录与项目级 Hooks 都可能在关闭接入后继续发消息。
+        guard agent == .trae || agent == .qoder || usesExternalIntegration(agent) else { return true }
+        return isAutoConfigEnabled(for: agent)
+    }
+
+    /// 外部插件由客户端加载。关闭接入后仅忽略事件，不替用户删插件或授权。
+    static func usesExternalIntegration(_ agent: AgentType) -> Bool {
+        IntegrationSetupArtifacts.supportsPreparation(for: agent) || usesCompanionExtension(agent)
+            || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent)
+    }
+
     static func usesCompanionExtension(_ agent: AgentType) -> Bool {
         agent == .rooCode || agent == .pearai
     }
@@ -481,7 +504,8 @@ enum ZeroConfigManager {
 
     /// 仅检查已有文件；轮询修复不为未安装的软件创建配置目录。
     static func shouldRepairNativeHooks(for agent: AgentType, homeDirectory: String) -> Bool {
-        if hasUnverifiedIntegration(agent) || usesCompanionExtension(agent) || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent) || usesWorkBuddyPlugin(agent) { return false }
+        // 双发行版在 repairDetectedAgents 中逐文件处理，不能按品牌猜路径。
+        if usesExternalIntegration(agent) || agent == .trae || agent == .qoder { return false }
         // 用户可能有意删掉了部分事件。只要还能找到我们注入的条目，就不补齐——
         // 否则每次"检查修复"都会把他的编辑抹掉，而他会以为设置没生效。
         if userPrunedHooksDeliberately(for: agent, homeDirectory: homeDirectory) { return false }
@@ -518,7 +542,6 @@ enum ZeroConfigManager {
         else if agent == .devin { relativePath = DevinHookConfiguration.relativeConfigPath }
         else if agent == .windsurf { relativePath = WindsurfHookConfiguration.relativeConfigPath }
         else if agent == .cursor { relativePath = CursorHookConfiguration.relativeConfigPath }
-        else if agent == .trae { relativePath = TraeHookConfiguration.relativeConfigPath }
         else if agent == .codeBuddy { relativePath = CodeBuddyHookConfiguration.relativeConfigPath }
         else if agent == .copilotCli {
             let url = CopilotCliHookConfiguration.configURL(homeDirectory: homeDirectory, environment: ProcessInfo.processInfo.environment)
@@ -533,7 +556,6 @@ enum ZeroConfigManager {
         if let profile { return !profile.isConfigured(in: config, bridgePath: bridge) }
         if agent == .devin { return !DevinHookConfiguration.isConfigured(in: config, bridgePath: bridge) }
         if agent == .cursor { return !CursorHookConfiguration.isConfigured(in: config, bridgePath: bridge) }
-        if agent == .trae { return !TraeHookConfiguration.isConfigured(in: config, bridgePath: bridge) }
         if agent == .codeBuddy { return !CodeBuddyHookConfiguration.isConfigured(in: config, bridgePath: bridge) }
         return !WindsurfHookConfiguration.isConfigured(in: config, bridgePath: bridge)
     }
@@ -554,9 +576,6 @@ enum ZeroConfigManager {
         case .cursor:
             relativePath = CursorHookConfiguration.relativeConfigPath
             remove = { try CursorHookConfiguration.removing(from: $0) }
-        case .trae:
-            relativePath = TraeHookConfiguration.relativeConfigPath
-            remove = { try TraeHookConfiguration.removing(from: $0) }
         case .windsurf:
             relativePath = WindsurfHookConfiguration.relativeConfigPath
             remove = { try WindsurfHookConfiguration.removing(from: $0) }
@@ -585,10 +604,11 @@ enum ZeroConfigManager {
     static func repairHooksIfNeeded(agents: Set<AgentType>? = nil) async {
         let discovered = await IntegrationSetupDiscovery.scan()
         let detected = IntegrationSetupDiscovery.automaticAgents(in: discovered, requested: agents)
-        _ = try? await IntegrationSetupIO.run { repairDetectedAgents(detected) }
+        _ = try? await IntegrationSetupIO.run { repairDetectedAgents(discovered.filter { detected.contains($0.agent) }) }
     }
 
-    private static func repairDetectedAgents(_ detected: Set<AgentType>) {
+    private static func repairDetectedAgents(_ entries: [IntegrationSetupDiscoveryEntry]) {
+        let detected = Set(entries.map(\.agent))
         let home = FileManager.default.homeDirectoryForCurrentUser.path
 
         if ApprovalContextMapSettings.isEnabled() {
@@ -599,10 +619,12 @@ enum ZeroConfigManager {
         }
 
         // 按完整事件集合检测；只剩一条旧命令不能视为配置正常。
-        for agent in AgentType.allCases where detected.contains(agent) && isAutoConfigEnabled(for: agent) {
+        for entry in entries where isAutoConfigEnabled(for: entry.agent) {
             guard !Task.isCancelled else { return }
-            if shouldRepairNativeHooks(for: agent, homeDirectory: home) {
-                configure(agent)
+            if let files = entry.editionHooks {
+                if !entry.configured { try? files.update(.repair, bridgePath: bridgePath) }
+            } else if shouldRepairNativeHooks(for: entry.agent, homeDirectory: home) {
+                configure(entry.agent)
             }
         }
 
@@ -621,18 +643,6 @@ enum ZeroConfigManager {
                 configure(agent)
                 print("[ZeroConfig] Repaired \(agent.displayName) plugin at \(path)")
             }
-        }
-
-        // Shell wrapper agents
-        let wrapperAgents: [(AgentType, String)] = [
-            (.hermes, "\(home)/.xisland/bin/hermes-bridge"),
-        ]
-
-        for (agent, path) in wrapperAgents {
-            guard detected.contains(agent), isAutoConfigEnabled(for: agent),
-                  !FileManager.default.fileExists(atPath: path) else { continue }
-            configure(agent)
-            print("[ZeroConfig] Repaired \(agent.displayName) wrapper at \(path)")
         }
     }
 
@@ -825,11 +835,6 @@ enum ZeroConfigManager {
         configureCursorFamily(agent: .cursor)
     }
 
-    private static func configureTrae() {
-        configureCursorFamily(agent: .trae)
-        configureTraeIDEClaudeCodeHooks()
-    }
-
     private static func configureCursorFamily(agent: AgentType) {
         for target in cursorHookTargets where target.agent == agent {
             ensureDir((target.path as NSString).deletingLastPathComponent)
@@ -878,20 +883,6 @@ enum ZeroConfigManager {
         config["hooks"] = hooks
         if config["version"] == nil { config["version"] = 1 }
         return config
-    }
-
-    private static func configureTraeIDEClaudeCodeHooks() {
-        for settingsPath in traeIDESettingsPaths where FileManager.default.fileExists(atPath: settingsPath) {
-            let config = readJSON(settingsPath) ?? [String: Any]()
-            let hooks = config["claudeCode.hooks"] as? [String: Any] ?? [:]
-            var updatedConfig = config
-            updatedConfig["claudeCode.hooks"] = sanitizeClaudeCodeHooksForIDE(
-                hooks,
-                bridgePath: bridgePath,
-                agent: AgentType.trae.rawValue
-            )
-            writeJSON(settingsPath, updatedConfig)
-        }
     }
 
     static func sanitizeClaudeCodeHooksForIDE(_ hooks: [String: Any], bridgePath: String, agent: String) -> [String: Any] {
@@ -1008,13 +999,6 @@ enum ZeroConfigManager {
     // MARK: - Droid
 
 
-    // MARK: - Qoder
-
-    private static func configureQoder() {
-        // Qoder has no hook system — detection via process monitoring only.
-        print("[ZeroConfig] Qoder does not support hook injection. X Island will monitor it via process detection.")
-    }
-
     // MARK: - Copilot
 
     private static func configureCopilot() {
@@ -1111,85 +1095,6 @@ enum ZeroConfigManager {
         } catch {
             print("[ZeroConfig] Pi extension configuration failed: \(error.localizedDescription)")
         }
-    }
-
-    // MARK: - Hermes
-
-    private static func configureHermes() {
-        // Hermes 官方提供 shell hooks（profile 的 config.yaml 中 `hooks:` 块），因此不再
-        // 依赖 Quick Commands 手动触发：把下面这个脚本登记为 shell hook 即可。
-        //
-        // 注意 fail-closed：Hermes 的 pre_tool_call 在超时或异常时会**阻断**工具调用，
-        // 与 Claude Code 的 fail-open 相反。脚本因此必须在 bridge 不存在时立刻 exit 0，
-        // 且不能让 bridge 长时间挂住；需要审批的路径要由 bridge 自己保证在超时前返回。
-        //
-        // 官方文档：https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks/
-        let wrapperDir = "\(home)/.xisland/bin"
-        let wrapperPath = "\(wrapperDir)/hermes-bridge"
-        ensureDir(wrapperDir)
-
-        let wrapper = #"""
-        #!/bin/bash
-        # X Island ⇄ Hermes bridge.
-        # 用法（作为 shell hook）：hermes-bridge <event> [session_id]
-        # stdin 由 Hermes 传入事件 JSON，原样交给 di-bridge；不要再 echo '{}' 覆盖它。
-        EVENT="${1:-notification}"
-        SESSION="${2:-${HERMES_SESSION_ID:-hermes-$$}}"
-        BRIDGE="$HOME/.xisland/bin/di-bridge"
-        # fail-closed 保护：bridge 不可用时立即放行，绝不让 Hermes 卡住。
-        [ -x "$BRIDGE" ] || exit 0
-        exec "$BRIDGE" --agent hermes --hook "$EVENT" --session "$SESSION"
-        """#
-
-        guard !Task.isCancelled else { return }
-        try? wrapper.write(toFile: wrapperPath, atomically: true, encoding: String.Encoding.utf8)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperPath)
-
-        // 不自动改写 Hermes 的 profile config.yaml：本项目没有 YAML 解析依赖，
-        // 用手写文本插入去改用户的配置文件，一旦格式判断失误就是破坏性写入。
-        // 改为生成一份说明，由用户自己粘贴——他看得见改动，也能随时撤销。
-        let guidePath = "\(wrapperDir)/HERMES-SETUP.md"
-        let guide = #"""
-        # 把 X Island 接到 Hermes
-
-        生成时间：一次应用启动时自动刷新。
-
-        ## 一步：登记 shell hook
-
-        在 Hermes profile 的 `config.yaml` 里，把下面这条命令登记为 `pre_tool_call`
-        的 shell hook（外层结构以官方文档为准）：
-
-        ```
-        $HOME/.xisland/bin/hermes-bridge pre_tool_call
-        ```
-
-        事件名按需替换，例如 `on_session_start`、`post_tool_call`。
-        脚本从 stdin 读取 Hermes 传入的事件 JSON，原样转给 `di-bridge`。
-
-        ## 注意：Hermes 是 fail-closed
-
-        Hermes 的 `pre_tool_call` 在超时或异常时**阻断工具调用**，
-        与 Claude Code 的 fail-open 相反。脚本已在 bridge 缺失时 `exit 0` 兜底，
-        但 bridge 自身若卡住，Hermes 仍会等待到超时。
-
-        接入前请先确认：bridge 在无响应场景下能否在 timeout 内返回。
-
-        ## 不要使用的入口
-
-        `pre_approval_request` 只是 observer，**不能否决或预先作答**。
-        审批必须走 `pre_tool_call`。
-
-        ## 未实测声明
-
-        以上命令由文档推导，**未在真实 Hermes 安装上验证**。
-        首次接入请固定客户端版本，逐一确认：原生观察、工具事件、完成与中断、
-        同一聊天续问四项。
-
-        官方文档：https://hermes-agent.nousresearch.com/docs/user-guide/features/hooks/
-        """#
-        try? guide.write(toFile: guidePath, atomically: true, encoding: String.Encoding.utf8)
-
-        print("[ZeroConfig] Hermes bridge installed at \(wrapperPath); setup guide at \(guidePath).")
     }
 
     // MARK: - Aider
@@ -1291,26 +1196,13 @@ enum ZeroConfigManager {
 
     private static var cursorHookTargets: [CursorHookTarget] {
         [
-            CursorHookTarget(path: "\(home)/.cursor/hooks.json", agent: .cursor),
-            CursorHookTarget(path: "\(home)/.trae/hooks.json", agent: .trae),
-            CursorHookTarget(path: "\(home)/.trae-cn/hooks.json", agent: .trae)
-        ]
-    }
-
-    private static var cursorHookPaths: [String] {
-        cursorHookTargets.map(\.path)
-    }
-
-    private static var traeIDESettingsPaths: [String] {
-        [
-            "\(home)/Library/Application Support/Trae/User/settings.json",
-            "\(home)/Library/Application Support/Trae CN/User/settings.json",
-            "\(home)/Library/Application Support/TRAE SOLO CN/User/settings.json"
+            CursorHookTarget(path: "\(home)/.cursor/hooks.json", agent: .cursor)
         ]
     }
 
     static func hasConfiguration(for agent: AgentType) -> Bool {
-        if usesCompanionExtension(agent) || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent) || usesWorkBuddyPlugin(agent) || hasUnverifiedIntegration(agent) { return false }
+        guard agent != .qoder, agent != .trae else { return false }
+        if usesExternalIntegration(agent) { return false }
         if agent == .codeBuddy {
             let url = URL(fileURLWithPath: home).appendingPathComponent(CodeBuddyHookConfiguration.relativeConfigPath)
             guard let config = try? HookConfigurationFile.read(at: url) else { return false }
@@ -1345,11 +1237,6 @@ enum ZeroConfigManager {
             guard let config = try? HookConfigurationFile.read(at: url) else { return false }
             return CursorHookConfiguration.isConfigured(in: config, bridgePath: "\(home)/.xisland/bin/di-bridge")
         }
-        if agent == .trae {
-            let url = URL(fileURLWithPath: home).appendingPathComponent(TraeHookConfiguration.relativeConfigPath)
-            guard let config = try? HookConfigurationFile.read(at: url) else { return false }
-            return TraeHookConfiguration.isConfigured(in: config, bridgePath: "\(home)/.xisland/bin/di-bridge")
-        }
         switch agent {
         case .windsurf, .amazonQ, .cody, .cline, .`continue`, .copilotCli,
              .rooCode, .pearai, .zed, .jetbrainsAi:
@@ -1375,19 +1262,7 @@ enum ZeroConfigManager {
                 if hooksContainBridge(hooks) { return true }
             }
             return false
-        case .trae:
-            for target in cursorHookTargets where target.agent == .trae {
-                let path = target.path
-                guard let config = readJSON(path),
-                      let hooks = config["hooks"] as? [String: Any] else { continue }
-                if hooksContainBridge(hooks) { return true }
-            }
-            for path in traeIDESettingsPaths {
-                guard let config = readJSON(path),
-                      let hooks = config["claudeCode.hooks"] as? [String: Any] else { continue }
-                if hooksContainBridge(hooks) { return true }
-            }
-            return false
+        case .trae, .qoder: return false // 需要发现时确定的发行版列表。
         case .openCode:
             guard let text = try? String(contentsOf: openCodePluginURL, encoding: .utf8),
                   let expected = try? OpenCodePluginConfiguration.source(bridgePath: "\(home)/.xisland/bin/di-bridge") else { return false }
@@ -1396,9 +1271,6 @@ enum ZeroConfigManager {
             guard let text = try? String(contentsOf: kiloCodePluginURL, encoding: .utf8),
                   let expected = try? KiloPluginConfiguration.source(bridgePath: "\(home)/.xisland/bin/di-bridge") else { return false }
             return text == expected
-        case .qoder:
-            // No hook system — always false
-            return false
         case .antigravity:
             let path = "\(home)/.gemini/config/hooks.json"
             guard let config = readJSON(path) else { return false }
@@ -1422,8 +1294,8 @@ enum ZeroConfigManager {
                   let expected = try? PiPluginConfiguration.source(bridgePath: "\(home)/.xisland/bin/di-bridge") else { return false }
             return text == expected
         case .hermes:
-            let path = "\(home)/.xisland/bin/hermes-bridge"
-            return FileManager.default.fileExists(atPath: path)
+            // 导出文件和旧 wrapper 都不能证明 Hermes 已加载插件。
+            return false
         case .glm:
             return false
         case .workBuddy:
@@ -1447,7 +1319,7 @@ enum ZeroConfigManager {
         if MCPConfigurationManager.canRemove(agent) {
             _ = try? MCPConfigurationManager.remove(agent)
         }
-        if usesCompanionExtension(agent) || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent) || usesWorkBuddyPlugin(agent) || hasUnverifiedIntegration(agent) { return }
+        if usesExternalIntegration(agent) { return }
         if agent == .codeBuddy {
             let url = URL(fileURLWithPath: home).appendingPathComponent(CodeBuddyHookConfiguration.relativeConfigPath)
             do { try HookConfigurationFile.update(at: url) { try CodeBuddyHookConfiguration.removing(from: $0) } }
@@ -1458,6 +1330,17 @@ enum ZeroConfigManager {
             let directory = clineHooksDirectory
             do { try ClineHookConfiguration.remove(from: directory) }
             catch { print("[ZeroConfig] Cline hook removal failed: \(error.localizedDescription)") }
+            return
+        }
+        if agent == .trae || agent == .qoder {
+            // 关闭接入也要清理已卸载版本遗留的自有条目，不创建缺失的文件。
+            let directory = URL(fileURLWithPath: home)
+            let files: EditionHookFiles = agent == .trae
+                ? .trae(home: directory, cn: true, international: true)
+                : .qoder(home: directory, cn: true, international: true,
+                         cnDirectory: ProcessInfo.processInfo.environment["QODERCN_CONFIG_DIR"])
+            do { try files.update(.remove, bridgePath: "\(home)/.xisland/bin/di-bridge") }
+            catch { print("[ZeroConfig] \(agent.rawValue) hook removal failed: \(error.localizedDescription)") }
             return
         }
         if let profile = effectiveNativeProfile(for: agent) {
@@ -1490,12 +1373,6 @@ enum ZeroConfigManager {
             catch { print("[ZeroConfig] Cursor hook removal failed: \(error.localizedDescription)") }
             return
         }
-        if agent == .trae {
-            let url = URL(fileURLWithPath: home).appendingPathComponent(TraeHookConfiguration.relativeConfigPath)
-            do { try HookConfigurationFile.update(at: url) { try TraeHookConfiguration.removing(from: $0) } }
-            catch { print("[ZeroConfig] Trae CN hook removal failed: \(error.localizedDescription)") }
-            return
-        }
         switch agent {
         case .windsurf, .amazonQ, .cody, .cline, .`continue`, .copilotCli,
              .rooCode, .pearai, .zed, .jetbrainsAi:
@@ -1517,13 +1394,7 @@ enum ZeroConfigManager {
             for target in cursorHookTargets where target.agent == .cursor {
                 removeCursorBridgeHooks(at: target.path)
             }
-        case .trae:
-            for target in cursorHookTargets where target.agent == .trae {
-                removeCursorBridgeHooks(at: target.path)
-            }
-            for path in traeIDESettingsPaths {
-                removeBridgeHooks(at: path, hooksKey: "claudeCode.hooks")
-            }
+        case .trae, .qoder: break // 已按发行版清理。
         case .openCode:
             do {
                 let text = try String(contentsOf: openCodePluginURL, encoding: .utf8)
@@ -1545,9 +1416,6 @@ enum ZeroConfigManager {
             } catch {
                 print("[ZeroConfig] Kilo Code plugin removal failed: \(error.localizedDescription)")
             }
-        case .qoder:
-            // No hook config — nothing to remove
-            break
         case .antigravity:
             let url = URL(fileURLWithPath: home).appendingPathComponent(AntigravityHookConfiguration.relativeConfigPath)
             do {
@@ -1588,9 +1456,7 @@ enum ZeroConfigManager {
             } catch {
                 print("[ZeroConfig] Pi extension removal failed: \(error.localizedDescription)")
             }
-        case .hermes:
-            guard !Task.isCancelled else { return }
-            try? FileManager.default.removeItem(atPath: "\(home)/.xisland/bin/hermes-bridge")
+        case .hermes: break // 保留用户在 Hermes 中安装的插件和旧版脚本。
         case .glm:
             break // 未经核实的旧路径不读取或删除用户配置。
         case .workBuddy:
