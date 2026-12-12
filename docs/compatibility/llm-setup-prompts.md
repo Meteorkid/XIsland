@@ -1,6 +1,6 @@
 # 复制给 LLM：接入配置提示库
 
-更新日期 2026-12-05
+更新日期 2026-12-12
 
 本页给每个客户端一段可直接复制给本机 LLM Agent 的提示，让 Agent 代你检查版本、合并 hooks 或插件、准备需要手动导入的文件，并完成基础验证。适用于 Claude Code、Codex、Cursor 等能读写本机文件的 Agent，不要求你手写配置文件。
 
@@ -231,13 +231,13 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- X Island 2.3.7 自动准备 ~/.qoder/settings.json。有的 Qoder CN 版本实际读取 ~/.qoder-cn/settings.json，先核对实际加载的绝对路径与格式。
+- 先区分 qodercn 与 qodercli / qoder。2.4.0 分别使用 ~/.qoder-cn/settings.json 和 ~/.qoder/settings.json。CN 有 QODERCN_CONFIG_DIR 时核对两个进程是否使用同一绝对目录，不要猜测相对路径。
 - 如果 X Island 当前接入页只显示进程观察，就只验证进程观察，不要伪造 hooks。
 
 执行：
 1. 检查 Qoder 版本、配置目录、官方 hooks 入口，以及 X Island 设置页对该来源的描述。
 2. 如果确认支持原生 hooks，备份实际配置文件，输出 diff 后只合并 X Island 条目；命令使用 --agent qoder。
-3. 如果不支持 hooks，停止配置，说明当前只能进程观察，并检查 X Island 是否能看到 Qoder 进程会话。
+3. 如果当前入口不支持 hooks，停止配置并标注尚未验证，不要为其他发行版写入或用进程存活代替接入证据。
 4. 发一条只读任务，记录真实到达 X Island 的事件或明确说明没有事件。
 
 边界：
@@ -500,15 +500,25 @@
 - 完成后报告：配置路径、改动文件、备份路径、JSON 校验和真实事件结果。
 ```
 
+## Hermes Agent
+
+[查看 Hermes 独立接入指南](hermes-setup.md)
+
+~~~text
+请先确认我使用的是提供 Hermes 接入文件的 X Island 2.4.0 或更高版本，核对 hermes 的版本、当前配置和插件目录。
+通过 X Island 的「查看接入文件」检查 xisland/plugin.yaml、__init__.py 和本机桥接路径。
+先检查同名目录并备份已有文件，不改启动脚本，不改模型和权限策略。由我确认在 Hermes 启用插件。
+请用一个唯一标记验证真实活动和一次只读工具调用，分别报告目录、启用状态、接收结果和待验证项。
+~~~
+
 ## 停用或已合并的来源
 
-Hermes、Windsurf、Continue、Roo Code、Amazon Q CLI 不再提供新的接入配置。不要为它们新建 hooks；按下列规则改用继任入口，旧会话仍可在 X Island 历史中查看。
+Windsurf、Continue、Roo Code、Amazon Q CLI 不再提供新的接入配置。不要为它们新建 hooks；按下列规则改用继任入口，旧会话仍可在 X Island 历史中查看。
 
 ```text
 你是我的 macOS 配置助手。我正在检查一个已停用或已合并的 X Island 来源，请不要为它新建 hooks 或插件。
 
 规则：
-- Hermes 不在当前支持的接入目录：不要为它新建 hooks 或 wrapper。
 - Windsurf 已于 2026-06-02 更名为 Devin Desktop：改用 Devin 接入。
 - Continue 已于 2026-06 被 Cursor 收购：改用 Cursor 接入。
 - Roo Code 已于 2026-05-15 停运：改用 Cline 或 Kilo Code。

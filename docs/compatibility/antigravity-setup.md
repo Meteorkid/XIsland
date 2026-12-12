@@ -1,6 +1,6 @@
 # Google Antigravity 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-12
 
 本指南针对 macOS 上的 X Island 2.3.7 与本地 Antigravity App、CLI 和 IDE。三个入口共用 Antigravity 的全局 hooks 文件。Gemini CLI 继续使用它自己的用户设置。 [Google Antigravity hooks](https://antigravity.google/docs/hooks)
 
@@ -24,6 +24,8 @@ X Island 通过这条入口观察活动。工具权限、审批与问答在 Anti
 1. 在实际使用的本地 Antigravity App、CLI 或 IDE 中新开会话，发送「只回复 ANTIGRAVITY-XISLAND-CHECK-01，请勿调用工具或改文件」。
 2. 回到 X Island，查找同一条 Antigravity 会话，再查看来源是否显示「已接入」。如果同时使用多个 Antigravity 入口，分别换一个标记验收。
 3. `Stop` 表示本轮停止生成，单凭它不能判定任务成功。核对具体活动及客户端结果。
+
+2.4.0 在同一步并行调用工具时，优先按 `toolCall.id` 配对开始和结束。旧版没有该标识时按 `stepIdx` 尝试配对。可用两次并行只读调用核对，检查两条记录是否各自完成。缺少调用标识时，不能据此保证并行归属准确。
 
 **验收状态（2026-12-05）**。在 macOS 确认 Antigravity App 2.13.0 可启动，全局已有五类 X Island hooks。验收时将五类测试命令配置为指向隔离接收端。客户端停在登录页，实际加载和活动上报仍待验。CLI 和 IDE 分别验收。当前官方事件表还列出 `PostInvocation`，2.3.7 未配置该事件。 [实机记录](native-agent-validation-2026-12-05.md#antigravity-app-2130) · [官方事件列表](https://antigravity.google/docs/hooks#supported-events)
 

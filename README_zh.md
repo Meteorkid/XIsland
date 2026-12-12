@@ -74,11 +74,12 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 | Gemini CLI（企业版/付费 API Key） | 原生 settings hooks；后续 ACP | 个人版已于 2026-06-18 停止服务；企业版与付费 Key 契约通过，待真实客户端联调 |
 | Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
 | Cursor | Cursor 原生 hooks | 11 类事件契约通过；shell/MCP 只支持 deny 与交回原生确认，不伪造 allow；同会话审批队列已过测试，待真实客户端联调 |
-| Trae／Trae CN／Solo | 各发行版原生 hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 与国际版双路径已支持；TRAE Work 已于 2026-08 并入豆包工作 |
+| TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
 | 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
 | OpenCode | 专用插件／实例 SDK | 契约测试通过，待实机及剩余交互验收 |
 | Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |
-| Qoder CN（原通义灵码） | 原生 settings hooks | 2026-05-20 更名；契约通过，待真实客户端联调 |
+| [Qoder CLI／Qoder CN CLI](docs/compatibility/qoder-setup.md) | 按命令区分用户设置 | 2.4.0 新增 qodercn 及自定义目录，待真实客户端联调 |
+| [Hermes Agent](docs/compatibility/hermes-setup.md) | 导出本地观察插件 | 2.4.0 新增。用户在 Hermes 启用，审批与问答留在原客户端。真实加载待验 |
 | VS Code Copilot | Local专用hooks；Agent Host另验 | Local契约测试通过，待实机与其他载体验收 |
 | CodeBuddy Code | CLI原生settings hooks | CLI契约测试通过，IDE/WorkBuddy及实机待验收 |
 | Qwen Code | 原生 settings hooks | 契约测试通过，待真实客户端联调 |
@@ -247,7 +248,7 @@ Sources/
 
 Sources/XIslandUITestDriver/     # UI 测试驱动与场景运行器
 Tests/
-├── TowerIslandTests/            # 125 个 Swift XCTest 测试
+├── TowerIslandTests/            # Swift XCTest 测试
 ├── Fixtures/                    # 测试数据
 └── TestUtilities/               # 共享测试辅助
 
@@ -264,7 +265,7 @@ Scripts/
 项目包含 Swift XCTest 和 bash 集成测试两套体系：
 
 ```bash
-# Swift 测试（125 个测试，无需运行 app）
+# Swift 测试（无需运行 app）
 swift test
 
 # 全量 bash 集成测试（需 app 正在运行）

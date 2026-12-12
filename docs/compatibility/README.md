@@ -1,8 +1,8 @@
 # AI 工具接入与兼容性
 
-本页说明 X Island 的 35 个来源条目：30 个可接入，5 个已停用并只保留历史（hermes 预留、Windsurf、Continue、Roo Code、Amazon Q CLI）。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
+2.4.0 列出 31 个可用入口，包括 30 个客户端和 1 个 GLM 模型场景。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
 
-更新日期 2026-12-05。29 个可接入客户端和 1 个 GLM 模型场景都有各自的指南。下表区分项目测试、隔离真实客户端和已通过的活动上报。各来源的完整验收仍需逐项完成。机器可读的历史基线见[适配矩阵](agent-matrix.json)，2.0.1 的发行构建见[公开验证摘要](release-verification-2.0.1.json)。
+更新日期 2026-12-12。30 个客户端和 1 个 GLM 模型场景都有各自的指南。下表区分项目测试、隔离真实客户端和已通过的活动上报。各来源的完整验收仍需逐项完成。机器可读的历史基线见[适配矩阵](agent-matrix.json)，2.0.1 的发行构建见[公开验证摘要](release-verification-2.0.1.json)。
 
 ## 2026 年合并、改名与停用
 
@@ -86,7 +86,7 @@
 
 桌面客户端未找到或启动失败时，窗口会显示具体的下一步提示；只安装 CLI 不代表桌面应用可打开。启动按钮不会自动改为打开网页，用户可单独选择“打开完整指南”。重新检查会清除旧的启动错误，迟到的启动结果不会覆盖新的操作。
 
-WorkBuddy 与 Kiro 只在 X Island 自有目录准备文件，可从窗口直接在 Finder 查看；仍需按各自指南导入或放置。Kiro 2.31.0 V3 是模板基线，不代表检测到该版本。其他外部 Agent、服务地址与启动参数继续保留各自的设置步骤。
+WorkBuddy、Kiro、豆包工作与 Hermes 只在 X Island 自有目录准备文件，可从窗口直接在 Finder 查看；仍需按各自指南导入或放置。Kiro 2.31.0 V3 是模板基线，不代表检测到该版本。其他外部 Agent、服务地址与启动参数继续保留各自的设置步骤。
 
 窗口打开时自动回查授权结果，切回 X Island 时立即刷新；检查期间保持列表位置稳定。默认 Settings、`⌘,` 和状态栏设置入口已统一到真实设置面板，避免出现旧的空白设置窗。
 
@@ -126,11 +126,12 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [Gemini CLI（企业 / 付费 API Key）](gemini-cli-setup.md) | 原生 settings hooks | 基础已实现 | 个人版已于 2026-06-18 停止；只保留企业 Gemini Code Assist 与付费 API Key，个人请用 Antigravity |
 | [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类配置和事件转换已测。App 2.13.0 实机核对配置后停在登录页，实际加载和上报待验。CLI 与 IDE 分别验收 |
 | [Cursor](cursor-setup.md) | 原生 hooks | 基础已实现 | 2.3.7 与 Cursor CLI 2026.11.05-86047df 已实测工作区信任、项目 hooks 和真实 Ask 活动上报。桌面端另验。Shell/MCP 权限入口只回传拒绝或交回 Cursor 确认 |
-| [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | Trae CN 独立 hooks | 基础已实现 | TRAE CN 3.4.25 通过首次启用与会话活动验收，3.4.28 补验真实 `Read` 前后事件和「已接通」状态。2.3.7 自动准备覆盖 CN。国际版和 Solo 分别验证。独立 Hooks 只观察。TRAE Work 已并入豆包工作 |
+| [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | 国内版与国际版分目录准备 | 基础已实现 | TRAE CN 3.4.25 通过首次启用与会话活动验收，3.4.28 补验真实 `Read` 前后事件和「已接通」状态。2.4.0 支持国际版配置，真实加载待登录。Solo 仍需单独核对。独立 Hooks 只观察。TRAE Work 已并入豆包工作 |
 | [豆包工作](doubao-work-setup.md) | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 2.3.7 实测桌面客户端本地 STDIO 连接器与显式 xisland_activity 调用。收到上报后已接入，任务控制留在豆包工作 |
 | [OpenCode](opencode-setup.md) | 专用插件 / 实例 SDK | 基础已实现 | OpenCode 1.19.3 在 macOS 隔离环境实测允许/拒绝和三种问答，用本地模拟模型与临时桥。当前发行版桌面链路和真实供应商待验 |
 | [Factory Droid](droid-setup.md) | 原生 hooks.json / settings | 基础已实现 | 已核对观察事件；没有已核实的 PermissionRequest，前置通知不提供伪造审批 |
-| [Qoder CN（原通义灵码）](qoder-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 自动准备默认 ~/.qoder/settings.json，部分 CN 客户端读 ~/.qoder-cn/settings.json，需按实际版本核对。桥接契约已测，真实客户端加载待验 |
+| [Qoder CLI / Qoder CN CLI](qoder-setup.md) | 原生 settings hooks | 基础已实现 | 2.4.0 为 `qodercn` 识别 `~/.qoder-cn` 或 `QODERCN_CONFIG_DIR`，为 `qodercli` / `qoder` 识别 `~/.qoder`。两种客户端的真实加载待验 |
+| [Hermes Agent](hermes-setup.md) | 导出本地观察插件 | 2.4.0 | 在 Hermes 内启用后上报任务、工具和结束状态。原生插件加载、真实客户端上报待验，审批与问答留在原客户端 |
 | [VS Code Copilot](vscode-copilot-setup.md) | Local hooks | 基础已实现 | Local 8 类事件已接入。VS Code 1.110.1 与 Copilot Chat 0.38.2 可打开 Local，真实上报待登录。Agent Host、Remote 与完整交互另验 |
 | [CodeBuddy Code](codebuddy-code-setup.md) | CLI 原生 settings hooks | 基础已实现 | CLI 10 类观察事件已测；完整权限协议、IDE 和 WorkBuddy 分别验证 |
 | [Qwen Code](qwen-setup.md) | 原生 settings hooks | 基础已实现 | 已核对权限协议与身份关联；ExitPlanMode 计划审查路径已接入；完整问答和实际客户端待验 |
