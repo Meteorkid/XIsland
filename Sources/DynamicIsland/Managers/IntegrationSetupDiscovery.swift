@@ -42,6 +42,7 @@ enum IntegrationSetupDiscovery {
         let extensionIDs: Set<String>?
         let hasConfiguration: @Sendable (AgentType) -> Bool
         var qoderCNDirectory: String?
+        var configDirectories: [String: String] = [:]
 
         @MainActor
         static var live: Self {
@@ -67,7 +68,10 @@ enum IntegrationSetupDiscovery {
                                 && !directory.boolValue && FileManager.default.isExecutableFile(atPath: url.path)
                         }, extensionIDs: nil,
                         hasConfiguration: { ZeroConfigManager.hasConfiguration(for: $0) },
-                        qoderCNDirectory: ProcessInfo.processInfo.environment["QODERCN_CONFIG_DIR"])
+                        qoderCNDirectory: ProcessInfo.processInfo.environment["QODERCN_CONFIG_DIR"],
+                        configDirectories: ProcessInfo.processInfo.environment.filter {
+                            ClientHookScope.variables.values.contains($0.key)
+                        })
         }
     }
 
@@ -152,13 +156,17 @@ enum IntegrationSetupDiscovery {
             } else if agent == .kiloCode {
                 detail = "Kilo Code CLI 与 VS Code 扩展共用 ~/.config/kilo/plugin；插件只观察，权限与问答仍在 Kilo 内处理。"
             }
-            let hookConfigured = installed && agent != .glm
+            let directoryKey = ClientHookScope.variables[agent.rawValue]
+            let scope = ClientHookScope(agent: agent.rawValue, home: environment.homeDirectory,
+                                        environment: environment.configDirectories)
+            let validDirectory = directoryKey == nil || scope != nil
+            let hookConfigured = installed && agent != .glm && validDirectory
                 && (editionHooks?.isConfigured(bridgePath: bridge) ?? environment.hasConfiguration(agent))
             let mcpRequired = installed && ApprovalContextMapSettings.isEnabled()
                 && MCPConfigurationManager.isSupported(agent)
                 && MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridge)
             let mcpConfigured = !mcpRequired || MCPConfigurationManager.isConfigured(
-                for: agent, bridgePath: bridge, homeDirectory: environment.homeDirectory
+                for: agent, bridgePath: bridge, homeDirectory: environment.homeDirectory, environment: environment.configDirectories
             )
             let configured = hookConfigured && mcpConfigured
             var definition = try? expectedDefinition(for: agent, homeDirectory: environment.homeDirectory.path, bridgePath: bridge)
@@ -167,9 +175,12 @@ enum IntegrationSetupDiscovery {
             }
             if MCPConfigurationManager.isSupported(agent),
                let mcp = MCPConfigurationManager.expectedDefinition(
-                for: agent, bridgePath: bridge, homeDirectory: environment.homeDirectory
+                for: agent, bridgePath: bridge, homeDirectory: environment.homeDirectory, environment: environment.configDirectories
             ) {
                 definition = (definition ?? "") + "\napproval-graph-mcp-v1\n" + mcp
+                if let mcpID = scope?.mcpIdentifier {
+                    definition = definition.map { $0 + "\nmcp-location\n" + mcpID }
+                }
                 if installed, ApprovalContextMapSettings.isEnabled() {
                     switch MCPConfigurationManager.consentDecision(for: agent, bridgePath: bridge) {
                     case true?:
@@ -184,6 +195,12 @@ enum IntegrationSetupDiscovery {
                 }
             }
             if definition == nil { automatic = false; detail = "无法生成当前接入定义。" }
+            if let scopeID = scope?.identifier {
+                definition = definition.map { $0 + "\nclient-location\n" + scopeID }
+            } else if let key = directoryKey, !validDirectory {
+                automatic = false
+                detail = "请为 \(key) 指定有效的绝对目录。"
+            }
             let data = Data("xisland-integration-v2\n\(agent.rawValue)\n\(automatic)\n\(configured)\n\(mcpRequired)\n\(definition ?? "unavailable")".utf8)
             let fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             result.append(IntegrationSetupDiscoveryEntry(agent: agent, installed: installed, configured: configured,

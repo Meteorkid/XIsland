@@ -1,0 +1,1045 @@
+{
+  "schemaVersion": 1,
+  "checkedAt": "2026-12-13",
+  "baseVersion": "2.4.1",
+  "platform": "macOS",
+  "scope": "X Island 2.4.1。仅核对当前启用的 30 款客户端。GLM 是模型来源，历史停用来源单列在旧基线。",
+  "clients": [
+    {
+      "id": "claude_code",
+      "client": "Claude Code CLI",
+      "guide": "claude-code-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://code.claude.com/docs/en/hooks",
+        "https://code.claude.com/docs/en/env-vars"
+      ],
+      "official": "用户级命令 hooks 提供权限决定、单题问答和生命周期事件。",
+      "route": "settings.json，支持 CLAUDE_CONFIG_DIR",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact"
+      ],
+      "decisions": [
+        "allow",
+        "deny",
+        "reason",
+        "edit",
+        "sessionRule",
+        "interrupt",
+        "question",
+        "plan"
+      ],
+      "suites": [
+        "ClaudeLifecycleIdentityTests",
+        "ClaudePlanReviewTests",
+        "DIBridgeQuestionResponseTests",
+        "NativeTurnEndedTests",
+        "PermissionQueueTests"
+      ],
+      "currentNative": "lifecycle",
+      "evidence": "本轮 CLI 2.1.334 从临时目录加载产品生成的配置，实际触发 SessionStart 和 SessionEnd，桥接和会话管理器匹配到同一会话。2.3.7 曾收到真实任务，最终回复超时。",
+      "limitations": "初始化不含模型或工具。历史 2.1.234 本地模拟模型只验证了部分读操作和拒绝。",
+      "nextCheck": "在隔离项目发起一次只读调用，再分别核对带理由拒绝、单题问答和计划决定。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "codex",
+      "client": "Codex CLI / 桌面核心",
+      "guide": "codex-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://learn.chatgpt.com/docs/hooks",
+        "https://github.com/openai/codex/blob/main/codex-rs/hooks/schema/generated/permission-request.command.input.schema.json"
+      ],
+      "official": "PermissionRequest 与 PreToolUse 使用不同响应。允许或拒绝可决定请求，空对象交回原生流程。",
+      "route": "hooks.json，支持 CODEX_HOME",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "Stop",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "Interrupt",
+        "PreCompact",
+        "PostCompact"
+      ],
+      "decisions": [
+        "allow",
+        "deny",
+        "reason",
+        "defer"
+      ],
+      "suites": [
+        "CodexHookTrustProbeTests",
+        "CodexLifecycleStateTests",
+        "CodexLifecycleIdentityTests",
+        "DIBridgeQuestionResponseTests",
+        "PermissionQueueTests"
+      ],
+      "currentNative": "discovery",
+      "evidence": "本轮 CLI 0.177.3 在隔离目录发现 12 条命令，0 条受信任。合成审批通过真实桥接进程、SocketServer 与 SessionManager 往返，覆盖批准、带理由拒绝、交回和错目录回退。2.3.7 曾在用户确认后收到真实 CLI 回显。",
+      "limitations": "未改用户信任，未验证真实 Codex 消费这三种决定。桌面端未单独验收。",
+      "nextCheck": "人工核对信任后，触发无副作用的需确认操作，分别验证允许、带理由拒绝、交回和断连。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "gemini_cli",
+      "client": "Gemini CLI",
+      "guide": "gemini-cli-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://geminicli.com/docs/hooks/reference/"
+      ],
+      "official": "BeforeTool、AfterTool 使用工具专属字段，AfterAgent 可重试，时间单位是毫秒。",
+      "route": "用户 settings.json，仅观察",
+      "signals": [
+        "SessionStart",
+        "BeforeAgent",
+        "BeforeTool",
+        "AfterTool",
+        "Notification",
+        "AfterAgent",
+        "SessionEnd",
+        "PreCompress"
+      ],
+      "decisions": [],
+      "suites": [
+        "NativeHookProfileTests",
+        "NativeHookPipelineTests",
+        "NativeHookBoundaryTests"
+      ],
+      "currentNative": "trust_required",
+      "evidence": "本轮官方 0.73.0 在新建目录要求工作区信任并退出，退出码 55。编译桥接已单独验证结构化错误。",
+      "limitations": "未授予工作区信任。未收到真实客户端事件，没有证明加载成功或审批可用。",
+      "nextCheck": "由使用者自行决定是否信任测试工作区，再核对 BeforeTool、AfterTool 和关闭事件。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "antigravity",
+      "client": "Antigravity App / CLI / IDE",
+      "guide": "antigravity-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://antigravity.google/docs/hooks"
+      ],
+      "official": "命名 hooks 组使用独立字段与调用标识。",
+      "route": "全局 config/hooks.json，按调用标识关联",
+      "signals": [
+        "SessionStart",
+        "PreInvocation",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop"
+      ],
+      "decisions": [],
+      "suites": [
+        "AntigravityHookConfigurationTests",
+        "AntigravityHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "历史 App 2.13.0 只核对到配置并停在登录页。本机现有 App 2.40.0 未登录复测。",
+      "limitations": "桌面、agy 和 IDE 分别验收。没有审批回传证据。",
+      "nextCheck": "登录后在各端分别执行两次并发只读调用，以调用标识匹配前后事件。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "cursor",
+      "client": "Cursor CLI / IDE",
+      "guide": "cursor-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://cursor.com/docs/hooks",
+        "https://forum.cursor.com/t/cursor-cli-2026-11-05-macos-user-level-cursor-hooks-json-is-never-loaded-project-level-cursor-hooks-json-works/177989/7"
+      ],
+      "official": "Shell 与 MCP 有前置权限事件。当前公开文档发生重定向，补查版本对应 CLI 的项目级行为。",
+      "route": "原生 hooks.json，Shell 与 MCP 保留原生确认",
+      "signals": [
+        "sessionStart",
+        "beforeSubmitPrompt",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "afterAgentResponse",
+        "stop",
+        "preCompact",
+        "sessionEnd",
+        "beforeShellExecution",
+        "beforeMCPExecution"
+      ],
+      "decisions": [
+        "deny",
+        "defer"
+      ],
+      "suites": [
+        "CursorHookAdapterTests",
+        "PermissionQueueTests"
+      ],
+      "currentNative": "version_only",
+      "evidence": "2.3.7 曾通过 CLI 2026.11.05-86047df 项目信任和真实 Ask 上报。本机 CLI 2026.12.02-8b70b6c 仅核对版本与命令入口。",
+      "limitations": "用户级配置与项目级实际加载分开确认。当前桥接不承诺从岛上允许。",
+      "nextCheck": "先测仅用户级 hooks，再用隔离项目复核 Shell、MCP 的拒绝及交回。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "trae",
+      "client": "TRAE CN / 国际版",
+      "guide": "../integrations/trae-hooks.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://docs.trae.cn/ide_hook-configuration-reference",
+        "https://docs.trae.ai/ide/hook-configuration-reference"
+      ],
+      "official": "CN 的配置参考列出六类项目事件。国际版同名页面未取得可比的完整事件正文。",
+      "route": "按发行版分别准备目录，专用观察适配器",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+        "Notification"
+      ],
+      "decisions": [],
+      "suites": [
+        "TraeHookAdapterTests",
+        "EditionHookFilesTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "2.3.7 与 TRAE CN 3.4.25 曾完成原生启用与会话上报。3.4.28 补验了同一 Read 的前后事件及接入状态。国际版 3.5.87 等待登录。",
+      "limitations": "本轮未重跑。品牌行不能证明两版都可用。内置六事件没有审批决定，Solo 单独核实。",
+      "nextCheck": "两版各自启用项目 Hooks，发不同标记任务，核对接收端及只读工具的前后记录。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "doubao_work",
+      "client": "豆包工作",
+      "guide": "doubao-work-setup.md",
+      "sourceScope": "indirect",
+      "sources": [
+        "https://open.doubao.com/apps-plugin/docs/overview/introduction",
+        "https://modelcontextprotocol.io/specification/2025-11-25/basic/transports"
+      ],
+      "official": "可查到豆包开放平台插件说明和 MCP 传输规范，未找到豆包工作公开的全局任务 hooks 合同。",
+      "route": "本地电脑模式，手动导入 STDIO 连接器",
+      "signals": [
+        "initialize",
+        "tools/list",
+        "tools/call",
+        "xisland_activity"
+      ],
+      "decisions": [],
+      "suites": [
+        "DoubaoWorkConnectorConfigurationTests",
+        "DoubaoWorkMCPTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "2.3.7 曾完成桌面导入和显式活动实测。",
+      "limitations": "仅显示调用工具时上报的活动。静默、云电脑、完整任务结束与审批都不由连接器推断。",
+      "nextCheck": "重新导入后显式调用 xisland_activity 并核对唯一标记，闲置期间不应出现完成。",
+      "complete": false,
+      "channel": "connector"
+    },
+    {
+      "id": "opencode",
+      "client": "OpenCode",
+      "guide": "opencode-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://opencode.ai/docs/plugins/",
+        "https://opencode.ai/docs/build/api"
+      ],
+      "official": "插件事件与实例 API 提供会话、工具和权限接口，具体问题回传按 SDK 版本验证。",
+      "route": "专用插件，关联实例和请求 ID",
+      "signals": [
+        "session.created",
+        "prompt.submitted",
+        "tool.started",
+        "tool.completed",
+        "permission.asked",
+        "question.asked",
+        "interaction.resolved",
+        "session.idle",
+        "session.error",
+        "session.deleted"
+      ],
+      "decisions": [
+        "allow",
+        "deny",
+        "question"
+      ],
+      "suites": [
+        "OpenCodePluginConfigurationTests",
+        "OpenCodeHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "历史 1.19.3 使用隔离本地模拟模型，验证了原生权限和部分问答。",
+      "limitations": "历史模拟模型不能证明当前实例、远端服务或所有插件版本。",
+      "nextCheck": "在新实例逐项复测允许、拒绝和问答，检查原生端已处理时能否撤卡。",
+      "complete": false,
+      "channel": "plugin"
+    },
+    {
+      "id": "droid",
+      "client": "Factory Droid",
+      "guide": "droid-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://docs.factory.com/harness/hooks"
+      ],
+      "official": "原生命令 hooks 区分真正完成的工具与未产生结果的调用，不接收 PermissionRequest。",
+      "route": "优先 .factory/hooks.json，兼容已有 settings.json",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+        "SubagentStop",
+        "PreCompact"
+      ],
+      "decisions": [],
+      "suites": [
+        "DroidLifecycleBoundaryTests",
+        "NativeHookProfileTests",
+        "NativeHookBoundaryTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "隔离验证配置位置、通知和子代理结束边界。",
+      "limitations": "没有独立审批入口。失败或取消可能缺少后置事件，不能猜测成功或子代理身份。",
+      "nextCheck": "核对客户端实际采用的文件，分别测试读取成功、取消、子代理和显式结束。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "qoder",
+      "client": "Qoder CLI / Qoder CN CLI",
+      "guide": "qoder-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://docs.qoder.com/cli/hooks",
+        "https://docs.qoder.cn/en/cli/hooks-reference"
+      ],
+      "official": "两套 CLI 均记录了 PermissionRequest、失败工具事件及压缩后的摘要。",
+      "route": "按已安装发行版合并 settings.json，支持 QODERCN_CONFIG_DIR",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact"
+      ],
+      "decisions": [
+        "allow",
+        "deny",
+        "reason",
+        "plan"
+      ],
+      "suites": [
+        "QoderLifecycleIdentityTests",
+        "EditionHookFilesTests",
+        "NativeHookBoundaryTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮编译桥接验证带理由拒绝、手动和自动压缩摘要。",
+      "limitations": "两套 CLI 未分别实测。组织要求本人确认的请求可能直接交回原生。",
+      "nextCheck": "在两版各执行一次只读任务、拒绝和压缩，分别核对目录与回执。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "copilot",
+      "client": "VS Code Copilot Local",
+      "guide": "vscode-copilot-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks"
+      ],
+      "official": "VS Code Local hooks 支持命令事件，兼容格式与 Copilot CLI 的字段不同。",
+      "route": "VS Code 注册的 Local hooks 文件",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact"
+      ],
+      "decisions": [],
+      "suites": [
+        "VSCodeHookAdapterTests",
+        "VSCodeHookInstallationTests",
+        "VSCodeHookSettingsTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "历史 VS Code 1.110.1 与 Copilot Chat 0.38.2 可选择 Local，停在 GitHub 登录。",
+      "limitations": "未验证已登录的真实活动。Agent Host、Remote 和 CLI 不能共用验收结果。",
+      "nextCheck": "登录后选择 Local，发送唯一提示并触发只读工具，核对主会话和子代理。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "code_buddy",
+      "client": "CodeBuddy Code CLI",
+      "guide": "codebuddy-code-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://www.codebuddy.ai/docs/cli/hooks",
+        "https://www.codebuddy.cn/docs/cli/hooks"
+      ],
+      "official": "公开文档列出工具、会话及权限事件。未取得全部事件的稳定入参与决定合同。",
+      "route": "用户 settings.json，固定十类观察事件",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Notification",
+        "Stop",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "SessionEnd"
+      ],
+      "decisions": [],
+      "suites": [
+        "CodeBuddyHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "编译桥接与配置合并测试通过，使用合成事件。",
+      "limitations": "未接管 PermissionRequest，PostToolUseFailure 等尚缺完整字段样本。WorkBuddy 和 IDE 另验。",
+      "nextCheck": "在 CLI 采集成功和失败工具的脱敏原生事件，确认错误字段、工具 ID 和版本。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "workbuddy",
+      "client": "WorkBuddy 桌面端",
+      "guide": "workbuddy-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://www.codebuddy.cn/docs/workbuddy/Plugins",
+        "https://www.workbuddy.ai/docs/zh/cli/plugins-reference"
+      ],
+      "official": "官方提供插件系统。CLI 的插件参考仅说明格式，桌面事件范围还依赖具体客户端。",
+      "route": "导出后由用户导入并启用观察插件",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "Stop",
+        "FinalStop",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "Notification"
+      ],
+      "decisions": [],
+      "suites": [
+        "WorkBuddyHookAdapterTests",
+        "WorkBuddyPluginExportTests",
+        "WorkBuddySessionTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "WorkBuddy 5.12.2 与 X Island 2.3.7 曾通过真实任务及重启上报。5.12.3 本轮仅查版本和隔离插件测试。",
+      "limitations": "导出成功不表示已安装。子代理、嵌套任务、审批及新版恢复仍需实测。",
+      "nextCheck": "在插件市场核对启用状态，发唯一任务，重启两端后核对新标记和 FinalStop。",
+      "complete": false,
+      "channel": "plugin"
+    },
+    {
+      "id": "qwen",
+      "client": "Qwen Code",
+      "guide": "qwen-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/"
+      ],
+      "official": "官方定义结构化权限决定、工具失败、子代理和压缩成功事件。",
+      "route": "用户 settings.json，独立的权限与计划入口",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionRequest",
+        "Notification",
+        "Stop",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact"
+      ],
+      "decisions": [
+        "allow",
+        "deny",
+        "reason",
+        "plan"
+      ],
+      "suites": [
+        "QwenLifecycleIdentityTests",
+        "NativeHookProfileTests",
+        "NativeHookBoundaryTests"
+      ],
+      "currentNative": "local_read",
+      "evidence": "本轮官方 0.29.6 加载用户级 hooks，并用本机固定响应执行 read_file。接收六类回调，前后使用相同 tool_use_id。本次止于 Stop。",
+      "limitations": "未收到 SessionEnd，保留完成未确认。带理由拒绝和压缩摘要通过桥接回放，未在真实 CLI 中触发。",
+      "nextCheck": "交互环境复核权限回执、压缩及显式退出，不将 Stop 视作工具或会话完成。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "kimi",
+      "client": "Kimi Code CLI",
+      "guide": "kimi-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/customization/hooks.md",
+        "https://moonshotai.github.io/kimi-cli/en/customization/hooks.html"
+      ],
+      "official": "Node 与 Python 运行时有独立的 TOML hooks 和事件集合。",
+      "route": "按运行时解析，Node 入口支持 KIMI_CODE_HOME",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "Notification",
+        "UserPromptQueued",
+        "TurnStarted",
+        "PermissionRequest",
+        "PermissionResult",
+        "SessionHeartbeat",
+        "TaskStarted",
+        "Interrupt"
+      ],
+      "decisions": [],
+      "suites": [
+        "KimiHookAdapterTests",
+        "KimiCodeHookAdapterTests",
+        "KimiRuntimeConfigurationTests",
+        "KimiCodeApprovalObservationTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "历史 Node 2.1.1 的 ACP 与 Web API 使用本地模拟模型，覆盖 20 类事件。",
+      "limitations": "权限请求和结果只用于状态同步。旧 Python、真实服务和其他版本独立验收。",
+      "nextCheck": "在各运行时核对各自配置，验证队列、结果顺序、失败和原生接管。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "deepseek",
+      "client": "DeepSeek-TUI / Codewhale",
+      "guide": "codewhale-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://github.com/codewhale-hq/Codewhale/blob/v0.10.0/docs/HOOKS.md"
+      ],
+      "official": "依据第三方 Codewhale 0.10.0 的 hooks 约定，运行方式决定是否发出工具事件。",
+      "route": "仅固定版本 Codewhale 原生 hooks",
+      "signals": [
+        "session_start",
+        "session_end",
+        "message_submit",
+        "tool_call_before",
+        "tool_call_after",
+        "mode_change",
+        "on_error",
+        "turn_end",
+        "subagent_spawn",
+        "subagent_complete",
+        "session_busy",
+        "session_idle",
+        "session_error",
+        "waiting_for_user"
+      ],
+      "decisions": [],
+      "suites": [
+        "DeepSeekHookAdapterTests",
+        "DeepSeekHookInstallationTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "编译桥接验证事件转换、错误与等待状态。",
+      "limitations": "未验证旧 DeepSeek-TUI 或其他使用 DeepSeek 模型的宿主。无头、ACP 与交互式入口不同。",
+      "nextCheck": "先核对版本与启动模式，再测试交互提问、工具前后、等待输入和结束。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "kiro",
+      "client": "Kiro CLI V3",
+      "guide": "kiro-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://kiro.dev/docs/hooks/",
+        "https://kiro.dev/docs/cli/v3/hooks-migration/"
+      ],
+      "official": "新引擎以事件触发命令或提示，旧版自定义 Agent 配置需要迁移。",
+      "route": "按 2.31.0 的 CLI V3 格式导出观察配置",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+        "SessionEnd"
+      ],
+      "decisions": [],
+      "suites": [
+        "KiroHookAdapterTests",
+        "KiroHookConfigurationTests",
+        "KiroSessionTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "隔离导出、合并、移除和桥接测试。",
+      "limitations": "真实 CLI 加载、超时单位、IDE、经典引擎和网页端未验。",
+      "nextCheck": "导入后用 /config 核对来源，触发会话与工具调用，确认未向模型注入观察输出。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "amp",
+      "client": "Amp",
+      "guide": "amp-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://ampcode.com/docs/plugin-api"
+      ],
+      "official": "插件 API 提供会话、Agent 和工具结果事件。tool.call 涉及执行决策。",
+      "route": "TypeScript 观察插件",
+      "signals": [
+        "session.start",
+        "agent.start",
+        "tool.result",
+        "agent.end"
+      ],
+      "decisions": [],
+      "suites": [
+        "AmpHookAdapterTests",
+        "AmpPluginConfigurationTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "通过模拟插件宿主及桥接转换测试。",
+      "limitations": "不订阅需返回执行决定的 tool.call。结束一轮不代表线程关闭。",
+      "nextCheck": "加载插件后检查原生线程 ID、工具结果和错误，核实不同运行端的事件范围。",
+      "complete": false,
+      "channel": "plugin"
+    },
+    {
+      "id": "pi",
+      "client": "Pi",
+      "guide": "pi-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md",
+        "https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md"
+      ],
+      "official": "TypeScript 扩展可订阅 Agent、工具、会话与稳定状态事件。",
+      "route": "TypeScript 扩展，支持 PI_CODING_AGENT_DIR",
+      "signals": [
+        "session_start",
+        "before_agent_start",
+        "agent_start",
+        "tool_execution_start",
+        "tool_execution_end",
+        "agent_end",
+        "agent_settled",
+        "session_shutdown"
+      ],
+      "decisions": [],
+      "suites": [
+        "PiHookAdapterTests",
+        "PiPluginConfigurationTests"
+      ],
+      "currentNative": "local_read",
+      "evidence": "本轮官方 1.3.0 自动发现临时目录的扩展，执行真实 read，八类插件事件经桥接到达。本机固定响应，调用结果和会话关闭已核对。",
+      "limitations": "仅验收一个本地交互链路。未使用真实模型服务，未验证其他版本及窗口切换。",
+      "nextCheck": "在用户选定的环境中验证正常对话、会话切换和关闭事件归属。",
+      "complete": false,
+      "channel": "extension"
+    },
+    {
+      "id": "kilo_code",
+      "client": "Kilo Code CLI / VS Code",
+      "guide": "kilo-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://kilo.ai/docs/automate/extending/plugins"
+      ],
+      "official": "插件可以查看会话、工具前后及状态事件，与 OpenCode 部分 API 相似。",
+      "route": "Kilo 专用插件标识及独立会话前缀",
+      "signals": [
+        "session.created",
+        "prompt.submitted",
+        "tool.started",
+        "tool.completed",
+        "session.idle",
+        "session.error",
+        "session.deleted"
+      ],
+      "decisions": [],
+      "suites": [
+        "KiloPluginConfigurationTests",
+        "KiloPluginBehaviorTests",
+        "KiloHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "插件源码、模拟运行与专用适配器测试。仅自动修复完整匹配本应用旧模板的桥接路径。",
+      "limitations": "仅观察，未把 OpenCode 的审批和问答结论套用到 Kilo。两端未实测。",
+      "nextCheck": "CLI 与扩展分别加载插件，发送不同标记并核对接收端不会出现 OpenCode 会话。",
+      "complete": false,
+      "channel": "plugin"
+    },
+    {
+      "id": "hermes",
+      "client": "Hermes Agent",
+      "guide": "hermes-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://hermesagent.com/docs/user-guide/features/plugins",
+        "https://hermesagent.com/docs/user-guide/features/hooks"
+      ],
+      "official": "插件回调可观察模型请求、工具与轮次结束。部分事件返回值由宿主忽略。",
+      "route": "导出 Python 插件，需要用户自行启用",
+      "signals": [
+        "pre_llm_call",
+        "on_tool_start",
+        "post_tool_call",
+        "on_session_end"
+      ],
+      "decisions": [],
+      "suites": [
+        "HermesHookTests",
+        "IntegrationSetupArtifactsTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "隔离测试生成插件、事件关联和失败边界。",
+      "limitations": "未验证原生发现及启用。on_session_end 可能只表示一轮结束，不能视为关闭整个会话。",
+      "nextCheck": "在 Hermes 内启用并核对目录，执行一次工具和一次中断，检查同一回合的状态。",
+      "complete": false,
+      "channel": "plugin"
+    },
+    {
+      "id": "aider",
+      "client": "Aider",
+      "guide": "aider-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://aider.chat/docs/usage/notifications.html"
+      ],
+      "official": "原生 notifications-command 只提供需要关注的时点。",
+      "route": "显式 xisland-aider 包装器，按进程区分",
+      "signals": [
+        "processStart",
+        "notifications-command",
+        "processExit"
+      ],
+      "decisions": [],
+      "suites": [
+        "AiderWrapperTests"
+      ],
+      "currentNative": "timeout",
+      "evidence": "编译包装器与模拟子进程的七个场景通过。真实 0.86.2 隔离尝试在 20 秒超时，未到达本机固定响应端。",
+      "limitations": "没有真实通知送达证据。进程退出与单独通知均不证明任务成功。",
+      "nextCheck": "保留超时样本，先排查终端启动和初始交互，再验证原生通知命令与退出顺序。",
+      "complete": false,
+      "channel": "notify"
+    },
+    {
+      "id": "devin",
+      "client": "Devin CLI / Desktop",
+      "guide": "devin-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://docs.devin.ai/cli/extensibility/hooks/overview"
+      ],
+      "official": "本地 CLI hooks 包含 PermissionRequest、PostCompaction 和 SessionEnd。",
+      "route": "独立配置及 approve / block 决定",
+      "signals": [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PermissionRequest",
+        "Stop",
+        "PostCompaction",
+        "SessionEnd"
+      ],
+      "decisions": [
+        "allow",
+        "deny"
+      ],
+      "suites": [
+        "DevinHookAdapterTests",
+        "NativeHookPipelineTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "合成输入、编译后拒绝和不可用路径已验。",
+      "limitations": "桥接不可用时返回 block，不能套用 Codex 的空对象。Desktop、云端和旧 Windsurf 未验证。",
+      "nextCheck": "在本地 CLI 验证允许、拒绝和断连，核对继承 Claude hooks 时没有重复事件。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "tabnine",
+      "client": "Tabnine CLI",
+      "guide": "tabnine-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://docs.tabnine.com/main/getting-started/tabnine-cli/features/hooks"
+      ],
+      "official": "旧 CLI 文档定义 BeforeTool、AfterTool 与通知，其他运行时不沿用这套入口。",
+      "route": "旧版 agent/settings.json，毫秒超时",
+      "signals": [
+        "SessionStart",
+        "BeforeAgent",
+        "BeforeTool",
+        "AfterTool",
+        "Notification",
+        "AfterAgent",
+        "SessionEnd",
+        "PreCompress"
+      ],
+      "decisions": [],
+      "suites": [
+        "NativeHookPipelineTests",
+        "NativeHookProfileTests",
+        "NativeHookBoundaryTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮验证原生名称、结构化错误和权限通知边界。",
+      "limitations": "仅限识别该配置的旧运行时。新版或 IDE 不自动继承兼容结论。",
+      "nextCheck": "核对版本及设置来源，验证模型回合、工具错误和真实关闭。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "cody",
+      "client": "Sourcegraph Cody",
+      "guide": "cody-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://sourcegraph.com/blog/sunsetting-cody-future-of-code-intelligence",
+        "https://www.npmjs.com/package/%40sourcegraph/cody?activeTab=versions"
+      ],
+      "official": "官方公布了产品退场安排。历史 CLI 包中的 Agent 协议仅限指定版本，未确认当前通用 IDE hooks。",
+      "route": "显式包装 @sourcegraph/cody 5.5.26 的 JSON-RPC stdio",
+      "signals": [
+        "webview/postMessage",
+        "webview/postMessageStringEncoded",
+        "transcript"
+      ],
+      "decisions": [],
+      "suites": [
+        "CodyEventObserverTests",
+        "CodyMessageFramerTests",
+        "CodyUnsupportedProtocolTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮真实包装进程与模拟对端验证透传、错误输出和退出状态。",
+      "limitations": "未运行受支持的企业 Agent。普通聊天窗口和审批不覆盖。",
+      "nextCheck": "在可用的企业环境显式选择包装器，核对 transcript 和进程退出状态。",
+      "complete": false,
+      "channel": "jsonrpc"
+    },
+    {
+      "id": "cline",
+      "client": "Cline VS Code",
+      "guide": "cline-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://github.com/cline/cline/blob/main/.clinerules/hooks/README.md"
+      ],
+      "official": "官方源码仓库描述按事件命名的可执行文件，文档、类型定义和发布版接线需要分别验证。",
+      "route": "VS Code 扩展的用户级事件脚本",
+      "signals": [
+        "TaskStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "TaskComplete",
+        "TaskCancel"
+      ],
+      "decisions": [],
+      "suites": [
+        "ClineHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "隔离验证六类事件、冲突处理、保留第三方脚本和桥接转换。",
+      "limitations": "未证明安装版本会发出全部事件，特别是 TaskComplete。TaskResume 的类型声明不证明实际触发。CLI 与 SDK 另验。",
+      "nextCheck": "在已启用 Hooks 的扩展中创建、完成和取消任务，记录实际发出的事件名。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "copilot_cli",
+      "client": "GitHub Copilot CLI",
+      "guide": "copilot-cli-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://docs.github.com/en/copilot/reference/hooks-reference"
+      ],
+      "official": "CLI 有独立的 camelCase 观察事件和 permissionRequest 决定格式，权限请求有例外。",
+      "route": "用户级 hooks/xisland.json，支持 COPILOT_HOME",
+      "signals": [
+        "sessionStart",
+        "sessionEnd",
+        "userPromptSubmitted",
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "agentStop",
+        "subagentStart",
+        "subagentStop",
+        "errorOccurred",
+        "preCompact",
+        "notification"
+      ],
+      "decisions": [],
+      "suites": [
+        "CopilotCliHookAdapterTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "编译桥接、原生字段和通知的合成用例通过。",
+      "limitations": "暂不注册 permissionRequest。缺少固定版本的完整请求输入及并发身份样本，不能把等待通知当作可批准请求。",
+      "nextCheck": "本机 CLI 先验证通知与工具事件，再用无副作用样本核对请求标识和决定回执。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "pearai",
+      "client": "PearAI",
+      "guide": "pearai-setup.md",
+      "sourceScope": "partial",
+      "sources": [
+        "https://github.com/trypear/PearAI-Roo-Code/blob/main/package.json",
+        "https://github.com/trypear/pearai-app/blob/main/CONTRIBUTING.md"
+      ],
+      "official": "官方仓库存在 Roo fork 3.15.3。发行版是否导出了相同的任务 API 需要实测。",
+      "route": "默认关闭的配套 VS Code 观察扩展",
+      "signals": [
+        "taskCreated",
+        "taskStarted",
+        "taskCompleted",
+        "taskAborted",
+        "taskPaused",
+        "taskUnpaused"
+      ],
+      "decisions": [],
+      "suites": [
+        "VSCodeObservationCommandTests",
+        "NativeMessageHistoryTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮编译 TypeScript 观察扩展，在模拟 PearAI 宿主生成消息，Swift 协议解码与观察序号通过。",
+      "limitations": "未在实际 PearAI 宿主加载，不覆盖 Continue fork 和审批。",
+      "nextCheck": "核对扩展 ID 和 API 版本，启动同名任务，核对完成、取消和去重。",
+      "complete": false,
+      "channel": "extension"
+    },
+    {
+      "id": "zed",
+      "client": "Zed 外部 Agent",
+      "guide": "zed-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://zed.dev/docs/ai/external-agents",
+        "https://agentclientprotocol.com/protocol/tool-calls"
+      ],
+      "official": "Zed 支持外部 ACP Agent，协议通过会话更新与权限请求传递状态。",
+      "route": "显式选择外部 ACP 包装器",
+      "signals": [
+        "session/new",
+        "session/load",
+        "session/prompt",
+        "session/update",
+        "session/request_permission"
+      ],
+      "decisions": [],
+      "suites": [
+        "ACPCustomAgentConfigurationTests",
+        "ACPEventObserverTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮 ACP 代理六个隔离场景通过，与 JetBrains 共用协议测试。",
+      "limitations": "只观察经过包装器的 Agent。Zed 内置助手和实际授权留在编辑器。",
+      "nextCheck": "在 Zed 选择测试 Agent，新建和恢复会话，核对工具更新与取消。",
+      "complete": false,
+      "channel": "acp"
+    },
+    {
+      "id": "jetbrains_ai",
+      "client": "JetBrains AI Assistant 外部 Agent",
+      "guide": "jetbrains-ai-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://www.jetbrains.com/help/ai-assistant/acp.html",
+        "https://agentclientprotocol.com/protocol/tool-calls"
+      ],
+      "official": "AI Assistant 可接入外部 ACP Agent，授权由宿主与 Agent 处理。",
+      "route": "显式选择外部 ACP 包装器",
+      "signals": [
+        "session/new",
+        "session/load",
+        "session/prompt",
+        "session/update",
+        "session/request_permission"
+      ],
+      "decisions": [],
+      "suites": [
+        "ACPCustomAgentConfigurationTests",
+        "ACPEventObserverTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "本轮通过 ACP 代理和独立配置用例，没有启动 JetBrains IDE。",
+      "limitations": "未覆盖内置 AI Assistant、所有 Junie 入口或远程开发环境。",
+      "nextCheck": "在兼容 IDE 中选用已包装的 Agent，验证请求进入原生确认及多会话隔离。",
+      "complete": false,
+      "channel": "acp"
+    }
+  ]
+}

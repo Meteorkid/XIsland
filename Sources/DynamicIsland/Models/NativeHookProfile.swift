@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import DIShared
 
 /// 已核实的原生 command hook 配置；生成配置不代表目标客户端已加载或验收通过。
 struct NativeHookProfile {
@@ -44,6 +45,16 @@ struct NativeHookProfile {
     let timeoutUnit: TimeoutUnit
     let bindings: [Binding]
 
+    var configDirectoryKey: String? { ClientHookScope.variables[agent.rawValue] }
+
+    /// 发现、写入、修复和移除使用同一个目标。错误的显式路径不能悄悄写到默认账户。
+    func configurationURL(homeDirectory: URL, environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+        let standard = homeDirectory.appendingPathComponent(relativeConfigPath)
+        guard configDirectoryKey != nil else { return standard }
+        return ClientHookScope(agent: agent.rawValue, home: homeDirectory, environment: environment)?
+            .directory.appendingPathComponent(standard.lastPathComponent)
+    }
+
     static func profile(for agent: AgentType) -> NativeHookProfile? {
         switch agent {
         case .claudeCode, .qwen, .qoder:
@@ -73,8 +84,9 @@ struct NativeHookProfile {
                     Binding(event: "SessionEnd", bridgeHook: "session_end", timeout: 1),
                     Binding(event: "SubagentStart", bridgeHook: "subagent_start", timeout: 5),
                     Binding(event: "SubagentStop", bridgeHook: "subagent_end", timeout: 5),
-                    Binding(event: "PreCompact", bridgeHook: "compact", timeout: 5),
-                ]
+                    Binding(event: "PreCompact", bridgeHook: agent == .claudeCode ? "compact" : "PreCompact", timeout: 5),
+                ] + (agent == .qwen || agent == .qoder
+                     ? [Binding(event: "PostCompact", bridgeHook: "PostCompact", timeout: 5)] : [])
             )
         case .codex:
             return NativeHookProfile(

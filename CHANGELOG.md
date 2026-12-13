@@ -1,5 +1,21 @@
 # Changelog
 
+## v2.4.1 (2026-12-13)
+
+### 审批与会话
+
+- Codex 审批卡分开显示实际命令和申请原因，保留完整 MCP 参数，支持带理由拒绝和交回 Codex 确认。
+- 修复旧回合审批迟到、新回合首个请求无法恢复、关闭接入后仍有待审批卡片的问题。镜像会话保留其他来源的有效请求。
+- Qwen Code 和 Qoder 接收压缩后的摘要，保留待审批状态。Gemini CLI 和旧版 Tabnine CLI 按结构化工具结果标记失败。
+
+### 配置与验证
+
+- 按 X Island 进程实际继承的 `CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`PI_CODING_AGENT_DIR` 区分配置与活动，拒绝无效目录。
+- 移除旧通用模板的审批回退。Kilo 仅自动修复完整匹配的旧插件，保留用户修改。
+- 新增 [30 款客户端能力矩阵](docs/compatibility/client-capabilities.md)，标明公开依据、可用操作、实测范围与失败原因。Pi、Qwen 使用本地固定响应完成原生文件读取，Codex 原生审批仍待验证。
+
+详见 [2.4.1 更新说明](docs/releases/2.4.1.md)。
+
 ## v2.4.0 (2026-12-12)
 
 ### Agent 接入与配置

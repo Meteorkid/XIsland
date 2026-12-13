@@ -5,6 +5,26 @@ import XCTest
 final class KiloPluginConfigurationTests: XCTestCase {
     private let bridge = "/Users/test/.xisland/bin/di-bridge"
 
+    func testAutomaticRepairOnlyTargetsAnIntactPluginWithStaleBridge() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let environment = ["XDG_CONFIG_HOME": root.appendingPathComponent("custom").path]
+        let url = KiloPluginConfiguration.pluginURL(homeDirectory: root.path, environment: environment)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        func shouldRepair() -> Bool {
+            ZeroConfigManager.shouldRepairNativeHooks(for: .kiloCode, homeDirectory: root.path, environment: environment)
+        }
+        XCTAssertFalse(shouldRepair())
+        let stale = try KiloPluginConfiguration.source(bridgePath: bridge)
+        try stale.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertTrue(shouldRepair())
+        try (stale + "\n// custom").write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertFalse(shouldRepair())
+        let current = try KiloPluginConfiguration.source(bridgePath: root.path + "/.xisland/bin/di-bridge")
+        try current.write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertFalse(shouldRepair())
+    }
+
     func testPluginURLFollowsKiloConfigRoot() {
         XCTAssertEqual(
             KiloPluginConfiguration.pluginURL(homeDirectory: "/Users/test", environment: [:]).path,

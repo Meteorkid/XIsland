@@ -100,6 +100,7 @@ struct DIBridge {
             exit(agentType == "workbuddy" ? 0 : 1)
         }
         message.agentType = agentType
+        ClientHookScope.stamp(&message)
         enrichProcessContext(&message)
 
         // 不同工具的决定由 JSON、退出码或两者共同表达，不能统一把 exit 0 当作批准。
@@ -663,14 +664,13 @@ struct DIBridge {
             default: throw NativePayloadError.invalidField("adapter")
             }
         }
-        // 旧通用 Kiro 模板没有可证明的协议身份，禁止回退为 Claude 风格事件。
-        if agentType == "kiro" { throw NativePayloadError.invalidField("adapter") }
-        if agentType == "workbuddy" || agentType == "hermes" { throw NativePayloadError.invalidField("adapter") }
-        if agentType == "amazon_q" { throw NativePayloadError.invalidField("requires scoped wrapper") }
-        // GLM 是模型来源；尚未核实独立 CLI，事件必须走实际客户端协议。
-        if agentType == "glm" { throw NativePayloadError.invalidField("unverified GLM client") }
-        // 尚无 Cody 本地事件契约；旧 hooks.json 模板不能成为兼容性证据。
-        if agentType == "cody" { throw NativePayloadError.invalidField("unverified Cody protocol") }
+        // 专用插件和协议包装器已在上方分流，遗留通用模板不构成客户端活动或审批。
+        switch agentType {
+        case "kiro", "workbuddy", "hermes", "copilot", "opencode", "kilo_code", "trae", "aider",
+             "doubao_work", "cody", "pearai", "zed", "jetbrains_ai", "amazon_q", "continue", "roo_code", "glm":
+            throw NativePayloadError.invalidField("adapter")
+        default: break
+        }
         if agentType == "windsurf" {
             return try WindsurfHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
         }
@@ -703,6 +703,34 @@ struct DIBridge {
         }
         let event = outputEvent(hookType: hookType, stdinData: stdinData)
         var data = stdinData
+        if ["gemini_cli", "tabnine", "droid"].contains(agentType),
+           hookType.lowercased().contains("permission") || event == "PermissionRequest" {
+            // 权限通知只上报等待状态；这些入口没有注册可回传的 PermissionRequest。
+            throw NativePayloadError.invalidField("hook_event_name")
+        }
+        // 新配置的 PreCompact 与 PostCompact 成对。旧 compact 参数仍走原来的计时兜底。
+        if ["qwen", "qoder"].contains(agentType),
+           ["PreCompact", "PostCompact"].contains(hookType) || event == "PostCompact" {
+            guard let payload = data, event == hookType, payload["hook_event_name"] as? String == hookType,
+                  let id = payload["session_id"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let trigger = payload["trigger"] as? String, ["manual", "auto"].contains(trigger)
+            else { throw NativePayloadError.invalidField(hookType) }
+            var message: DIMessage
+            if event == "PreCompact" {
+                message = buildContextCompact(sessionId: sessionId, data: payload)
+            } else {
+                guard let summary = payload["compact_summary"] as? String,
+                      !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw NativePayloadError.invalidField("compact_summary") }
+                message = DIMessage(type: .recap, sessionId: sessionId)
+                message.recapText = summary
+            }
+            message.agentType = agentType
+            message.nativeEvent = event
+            message.workingDir = payload["cwd"] as? String
+            message.statusIsAssistantReply = false
+            return message
+        }
         var codexTurnID: String?
         if agentType == "codex" {
             func identity(_ field: String) throws -> String {
@@ -712,6 +740,14 @@ struct DIBridge {
                     throw NativePayloadError.invalidField(field)
                 }
                 return value
+            }
+            if hookType.lowercased().contains("permission") || event == "PermissionRequest" {
+                // PreToolUse 与 PermissionRequest 回包不同，错配的输入不能弹出可批准卡片。
+                guard hookType == "PermissionRequest", let data, data["hook_event_name"] as? String == hookType
+                else { throw NativePayloadError.invalidField("hook_event_name") }
+                _ = try identity("session_id")
+                return try codexPermission(sessionID: sessionId, turnID: identity("turn_id"),
+                                           tool: identity("tool_name"), data: data)
             }
             let isTurnObservation = ["Interrupt", "PreCompact", "PostCompact"].contains(event)
             if data?["turn_id"] != nil || isTurnObservation { codexTurnID = try identity("turn_id") }
@@ -811,7 +847,7 @@ struct DIBridge {
         if message.type == .toolStart || message.type == .toolComplete {
             message.toolInput = outputText(data?["tool_input"]) ?? message.toolInput
         }
-        if agentType == "tabnine", event == "AfterTool",
+        if ["gemini_cli", "tabnine"].contains(agentType), event == "AfterTool",
            let response = data?["tool_response"] as? [String: Any], let error = response["error"], !(error is NSNull) {
             message.observedState = "error"
         }
@@ -1075,6 +1111,30 @@ struct DIBridge {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    private static func codexPermission(sessionID: String, turnID: String, tool: String,
+                                        data: [String: Any]) throws -> DIMessage {
+        guard let input = data["tool_input"],
+              let bytes = try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys, .fragmentsAllowed])
+        else { throw NativePayloadError.invalidField("tool_input") }
+        var request = buildPermissionRequest(sessionId: sessionID, data: data, allowsQuestionRedirect: false)
+        if tool == "Bash" || tool == "apply_patch" {
+            guard let args = input as? [String: Any], let command = args["command"] as? String,
+                  !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !command.utf8.contains(0)
+            else { throw NativePayloadError.invalidField("tool_input.command") }
+            if let reason = args["description"] as? String, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                request.permDescription = reason
+            }
+        }
+        // MCP 参数可能是任意 JSON 值。保留完整输入，不让 command 或 description 遮住其他字段。
+        request.toolInput = String(decoding: bytes, as: UTF8.self)
+        request.agentType = "codex"
+        request.nativeEvent = "PermissionRequest"
+        request.nativeTurnId = turnID
+        request.workingDir = data["cwd"] as? String
+        if let call = data["tool_use_id"] as? String, !call.isEmpty { request.toolCallId = call }
+        return request
+    }
+
     static func buildPermissionRequest(sessionId: String, data: [String: Any]?,
                                        allowsQuestionRedirect: Bool = true,
                                        allowsPlanRedirect: Bool = false) -> DIMessage {
@@ -1149,7 +1209,7 @@ struct DIBridge {
 
     /// ExitPlanMode 在 Claude 兼容客户端里通过 PermissionRequest 等待用户确认。
     static func supportsClaudePlanReview(agentType: String) -> Bool {
-        ["claude_code", "qwen", "qoder", "trae"].contains(agentType.lowercased())
+        ["claude_code", "qwen", "qoder"].contains(agentType.lowercased())
     }
 
     static func isPlanReviewTool(_ name: String) -> Bool {
@@ -1395,7 +1455,7 @@ struct DIBridge {
     /// 是否为需要走 Claude Code 风格 stdout 的 `PermissionRequest` hook（退出码本身不够）。
     static func usesClaudeCodePermissionStdout(agentType: String) -> Bool {
         let agent = agentType.lowercased()
-        return ["claude_code", "trae", "codex", "qwen", "qoder"].contains(agent)
+        return ["claude_code", "codex", "qwen", "qoder"].contains(agent)
     }
 
     /// 超时、用户放弃或显式「交回原生」时的输出。
@@ -1409,7 +1469,7 @@ struct DIBridge {
         if agent == "cursor", messageType == .permissionRequest {
             return #"{"permission":"ask"}"#
         }
-        if usesClaudeCodePermissionStdout(agentType: agent) || adapter == "opencode_plugin" {
+        if usesClaudeCodePermissionStdout(agentType: agent) || agent == "trae" || adapter == "opencode_plugin" {
             return "{}"
         }
         return nil
@@ -1441,7 +1501,7 @@ struct DIBridge {
                 stdout: buildClaudeCodePermissionResponse(approved: approved,
                                                           includeExitPlanInput: planTool,
                                                           stdinData: stdinData,
-                                                          denyMessage: agentType == "claude_code" ? denyMessage : nil,
+                                                          denyMessage: PermissionHookContract.supportsDenialMessage(agentType) ? denyMessage : nil,
                                                           updatedInput: agentType == "claude_code" ? updatedInput : nil,
                                                           updatedPermissions: agentType == "claude_code" ? updatedPermissions : nil,
                                                           interrupt: agentType == "claude_code" ? interrupt : false),

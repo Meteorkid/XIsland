@@ -1,8 +1,10 @@
 # Qoder CLI 与 Qoder CN CLI 接入 X Island
 
-更新日期 2026-12-12
+更新日期 2026-12-13
 
 以下按 macOS 版 X Island 2.4.0 说明。2.3.11 只自动识别 `qodercli` 和 `qoder`，使用 `~/.qoder/settings.json`。若只安装 CN 版，先核对版本，避免往另一版的目录写入。IDE、QoderWork 和千问办公要分别核对。
+
+**2.4.1**　在两种 CLI 的观察配置中增加 `PostCompact`，共 13 类事件。压缩成功后接收摘要，不把它写成助手回复。审批可带拒绝理由。请在当前发行版分别验证，保留客户端要求的原生确认。[国际版协议](https://docs.qoder.com/cli/hooks) · [CN 协议](https://docs.qoder.cn/en/cli/hooks-reference) · [本轮验证](validation-2026-12-13.md)
 
 ## 配置
 

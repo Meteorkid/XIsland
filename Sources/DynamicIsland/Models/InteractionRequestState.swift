@@ -31,6 +31,8 @@ typealias InteractionDelivery = @Sendable (InteractionDecision) async -> Bool
 final class InteractionRequestState {
     enum Phase { case pending, sending, sent, failed }
     var phase: Phase = .pending
+    /// 镜像会话的显示归属可能是 IDE，关闭接入时按发出该请求的实际连接释放。
+    var sourceAgent: AgentType?
     var isExpanded = false
     var draftFeedback = ""
     var draftAnswer = ""

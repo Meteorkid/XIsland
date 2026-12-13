@@ -130,8 +130,8 @@ public struct AppDiagnosticsSnapshot: Codable, Equatable {
         }
         if let permission = session.pendingPermission {
             var bases = [TestAccessibility.permissionPanel, TestAccessibility.permissionDenyButton]
-            bases.append(permission.canApprove ? TestAccessibility.permissionApproveButton
-                                               : TestAccessibility.permissionDeferButton)
+            if permission.canApprove { bases.append(TestAccessibility.permissionApproveButton) }
+            if permission.canDeferToClient { bases.append(TestAccessibility.permissionDeferButton) }
             bases.append("island.permission-details")
             append(bases, requestID: permission.id)
         }

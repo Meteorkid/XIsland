@@ -246,6 +246,8 @@ public struct DIMessage: Codable, Sendable {
 
     // 审批任务图扩展；旧客户端忽略未知字段。
     public var integrationFingerprint: String?
+    /// 非默认客户端配置目录的摘要。独立于 MCP 命令指纹，也不是信任凭据。
+    public var clientScopeID: String?
     public var approvalGraphRequest: ApprovalGraphRequest?
     public var approvalGraphResponse: ApprovalGraphResponsePayload?
 

@@ -44,6 +44,8 @@ run_gate() {
     fi
 }
 
+run_gate "Client capability matrix" \
+    python3 -B "$ROOT/Scripts/check-client-capabilities.py"
 run_gate "Documentation checks" \
     python3 "$ROOT/Scripts/check-docs.py" --root "$ROOT"
 run_gate "Documentation failure paths" \

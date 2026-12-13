@@ -873,6 +873,12 @@ enum L10n {
             en: "Permission")
     }
 
+    static var permissionDeferToCodex: String {
+        localized("permissionDeferToCodex",
+            zh: "交回 Codex 确认", ko: "Codex에서 확인", ja: "Codex で確認",
+            fr: "Confirmer dans Codex", en: "Review in Codex")
+    }
+
     static var permissionDeferToNative: String {
         localized("permissionDeferToNative",
             zh: "交回 Cursor 确认", ko: "Cursor로 넘기기", ja: "Cursor に戻す", fr: "Renvoyer à Cursor",

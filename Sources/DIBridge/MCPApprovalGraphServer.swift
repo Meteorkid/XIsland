@@ -320,6 +320,7 @@ enum MCPApprovalGraphServer {
         defer { close(fd) }
         var message = DIMessage(type: .approvalGraphRequest, sessionId: request.target.sessionID ?? "")
         message.agentType = request.target.agentType
+        ClientHookScope.stamp(&message)
         if let agent = request.target.agentType, !agent.isEmpty {
             message.integrationFingerprint = handshakeFingerprint(agent: agent)
         }
@@ -344,6 +345,7 @@ enum MCPApprovalGraphServer {
         var message = DIMessage(type: .mcpHandshake, sessionId: "mcp-handshake:\(agent)")
         message.agentType = agent
         message.nativeEvent = "initialize"
+        ClientHookScope.stamp(&message)
         message.integrationFingerprint = handshakeFingerprint(agent: agent)
         guard let data = try? DIProtocol.encode(message),
               DIBridge.sendAll(fd: fd, data: data) else { return }

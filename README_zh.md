@@ -65,29 +65,30 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-以下是计划接入路线，当前实现与实际能力以[适配矩阵](docs/compatibility/README.md)为准；配置文件存在不等于客户端已加载或端到端验收通过。
+[30 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，2.4.1 的实测范围见[本轮验证记录](docs/compatibility/validation-2026-12-13.md)。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
-| Claude Code | 原生 settings hooks | 2.1.234 隔离真实读取与岛上拒绝通过（本地模拟模型）；deny.message、updatedInput、interrupt、会话级精确 Bash updatedPermissions 与内联文件 diff 预览契约已测，完整客户端验收待完成 |
-| Codex CLI／桌面核心 | 原生 hooks.json | 契约测试通过，待真实客户端联调 |
+| Claude Code | 用户级 settings hooks | 本轮 2.1.334 实测会话开始和结束。2.1.234 曾在本地模拟模型下验证读取和岛上拒绝 |
+| [Codex CLI / 桌面核心](docs/compatibility/codex-setup.md) | 原生 hooks.json | CLI 真实活动有历史记录。本轮 0.177.3 已发现 12 条命令，审批回传已跑隔离往返，真实审批待验 |
 | Gemini CLI（企业版/付费 API Key） | 原生 settings hooks；后续 ACP | 个人版已于 2026-06-18 停止服务；企业版与付费 Key 契约通过，待真实客户端联调 |
 | Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
-| Cursor | Cursor 原生 hooks | 11 类事件契约通过；shell/MCP 只支持 deny 与交回原生确认，不伪造 allow；同会话审批队列已过测试，待真实客户端联调 |
+| Cursor | 原生 hooks | 旧版 CLI 项目级 Ask 活动已实测。Shell 和 MCP 仅提供拒绝和交回，桌面端及新 CLI 另验 |
 | TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
 | 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
-| OpenCode | 专用插件／实例 SDK | 契约测试通过，待实机及剩余交互验收 |
+| OpenCode | 专用插件 / 实例 SDK | 1.19.3 配合本地模拟模型验证部分审批和问答，真实服务待验 |
 | Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |
 | [Qoder CLI／Qoder CN CLI](docs/compatibility/qoder-setup.md) | 按命令区分用户设置 | 2.4.0 新增 qodercn 及自定义目录，待真实客户端联调 |
 | [Hermes Agent](docs/compatibility/hermes-setup.md) | 导出本地观察插件 | 2.4.0 新增。用户在 Hermes 启用，审批与问答留在原客户端。真实加载待验 |
 | VS Code Copilot | Local专用hooks；Agent Host另验 | Local契约测试通过，待实机与其他载体验收 |
-| CodeBuddy Code | CLI原生settings hooks | CLI契约测试通过，IDE/WorkBuddy及实机待验收 |
-| Qwen Code | 原生 settings hooks | 契约测试通过，待真实客户端联调 |
-| Kimi Code CLI | 原生TOML hooks；完整交互用Wire | 契约测试通过，待实机及剩余交互验收 |
+| CodeBuddy Code | CLI 原生 settings hooks | CLI 十类观察事件已测，IDE 另验 |
+| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | 手动导入观察插件 | 5.12.2 已实测任务上报和重启恢复。5.12.3 未重做原生验收 |
+| Qwen Code | 原生 settings hooks | 0.29.6 在本地固定响应下实际读取文件，前后事件匹配。审批和压缩待实测 |
+| Kimi Code CLI | Node 和 Python 独立 TOML hooks | Node 2.1.1 曾配合本地模拟模型验收，审批决定留在客户端 |
 | DeepSeek-TUI／Codewhale | Codewhale 0.10.0原生hooks；旧版另验 | 固定版契约测试通过，实机/交互仍待验收 |
 | Kiro CLI／IDE | CLI 2.31.0 V3 独立观察配置导出 | 基础契约通过；真实客户端、IDE及其他版本待验 |
 | Amp | 专用Plugin API | 契约测试通过，待真实客户端联调 |
-| Pi | 专用TypeScript extensions | 契约测试通过，待真实客户端联调 |
+| Pi | TypeScript 扩展 | 1.3.0 加载当前扩展并真实读取临时文件，八类事件已核对。模型回复使用本地夹具 |
 | GLM 模型 | Claude Code、OpenCode、Cline、Pi 模型元数据 | 显示、筛选和历史契约通过；真实服务商待验 |
 | Aider | 显式xisland-aider进程包装器＋原生通知 | 离线/PTY契约通过，实机及完整交互待验收 |
 | Windsurf（已停用） | 原 Cascade hooks | 2026-06-02 更名 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |

@@ -1,6 +1,8 @@
 # Gemini CLI 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-13
+
+**2.4.1 验证范围**　本轮使用官方 0.73.0 的模型回放入口，独立工作区因缺少用户信任而停下，退出码 55。未修改授权，未确认原生上报。请先在客户端审阅工作区，再核对工具前后的事件。[本轮证据](validation-2026-12-13.md)
 
 本指南针对 macOS 上的 X Island 2.3.7 与本地 Gemini CLI。Google 已于 2026-06-18 停止为个人 Gemini Code Assist、Google AI Pro 和 Ultra 提供这条 CLI 服务。企业 Gemini Code Assist 许可或受支持的付费 API Key 用户可继续使用本指南。个人用户可走 [Antigravity 接入](antigravity-setup.md)。[Gemini CLI 官方迁移说明](https://github.com/google-gemini/gemini-cli/discussions/28017)
 

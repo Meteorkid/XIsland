@@ -113,13 +113,28 @@ final class DIBridgeQuestionResponseTests: XCTestCase {
         XCTAssertNil(nulDecision["message"])
     }
 
-    func testNonClaudePermissionSourcesDoNotEmitDenyMessage() throws {
-        let response = DIBridge.permissionHookResponse(
-            agentType: "trae", approved: false, hookType: "PermissionRequest",
-            stdinData: ["tool_name": "Bash"], denyMessage: "not supported")
-        let output = try XCTUnwrap(response.stdout)
-        let decision = try XCTUnwrap(try hookOutput(from: decodeJSON(output))["decision"] as? [String: Any])
-        XCTAssertNil(decision["message"])
+    func testCodexDenialIncludesReasonButNeverClaudeOnlyFields() throws {
+        for approved in [true, false] {
+            let response = DIBridge.permissionHookResponse(
+                agentType: "codex", approved: approved, hookType: "PermissionRequest",
+                stdinData: ["tool_name": "apply_patch"], denyMessage: "  Only update tests.  ",
+                updatedInput: #"{"command":"edited"}"#, updatedPermissions: #"[{"type":"addRules"}]"#,
+                interrupt: true)
+            let output = try hookOutput(from: decodeJSON(XCTUnwrap(response.stdout)))
+            let decision = try XCTUnwrap(output["decision"] as? [String: String])
+            XCTAssertEqual(response.exitCode, 0)
+            XCTAssertEqual(output["hookEventName"] as? String, "PermissionRequest")
+            XCTAssertEqual(decision, approved ? ["behavior": "allow"]
+                           : ["behavior": "deny", "message": "Only update tests."])
+        }
+        XCTAssertEqual(DIBridge.abstentionOutput(agentType: "codex", messageType: .permissionRequest), "{}")
+    }
+
+    func testTraeObserverDoesNotClaimClaudeDecisionSupport() {
+        XCTAssertFalse(DIBridge.usesClaudeCodePermissionStdout(agentType: "trae"))
+        XCTAssertFalse(DIBridge.supportsClaudePlanReview(agentType: "trae"))
+        XCTAssertNil(DIBridge.permissionHookResponse(agentType: "trae", approved: false,
+                                                      denyMessage: "not supported").stdout)
     }
 
     func testClaudePermissionUpdatedInputIsAppliedOnlyOnAllow() throws {
@@ -153,7 +168,7 @@ final class DIBridgeQuestionResponseTests: XCTestCase {
 
     func testNonClaudePermissionSourcesDoNotEmitUpdatedInput() throws {
         let response = DIBridge.permissionHookResponse(
-            agentType: "trae", approved: true, hookType: "PermissionRequest",
+            agentType: "qwen", approved: true, hookType: "PermissionRequest",
             stdinData: ["tool_name": "Bash"], updatedInput: #"{"command":"npm run lint"}"#)
         let output = try XCTUnwrap(response.stdout)
         let decision = try XCTUnwrap(try hookOutput(from: decodeJSON(output))["decision"] as? [String: Any])
@@ -179,7 +194,7 @@ final class DIBridgeQuestionResponseTests: XCTestCase {
 
     func testNonClaudePermissionSourcesDoNotEmitInterrupt() throws {
         let response = DIBridge.permissionHookResponse(
-            agentType: "trae", approved: false, hookType: "PermissionRequest",
+            agentType: "qwen", approved: false, hookType: "PermissionRequest",
             stdinData: ["tool_name": "Bash"], interrupt: true)
         let output = try XCTUnwrap(response.stdout)
         let decision = try XCTUnwrap(try hookOutput(from: decodeJSON(output))["decision"] as? [String: Any])
@@ -217,7 +232,7 @@ final class DIBridgeQuestionResponseTests: XCTestCase {
 
     func testNonClaudePermissionSourcesDoNotEmitUpdatedPermissions() throws {
         let response = DIBridge.permissionHookResponse(
-            agentType: "trae", approved: true, hookType: "PermissionRequest",
+            agentType: "qwen", approved: true, hookType: "PermissionRequest",
             stdinData: ["tool_name": "Bash"],
             updatedPermissions: #"[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test"}],"behavior":"allow","destination":"session"}]"#)
         let output = try XCTUnwrap(response.stdout)
@@ -225,9 +240,9 @@ final class DIBridgeQuestionResponseTests: XCTestCase {
         XCTAssertNil(decision["updatedPermissions"])
     }
 
-    func testTraePermissionRequestsUseClaudeCompatibleStdout() {
+    func testStructuredPermissionResponsesRequireAVerifiedContract() {
         XCTAssertTrue(DIBridge.usesClaudeCodePermissionStdout(agentType: "claude_code"))
-        XCTAssertTrue(DIBridge.usesClaudeCodePermissionStdout(agentType: "trae"))
+        XCTAssertTrue(DIBridge.usesClaudeCodePermissionStdout(agentType: "qoder"))
         XCTAssertFalse(DIBridge.usesClaudeCodePermissionStdout(agentType: "cursor"))
     }
 

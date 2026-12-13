@@ -140,7 +140,6 @@ final class ClaudePlanReviewTests: XCTestCase {
             ("codex", nil, "PermissionRequest"),
             ("qwen", nil, "PermissionRequest"),
             ("qoder", nil, "PermissionRequest"),
-            ("trae", nil, "PermissionRequest"),
             ("devin", nil, "PermissionRequest"),
             ("opencode", "opencode_plugin", "PermissionRequest"),
             ("cursor", nil, "beforeShellExecution"),
@@ -154,7 +153,7 @@ final class ClaudePlanReviewTests: XCTestCase {
             }
         }
 
-        let observeOnly = ["kimi", "workbuddy", "kilo_code", "aider", "copilot_cli",
+        let observeOnly = ["kimi", "workbuddy", "kilo_code", "aider", "trae", "copilot_cli",
                            "antigravity", "amp", "pi", "kiro", "code_buddy", "deepseek"]
         for agent in observeOnly {
             let response = DIBridge.permissionHookResponse(agentType: agent, approved: false)

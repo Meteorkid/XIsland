@@ -4,6 +4,27 @@ import os
 
 @MainActor
 final class IntegrationSetupDiscoveryTests: XCTestCase {
+    func testAlternateHookHomeInvalidatesPreviousActivityAndBadOverridesBlockPreparation() throws {
+        for (agent, key, cli) in [(AgentType.codex, "CODEX_HOME", "codex"),
+                                  (.claudeCode, "CLAUDE_CONFIG_DIR", "claude"), (.pi, "PI_CODING_AGENT_DIR", "pi")] {
+            var env = environment(executablePaths: ["/fixture/bin/" + cli], configured: { _ in true })
+            func snapshot(_ env: IntegrationSetupDiscovery.Environment) throws -> IntegrationSetupDiscoveryEntry {
+                try XCTUnwrap(IntegrationSetupDiscovery.scan(environment: env).first { $0.agent == agent })
+            }
+            let standard = try snapshot(env)
+            XCTAssertTrue(standard.configured)
+            env.configDirectories[key] = "/fixture/alternate"
+            let custom = try snapshot(env)
+            XCTAssertTrue(custom.configured)
+            XCTAssertNotEqual(standard.fingerprint, custom.fingerprint)
+            env.configDirectories[key] = "relative"
+            let invalid = try snapshot(env)
+            XCTAssertFalse(invalid.canAutoConfigure)
+            XCTAssertFalse(invalid.configured)
+            XCTAssertTrue(invalid.detail?.contains(key) == true)
+        }
+    }
+
     func testScansEverySupportedAgentButDoesNotInventInstallations() {
         let configurationReads = OSAllocatedUnfairLock(initialState: 0)
         let entries = IntegrationSetupDiscovery.scan(environment: environment(configured: { _ in

@@ -20,6 +20,126 @@ final class CodexLifecycleStateTests: XCTestCase {
         return try XCTUnwrap(manager.sessions.first)
     }
 
+    func testApprovalKeepsCodexReasonSeparateFromOperationAndPreservesMCPArguments() throws {
+        for tool in ["Bash", "apply_patch"] {
+            let request = try event("PermissionRequest", fields: [
+                "tool_name": tool, "tool_input": ["command": "fixture", "description": "Review tests"]
+            ])
+            XCTAssertEqual(request.type, .permissionRequest)
+            XCTAssertEqual(request.permDescription, "Review tests")
+            XCTAssertTrue(request.toolInput?.contains("fixture") == true)
+            XCTAssertEqual(request.nativeTurnId, "turn-1")
+        }
+        let args: [String: Any] = ["path": "test.md", "description": "argument", "limit": 3]
+        let request = try event("PermissionRequest", fields: [
+            "tool_name": "mcp__fs__read", "tool_input": args
+        ])
+        let bytes = Data(try XCTUnwrap(request.toolInput).utf8)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: bytes) as? NSDictionary, args as NSDictionary)
+        XCTAssertEqual(request.type, .permissionRequest)
+    }
+
+    func testCodexMismatchedAndIncompleteApprovalsDoNotBecomeActionable() throws {
+        let valid: [String: Any] = ["tool_name": "Bash", "tool_input": ["command": "fixture"]]
+        for fields: [String: Any] in [
+            ["tool_name": " "], ["tool_input": NSNull()], ["tool_input": ["description": "reason only"]],
+            ["tool_name": "apply_patch", "tool_input": ["command": "  "]], ["turn_id": " "],
+            ["hook_event_name": "PreToolUse"], ["session_id": " "]
+        ] {
+            XCTAssertThrowsError(try event("PermissionRequest", fields: valid.merging(fields) { _, new in new }))
+        }
+        XCTAssertThrowsError(try event("PermissionRequest", fields: valid, hookArgument: "PostToolUse"))
+        for missing in ["turn_id", "hook_event_name", "tool_input", "tool_name", "session_id"] {
+            var data = valid.merging(["turn_id": "turn", "hook_event_name": "PermissionRequest",
+                                      "session_id": "session"]) { _, new in new }
+            data.removeValue(forKey: missing)
+            XCTAssertThrowsError(try DIBridge.makeMessage(agentType: "codex", hookType: "PermissionRequest",
+                sessionId: "fallback", stdinData: data), missing)
+        }
+    }
+
+    func testClosedTurnCannotReopenOrAutoApproveALatePermission() throws {
+        let manager = SessionManager()
+        let session = try start(manager)
+        manager.handleMessage(try event("SessionEnd"))
+        XCTAssertEqual(session.status, .completed)
+        let previous = manager.bypassMode
+        defer { manager.bypassMode = previous }
+        for automatic in [false, true] {
+            manager.bypassMode = automatic
+            let closed = expectation(description: "late hook returned")
+            manager.handlePermissionRequest(try event("PermissionRequest", fields: [
+                "tool_name": "Bash", "tool_input": ["command": "fixture"]]),
+                cancel: { closed.fulfill() }, respond: { _ in XCTFail("不应裁决已关闭回合") })
+            wait(for: [closed], timeout: 1)
+            XCTAssertEqual(session.status, .completed)
+            XCTAssertNil(session.pendingPermission)
+        }
+        manager.bypassMode = false
+        _ = try start(manager, turn: "new-turn")
+        manager.handlePermissionRequest(try event("PermissionRequest", turn: "new-turn", fields: [
+            "tool_name": "Bash", "tool_input": ["command": "new fixture"]])) { _ in }
+        XCTAssertEqual(session.pendingPermission?.operationText, "new fixture")
+    }
+
+    func testAutomaticFirstPermissionIsRememberedWhenPromptWasNotObserved() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let manager = SessionManager()
+        let previous = manager.bypassMode
+        defer { manager.bypassMode = previous }
+        let start = try DIBridge.makeMessage(agentType: "codex", hookType: "session_start",
+            sessionId: "codex-lifecycle", stdinData: ["hook_event_name": "SessionStart", "session_id": "lifecycle"])
+        manager.handleMessage(start)
+        manager.bypassMode = true
+        let first = try event("PermissionRequest", fields: ["tool_name": "Bash", "tool_input": ["command": "fixture"]])
+        let accepted = expectation(description: "first synthetic request")
+        manager.handlePermissionRequest(first) { approved in
+            XCTAssertTrue(approved)
+            accepted.fulfill()
+        }
+        wait(for: [accepted], timeout: 1)
+        manager.handleMessage(try event("SessionEnd"))
+        for resume in [false, true] {
+            if resume { manager.handleMessage(start) }
+            let closed = expectation(description: "late request")
+            manager.handlePermissionRequest(first, cancel: { closed.fulfill() }) { _ in XCTFail("不重复确认") }
+            wait(for: [closed], timeout: 1)
+            XCTAssertNil(manager.sessions.first?.pendingPermission)
+        }
+    }
+
+    func testNewTurnCanResumeCompletedSessionAtItsFirstPermission() throws {
+        let manager = SessionManager()
+        let session = try start(manager)
+        manager.handleMessage(try event("SessionEnd"))
+        XCTAssertEqual(session.status, .completed)
+        manager.handlePermissionRequest(try event("PermissionRequest", turn: "turn-2",
+            fields: ["tool_name": "Bash", "tool_input": ["command": "new request"]])) { _ in
+            XCTFail("应由用户作出本轮决定")
+        }
+        XCTAssertEqual(session.status, .waitingPermission)
+        XCTAssertNil(session.completedAt)
+        XCTAssertEqual(session.pendingPermission?.operationText, "new request")
+    }
+
+    func testSupersededTurnCannotPresentOrResolveANewerApproval() throws {
+        let manager = SessionManager()
+        _ = try start(manager)
+        let session = try start(manager, turn: "turn-2")
+        let fields: [String: Any] = ["tool_name": "Bash", "tool_input": ["command": "fixture"]]
+        manager.handlePermissionRequest(try event("PermissionRequest", turn: "turn-2", fields: fields)) { _ in
+            XCTFail("The current request must remain open")
+        }
+        let current = try XCTUnwrap(session.pendingPermission).id
+        let cancelled = expectation(description: "Only the old request is handed back")
+        manager.handlePermissionRequest(try event("PermissionRequest", fields: fields),
+            cancel: { cancelled.fulfill() }, respond: { _ in XCTFail("No implicit decision") })
+        wait(for: [cancelled], timeout: 1)
+        XCTAssertEqual(session.pendingPermission?.id, current)
+        XCTAssertTrue(session.pendingPermissionQueue.isEmpty)
+        XCTAssertEqual(session.status, .waitingPermission)
+    }
+
     func testExistingHooksPreserveNativeTurnIdentityIncludingLegacyArguments() throws {
         for (name, argument) in [("UserPromptSubmit", "session_start"), ("PreToolUse", "PreToolUse"),
                                  ("PostToolUse", "PostToolUse"), ("PermissionRequest", "PermissionRequest"),

@@ -1,6 +1,8 @@
 # Pi 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-13
+
+**2.4.1 验证范围**　macOS 2.4.1 已按 X Island 进程继承的绝对 `PI_CODING_AGENT_DIR` 选择 `extensions/xisland.ts`，未设置时沿用默认目录。官方 Pi 1.3.0 读取了独立目录中的扩展，发出八类事件，实际读取测试文件并关闭会话。模型回复来自本地夹具。[本轮证据](validation-2026-12-13.md)
 
 本指南针对 macOS 上的 Pi CLI 与 X Island 2.3.7。连接通过 Pi 的 TypeScript 扩展观察本机会话、回合和工具活动。
 

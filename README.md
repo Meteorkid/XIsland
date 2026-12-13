@@ -67,29 +67,30 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-These are the intended integration routes. See the [compatibility matrix](docs/compatibility/README.md) for implementation progress and capability limits. A configuration file does not prove that the client loads it or works end to end.
+The [30-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md) for the exact scope of testing.
 
 | Agent | Target integration route | Current status |
 |---|---|---|
-| Claude Code | Native settings hooks | 2.1.234 isolated native Read and island denial verified with a local mock model; deny.message, updatedInput, interrupt, session-scoped exact Bash updatedPermissions and inline file-edit diff preview contracts tested, full client acceptance pending |
-| Codex CLI／桌面核心 | Native hooks.json | Contract tests passed; real client verification pending |
+| Claude Code | User settings hooks | CLI 2.1.334 emitted session start and end in this run. Earlier 2.1.234 tests covered a read and a denial with a local mock model |
+| [Codex CLI / desktop core](docs/compatibility/codex-setup.md) | Native hooks.json | CLI activity verified previously. CLI 0.177.3 discovered 12 commands in this run. Isolated approval round trips passed. Native approval remains unverified |
 | Gemini CLI (enterprise / paid API key) | Native settings hooks; ACP planned | Individual plans ended 2026-06-18; enterprise and paid-key contracts passed, client verification pending |
 | Antigravity (App / CLI / IDE) | Named global hooks in `~/.gemini/config/hooks.json` | Five official events contract-tested; PreToolUse returns neutral allow only; real-client loading pending |
-| Cursor | Native Cursor hooks | 11 event contracts passed; shell/MCP only supports deny and native-confirmation handoff (no fake allow); same-session approval queue tested, real client verification pending |
+| Cursor | Native hooks | An earlier CLI delivered project-level Ask activity. Shell and MCP offer denial or handoff. Desktop and newer CLI versions need separate checks |
 | TRAE CN / International | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | Project tool calls verified in CN 3.4.28. Version 2.4.0 prepares international profiles. Native verification pending. Solo requires separate checks. |
 | Doubao Work | STDIO custom connector → MCP activity reporting ([guide](docs/compatibility/doubao-work-setup.md)) | Observation only; no native hooks, no approvals; real-client loading pending |
-| OpenCode | Plugin and same-instance SDK | Contract tests passed; client and remaining interaction verification pending |
+| OpenCode | Plugin and same-instance SDK | 1.19.3 exercised selected permissions and questions with a local mock model. Provider verification pending |
 | Factory Droid | Native hooks.json or settings fallback | Contract tests passed; real client verification pending |
 | [Qoder CLI / Qoder CN CLI](docs/compatibility/qoder-setup.md) | Per-edition settings hooks | Version 2.4.0 recognizes qodercn and its custom directory. Real clients pending. |
 | [Hermes Agent](docs/compatibility/hermes-setup.md) | Export a local observer plugin | Enable it in Hermes. Approvals and questions stay there. Available in 2.4.0. Native loading pending. |
 | VS Code Copilot | Local-specific hooks; Agent Host separately | Local contracts passed; clients and other harnesses pending |
-| CodeBuddy Code | CLI native settings hooks | CLI contracts passed; IDE/WorkBuddy and clients pending |
-| Qwen Code | Native settings hooks | Contract tests passed; real client verification pending |
-| Kimi Code CLI | TOML hooks; Wire for interaction | Contract tests passed; client and remaining interaction verification pending |
+| CodeBuddy Code | CLI native settings hooks | Ten observation events under contract tests. IDE verification pending |
+| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | Manually imported observer plugin | Real task and restart checks on 5.12.2. No fresh 5.12.3 desktop acceptance |
+| Qwen Code | Native settings hooks | CLI 0.29.6 read a fixture file using a local model stub. Tool events matched. Permissions and compaction still need client testing |
+| Kimi Code CLI | Separate TOML hooks for Node and Python | Node 2.1.1 was tested with a local mock model. Permission decisions stay in the client |
 | DeepSeek-TUI／Codewhale | Codewhale 0.10.0 hooks; legacy releases separately | Pinned contracts passed; client and interactions pending |
 | Kiro CLI / IDE | Explicit Kiro CLI 2.31.0 V3 observer export | Contracts passed; native client and IDE acceptance pending |
 | Amp | Plugin API | Contract tests passed; real client verification pending |
-| Pi | TypeScript extensions | Contract tests passed; real client verification pending |
+| Pi | TypeScript extensions | CLI 1.3.0 loaded the current extension, read a fixture file, and delivered eight events with a local model stub |
 | GLM models | Metadata via Claude Code, OpenCode, Cline and Pi | Model display, filtering and history contracts passed; provider acceptance pending |
 | Aider | Explicit xisland-aider launcher and native notifications | Offline/PTY contracts passed; real client and full interactions pending |
 | Windsurf (retired) | Former Cascade hooks | Renamed to Devin Desktop on 2026-06-02; sessions kept, use Devin Desktop for new setups |

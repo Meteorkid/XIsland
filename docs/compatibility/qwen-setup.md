@@ -1,8 +1,12 @@
 # Qwen Code 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-13
+
+**2.4.1 验证范围**　官方 Qwen Code 0.29.6 已加载隔离配置。一次 `read_file` 的前后事件使用相同的 `tool_use_id`，与模型传入的 `tool_call_id` 不同。本轮收到 `Stop`，未收到 `SessionEnd`，因此保留完成未确认。拒绝理由与压缩摘要只完成了桥接测试。[本轮证据](validation-2026-12-13.md)
 
 本指南针对 macOS 上的 X Island 2.3.7 与本地 Qwen Code CLI。X Island 通过 Qwen Code 的用户级 hooks 接收会话、工具及已核对的权限和计划审查事件。
+
+**2.4.1**　自动准备新增 `PostCompact`，共 13 类事件。可在测试会话中执行 `/compress`，核对收到的压缩摘要没有变成新的助手回复。使用「拒绝并说明」时，核对原生客户端显示的解释。当前已有桥接测试，真实审批与压缩待验。[官方事件合同](https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/) · [验证记录](validation-2026-12-13.md)
 
 ## 配置
 

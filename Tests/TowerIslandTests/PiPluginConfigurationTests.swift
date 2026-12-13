@@ -50,8 +50,12 @@ final class PiPluginConfigurationTests: XCTestCase {
     """#
 
     func testGlobalPathAndExplicitOwnershipMarker() throws {
-        XCTAssertEqual(PiPluginConfiguration.pluginURL(homeDirectory: "/Users/test").path,
+        XCTAssertEqual(PiPluginConfiguration.pluginURL(homeDirectory: "/Users/test", environment: [:])?.path,
                        "/Users/test/.pi/agent/extensions/xisland.ts")
+        XCTAssertEqual(PiPluginConfiguration.pluginURL(homeDirectory: "/Users/test",
+            environment: ["PI_CODING_AGENT_DIR": "/tmp/other profile"])?.path, "/tmp/other profile/extensions/xisland.ts")
+        XCTAssertNil(PiPluginConfiguration.pluginURL(homeDirectory: "/Users/test",
+            environment: ["PI_CODING_AGENT_DIR": "relative"]))
         let source = try PiPluginConfiguration.source(bridgePath: "/bin/di-bridge")
         XCTAssertTrue(PiPluginConfiguration.isOwnedSource(source))
         XCTAssertFalse(PiPluginConfiguration.isOwnedSource("// My custom di-bridge plugin\nexport default {}"))

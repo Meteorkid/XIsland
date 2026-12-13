@@ -216,7 +216,7 @@ final class SessionManager {
     private var kimiCodeOrphanObservations: [String: KimiCodeApprovalObservation] = [:]
     private var kimiCodeProjectionTransactions: [String: KimiCodeApprovalObservation] = [:]
     /// 与可见会话对象分离，隐藏再恢复不会丢失本次 App 已知的回合顺序。
-    @ObservationIgnored private var nativeTurns: [String: (current: String, observed: Set<String>)] = [:]
+    @ObservationIgnored private var nativeTurns: [String: (current: String?, observed: Set<String>)] = [:]
 
     /// Incremented to force SwiftUI to re-evaluate `visibleSessions` after linger expires.
     var visibleSessionsVersion: Int = 0
@@ -818,6 +818,17 @@ final class SessionManager {
         // 与切换开关同步释放当前及排队连接，不能等异步配置文件清理完成。
         let affected = sessions.filter { $0.agentType == agent && $0.hasPendingInteraction }
         reapStaleInteractionSessions(Set(affected.map(\.id)))
+        var changed = false
+        for session in sessions where session.agentType != agent && session.hasPendingInteraction {
+            guard cancelPendingInteractions(session, from: agent) else { continue }
+            restorePendingStatus(session)
+            changed = true
+        }
+        if changed {
+            selectNextInteraction()
+            publishToCompanion()
+            AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
+        }
     }
 
     private func handleMessageImmediately(_ message: DIMessage) {
@@ -836,7 +847,9 @@ final class SessionManager {
             if closedAmazonQWrapperIDs.contains(message.sessionId) { return }
             if message.nativeEvent == "amazonq_wrapper_end" { closedAmazonQWrapperIDs.insert(message.sessionId) }
         }
-        guard ZeroConfigManager.acceptsActivity(from: sourceAgent) else { return }
+        guard ZeroConfigManager.acceptsActivity(from: sourceAgent, message: message) else { return }
+        if message.nativeEvent == "PostCompact", [.qwen, .qoder].contains(sourceAgent),
+           sessionById(message.sessionId) == nil { return }
         if sourceAgent == .hermes, let turn = message.nativeTurnId,
            let known = nativeTurns[message.sessionId], known.current != turn {
             // 仅新提示能建立下一轮。旧轮的完成、中断和工具回执不得更改当前任务。
@@ -990,7 +1003,8 @@ final class SessionManager {
             // 新提示或压缩开始确认活动，其他事件只补齐首次观测。
             let event = message.nativeEvent ?? ""
             guard ["UserPromptSubmit", "PreCompact"].contains(event)
-                || (nativeTurns[session.id] == nil && ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop"].contains(event))
+                || (nativeTurns[session.id]?.current == nil && nativeTurns[session.id]?.observed.contains(turnID) != true
+                    && ["PreToolUse", "PostToolUse", "PermissionRequest", "Stop"].contains(event))
                 else { return }
         default: return
         }
@@ -1432,7 +1446,7 @@ final class SessionManager {
     private func acceptsInteraction(_ message: DIMessage) -> Bool {
         !isLicenseSuspended && message.nativeMessageReplay != true && !message.hasObservationMetadata
             && sessionById(message.sessionId)?.sourceInstanceId == nil
-            && ZeroConfigManager.acceptsActivity(from: resolvedAgentType(for: message))
+            && ZeroConfigManager.acceptsActivity(from: resolvedAgentType(for: message), message: message)
     }
 
     func handlePermissionRequest(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool) -> Void) {
@@ -1442,9 +1456,16 @@ final class SessionManager {
     }
 
     private func handlePermissionRequestImmediately(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool) -> Void) {
+        // 不让已被新提示替代的回合在当前会话弹卡，也不对迟到的审批作出决定。
+        if resolvedAgentType(for: message) == .codex, let turn = message.nativeTurnId,
+           let known = nativeTurns[message.sessionId], known.current != turn, known.observed.contains(turn) {
+            cancel?()
+            return
+        }
         guard acceptsInteraction(message),
               restoreArchivedSessionIfNeeded(message, activate: !bypassMode) else { cancel?(); return }
         if bypassMode {
+            if let session = sessionById(message.sessionId) { rememberNativeTurn(message, session: session) }
             respond(true)
             return
         }
@@ -1466,6 +1487,7 @@ final class SessionManager {
             originAgentID: message.nativeAgentId,
             canApprove: realAgent != .cursor
         )
+        request.state.sourceAgent = AgentType.from(message.agentType) ?? realAgent
         request.toolInputHash = message.toolInputHash
         request.diffPreview = PermissionDiffPreview.make(
             tool: request.tool, filePath: request.filePath, toolInput: request.toolInput)
@@ -1560,6 +1582,7 @@ final class SessionManager {
             allowsCustomAnswer: message.allowsCustomAnswer == true,
             allowsMultipleAnswers: message.allowsMultipleAnswers == true
         )
+        session.pendingQuestion?.state.sourceAgent = AgentType.from(message.agentType) ?? realAgent
         if refreshCheckpoint { persistSession(session) }
         selectNextInteraction()
         audioEngine?.play(.question, session: session)
@@ -1603,6 +1626,7 @@ final class SessionManager {
             delivery: delivery,
             cancel: cancel
         )
+        session.pendingPlanReview?.state.sourceAgent = AgentType.from(message.agentType) ?? realAgent
         if refreshCheckpoint { persistSession(session) }
         selectNextInteraction()
         audioEngine?.play(.planReview, session: session)
@@ -1743,7 +1767,7 @@ final class SessionManager {
     /// 这不是“批准”，也不写任何 always-allow 规则。
     func deferPermission(session: AgentSession, requestID: UUID? = nil) {
         guard let request = session.pendingPermission, requestID == nil || request.id == requestID,
-              request.delivery != nil, !request.canApprove else { return }
+              request.canDeferToClient else { return }
         submitInteraction(session: session, kind: .permission, requestID: request.id,
                           state: request.state, delivery: request.delivery,
                           decision: .permissionDeferred, sound: .answered, onSuccess: {}) {}
@@ -1774,8 +1798,8 @@ final class SessionManager {
             guard request.requestingAgent == .claudeCode else { return false }
             decision = .permissionInterrupted(normalizedDenyMessage(message))
         } else {
-            // 只有 Claude Code 的原生合同确认 deny.message 会回传给模型；其他来源不冒充支持。
-            let denyMessage = approved || request.requestingAgent != .claudeCode
+            // 没有支持 message 的回传通道时，只发送普通拒绝。
+            let denyMessage = approved || !request.canDenyWithReason
                 ? nil : normalizedDenyMessage(message)
             decision = approved
                 ? .permission(true)
@@ -2358,6 +2382,12 @@ final class SessionManager {
         }
 
         guard resolved else { return }
+        restorePendingStatus(session)
+        selectNextInteraction()
+        AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
+    }
+
+    private func restorePendingStatus(_ session: AgentSession) {
         promoteQueuedPermissionIfNeeded(session)
         if session.pendingPermission != nil {
             session.status = .waitingPermission
@@ -2369,29 +2399,48 @@ final class SessionManager {
             session.status = .completionUnconfirmed
             session.currentTool = nil
         }
-        selectNextInteraction()
-        AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
     }
 
-    private func cancelPendingInteractions(_ session: AgentSession) {
-        if let request = session.pendingPermission {
-            recordApprovalDecision(request, session: session, decision: .cancelled)
+    @discardableResult
+    private func cancelPendingInteractions(_ session: AgentSession, from source: AgentType? = nil) -> Bool {
+        func matches(_ state: InteractionRequestState) -> Bool {
+            source == nil || state.sourceAgent == source
         }
-        session.pendingPermission?.cancel?()
-        session.pendingPermissionQueue.forEach { request in
+        var changed = false
+        if let request = session.pendingPermission, matches(request.state) {
             recordApprovalDecision(request, session: session, decision: .cancelled)
             request.cancel?()
+            session.pendingPermission = nil
+            changed = true
         }
-        session.pendingQuestion?.cancel?()
-        session.pendingPlanReview?.cancel?()
-        session.pendingPermission = nil
-        session.pendingPermissionQueue.removeAll()
-        session.pendingQuestion = nil
-        session.pendingPlanReview = nil
-        if focusedInteraction?.sessionID == session.id { focusedInteraction = nil }
+        let removed = session.pendingPermissionQueue.filter { matches($0.state) }
+        if !removed.isEmpty { session.pendingPermissionQueue.removeAll { matches($0.state) } }
+        for request in removed {
+            recordApprovalDecision(request, session: session, decision: .cancelled)
+            request.cancel?()
+            changed = true
+        }
+        if let question = session.pendingQuestion, matches(question.state) {
+            question.cancel?()
+            session.pendingQuestion = nil
+            changed = true
+        }
+        if let plan = session.pendingPlanReview, matches(plan.state) {
+            plan.cancel?()
+            session.pendingPlanReview = nil
+            planAttentionNativeIDs.removeValue(forKey: session.id)
+            changed = true
+        }
+        if let focus = focusedInteraction, focus.sessionID == session.id,
+           requestID(in: session, kind: focus.kind) != focus.requestID {
+            focusedInteraction = nil
+        }
+        return changed
     }
 
     private func markCompleted(_ session: AgentSession) {
+        // 保留已见回合，防止已关闭会话的迟到权限请求重新占用面板。
+        if session.agentType == .codex { nativeTurns[session.id]?.current = nil }
         // 进程结束后旧连接不能继续审批，也不能阻止面板收起。
         cancelPendingInteractions(session)
         let newlyCompleted = session.status != .completed
@@ -3004,6 +3053,10 @@ final class SessionManager {
     private func handleContextCompact(_ message: DIMessage) {
         let session = findOrCreateSession(message)
         guard message.nativeMessageReplay != true else { return }
+        if [.qwen, .qoder].contains(session.agentType), message.nativeEvent == "PreCompact",
+           session.hasPendingInteraction || [.waitingPermission, .waitingAnswer, .waitingPlanReview, .error, .completed].contains(session.status) {
+            return
+        }
         let refreshCheckpoint = resumeSession(session, as: .compacting)
         session.statusText = message.status ?? "Context compacting..."
         audioEngine?.play(.contextCompacting, session: session)
@@ -3013,6 +3066,7 @@ final class SessionManager {
         // 有原生压缩结果的入口等待事实，不用旧客户端的计时器推断恢复。
         if isKimiCodeMessage(message), message.nativeEvent == "kimi_code.PreCompact" { return }
         if isCodexTurnObservation(message), message.nativeEvent == "PreCompact" { return }
+        if [.qwen, .qoder].contains(session.agentType), message.nativeEvent == "PreCompact" { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak session] in
             self?.performPersistedOperation { [weak self, weak session] in
                 // 只在 session 仍存在且仍处于 compacting 时恢复。
@@ -3032,7 +3086,20 @@ final class SessionManager {
     }
 
     private func handleRecap(_ message: DIMessage) {
-        let session = findOrCreateSession(message)
+        let session: AgentSession
+        if message.nativeEvent == "PostCompact", [.qwen, .qoder].contains(resolvedAgentType(for: message)) {
+            // 压缩成功仅补充原会话摘要，不能复活已结束会话或覆盖正在等待的交互。
+            guard message.nativeMessageReplay != true, let current = sessionById(message.sessionId),
+                  current.agentType == resolvedAgentType(for: message),
+                  current.status != .completed, current.status != .observationUnavailable else { return }
+            session = current
+            if session.status == .compacting && !session.hasPendingInteraction {
+                session.status = .active
+                session.statusText = ""
+            }
+        } else {
+            session = findOrCreateSession(message)
+        }
         session.recapText = message.recapText
         if let recap = message.recapText, !recap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             SessionSummarizer.markClientReported(session.id)
@@ -3185,6 +3252,9 @@ final class SessionManager {
             ?? sessionMatchingMirror(of: message)
             ?? createNewSession(from: message)
 
+        if session.status == .compacting, [.qwen, .qoder].contains(session.agentType) {
+            session.statusText = ""
+        }
         session.lastActivityTime = Date()
         loadApprovalGraphIfNeeded(sessionID: session.id)
         return session

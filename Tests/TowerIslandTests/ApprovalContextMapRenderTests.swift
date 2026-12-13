@@ -99,6 +99,19 @@ final class ApprovalContextMapRenderTests: XCTestCase {
             .background(Color.black)
         try render(card, to: output.appendingPathComponent("permission-card.png"))
 
+        let codex = AgentSession(id: "render-codex", agentType: .codex, prompt: "检查当前修改")
+        codex.pendingPermission = PendingPermission(
+            requestingAgent: .codex, tool: "Bash", description: "只查看修改范围，不更改文件",
+            diff: nil, filePath: nil, respond: { _ in }, delivery: { _ in false },
+            toolInput: #"{"command":"git diff --stat","description":"只查看修改范围，不更改文件"}"#)
+        let codexCard = PendingTaskCardView(session: codex)
+            .environment(manager)
+            .environment(theme)
+            .frame(width: 360)
+            .padding(16)
+            .background(Color.black)
+        try render(codexCard, to: output.appendingPathComponent("permission-codex.png"))
+
         // 计划审阅卡片：地图待审批节点为计划类型。
         let planSession = AgentSession(id: "render-map-plan", agentType: .claudeCode, prompt: "审阅实现计划")
         planSession.appendEvent(ToolEvent(tool: "Write", input: #"{"file_path":"/tmp/xisland/PlanModel.swift"}"#, isComplete: true))

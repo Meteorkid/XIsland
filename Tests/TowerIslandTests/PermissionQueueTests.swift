@@ -29,7 +29,7 @@ final class PermissionQueueTests: XCTestCase {
         let previousBypass = manager.bypassMode
         defer { manager.bypassMode = previousBypass }
         manager.bypassMode = true
-        for agent in [AgentType.qoder, .trae] {
+        for agent in [AgentType.qoder, .trae, .codex, .claudeCode] {
             let defaults = AppPreferences.defaults
             let key = "autoConfigure." + agent.rawValue
             let old = defaults.object(forKey: key)
@@ -53,6 +53,38 @@ final class PermissionQueueTests: XCTestCase {
             for kind in [DIMessageType.permissionRequest, .planReview, .question] {
                 XCTAssertEqual(DIBridge.abstentionOutput(agentType: agent.rawValue, messageType: kind), "{}")
             }
+        }
+    }
+
+    func testDisablingCodexOrClaudeReleasesAllOpenRequestsAndIgnoresLateActivity() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        for agent in [AgentType.codex, .claudeCode] {
+            let defaults = AppPreferences.defaults
+            let key = "autoConfigure." + agent.rawValue
+            let old = defaults.object(forKey: key)
+            defer {
+                if let old { defaults.set(old, forKey: key) }
+                else { defaults.removeObject(forKey: key) }
+            }
+            let manager = SessionManager()
+            let closed = Recorder()
+            defaults.set(true, forKey: key)
+            for name in ["first", "second"] {
+                var request = permission(agent.rawValue + "-disable", name)
+                request.agentType = agent.rawValue
+                manager.handlePermissionRequest(request, cancel: { closed.record(name) }) { _ in XCTFail("不作决定") }
+            }
+            let session = try XCTUnwrap(manager.sessions.first)
+            XCTAssertEqual(session.pendingPermissionDepth, 2)
+            defaults.set(false, forKey: key)
+            manager.cancelInteractionsForDisabledSource(agent)
+            XCTAssertEqual(Set(closed.values), ["first", "second"])
+            XCTAssertEqual(session.pendingPermissionDepth, 0)
+            manager.onIntegrationActivity = { _ in XCTFail("关闭后不能记为已接入") }
+            var late = DIMessage(type: .sessionStart, sessionId: agent.rawValue + "-late")
+            late.agentType = agent.rawValue
+            manager.handleMessage(late)
+            XCTAssertFalse(manager.sessions.contains { $0.id == late.sessionId })
         }
     }
 
@@ -206,13 +238,45 @@ final class PermissionQueueTests: XCTestCase {
         XCTAssertNil(session.pendingPermission)
     }
 
-    func testNonClaudeDenyReasonIsDroppedToPlainDenial() async throws {
+    func testCodexPermissionCanRejectWithReasonOrReturnToClientWithoutAnswering() async throws {
+        for shouldDefer in [false, true] {
+            let manager = SessionManager()
+            let decisions = Recorder()
+            let delivered = expectation(description: "Codex permission delivered")
+            var request = permission("codex-decision", "request")
+            request.agentType = AgentType.codex.rawValue
+            manager.handlePermissionRequest(request, delivery: { decision in
+                switch decision {
+                case .permissionDeferred: decisions.record("deferred")
+                case .permissionDenial(let message): decisions.record(message)
+                default: decisions.record("unexpected")
+                }
+                delivered.fulfill()
+                return true
+            }, respond: { _ in XCTFail("A structured decision must use the live delivery channel") })
+            let session = try XCTUnwrap(manager.sessions.first)
+            let pending = try XCTUnwrap(session.pendingPermission)
+            manager.deferPermission(session: session, requestID: UUID())
+            XCTAssertEqual(session.pendingPermission?.id, pending.id)
+            if shouldDefer {
+                manager.deferPermission(session: session, requestID: pending.id)
+            } else {
+                manager.denyPermission(session: session, requestID: pending.id, message: "  Only tests  ")
+            }
+            await fulfillment(of: [delivered], timeout: 2)
+            _ = await manager.drainPersistenceOperations()
+            XCTAssertEqual(decisions.values, [shouldDefer ? "deferred" : "Only tests"])
+            XCTAssertNil(session.pendingPermission)
+        }
+    }
+
+    func testCursorDenyReasonIsDroppedToPlainDenial() async throws {
         let manager = SessionManager()
         let decisionSeen = Recorder()
         let delivered = expectation(description: "plain denial delivered")
 
-        var request = permission("trae-deny", "request")
-        request.agentType = AgentType.trae.rawValue
+        var request = permission("cursor-deny", "request")
+        request.agentType = AgentType.cursor.rawValue
         manager.handlePermissionRequest(request, delivery: { decision in
             switch decision {
             case .permission(false): decisionSeen.record("plain")

@@ -15,6 +15,7 @@ Windows 客户端的构建和测试另见 [windows/AGENTS.md](windows/AGENTS.md)
 
 - 全量 Swift 回归用 `swift test`。
 - 接入流程用 `swift test --filter 'IntegrationSetup|EditionHookFilesTests'`。
+- 客户端事件、审批或支持范围变化时，同步更新 `docs/compatibility/client-capabilities.json`，执行 `python3 -B Scripts/check-client-capabilities.py --write` 和 `swift test --filter ClientCapabilityMatrixTests`。配置存在不能代替原生事件或决定回执。
 - Hermes 与 Antigravity 用 `swift test --filter 'HermesHookTests|AntigravityHook'`。
 - 会话隔离用 `swift test --filter SessionManagerMirrorIsolationTests`。
 - 文档链接、Swift 安全检查与发布元数据用 `bash Scripts/run-quality-gates.sh`。

@@ -104,7 +104,7 @@ struct PendingTaskCardView: View {
 
     private func submitDeny(_ permission: PendingPermission) {
         let reason = denyReason.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stop = stopAfterDeny
+        let stop = permission.requestingAgent == .claudeCode && stopAfterDeny
         isDenyingWithReason = false
         isEditingInput = false
         stopAfterDeny = false
@@ -217,6 +217,14 @@ struct PendingTaskCardView: View {
                 .background(IslandStyle.codeWell(for: scheme))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             } else {
+                if permission.requestingAgent == .codex, ["Bash", "apply_patch"].contains(permission.tool),
+                   !permission.description.isEmpty, permission.description != permission.operationText {
+                    Text(permission.description)
+                        .font(.system(size: 11))
+                        .foregroundStyle(IslandStyle.primaryText)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
                 if !permission.operationText.isEmpty {
                     Text(permission.operationText)
                         .font(.system(size: 11, design: .monospaced))
@@ -262,7 +270,7 @@ struct PendingTaskCardView: View {
                     manager.focusInteraction(session: session, kind: .permission)
                     manager.denyPermission(session: session, requestID: permission.id)
                 }
-                if permission.requestingAgent == .claudeCode, permission.state.canSubmit {
+                if permission.canDenyWithReason, permission.state.canSubmit {
                     Button {
                         denyReason = ""
                         stopAfterDeny = false
@@ -303,6 +311,14 @@ struct PendingTaskCardView: View {
                         manager.focusInteraction(session: session, kind: .permission)
                         manager.deferPermission(session: session, requestID: permission.id)
                     }
+                }
+            }
+            if permission.requestingAgent == .codex, permission.canDeferToClient, permission.state.canSubmit {
+                decisionButton(L10n.permissionDeferToCodex, color: .secondary, enabled: true,
+                               base: TestAccessibility.permissionDeferButton, requestID: permission.id) {
+                    isDenyingWithReason = false
+                    manager.focusInteraction(session: session, kind: .permission)
+                    manager.deferPermission(session: session, requestID: permission.id)
                 }
             }
             if permission.requestingAgent == .claudeCode, permission.state.canSubmit {
@@ -430,11 +446,13 @@ struct PendingTaskCardView: View {
                         .textFieldStyle(.roundedBorder)
                         .focused($denyReasonFocused)
                         .accessibilityIdentifier("island.permission-deny-reason")
-                    Toggle(L10n.permissionStopThisTurn, isOn: $stopAfterDeny)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 10))
-                        .foregroundStyle(IslandStyle.secondaryText)
-                        .accessibilityIdentifier("island.permission-deny-stop")
+                    if permission.requestingAgent == .claudeCode {
+                        Toggle(L10n.permissionStopThisTurn, isOn: $stopAfterDeny)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 10))
+                            .foregroundStyle(IslandStyle.secondaryText)
+                            .accessibilityIdentifier("island.permission-deny-stop")
+                    }
                     HStack(spacing: 8) {
                         Button(L10n.permissionCancel) {
                             isDenyingWithReason = false

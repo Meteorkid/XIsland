@@ -19,7 +19,8 @@ from typing import Any
 def invoke(binary: Path, agent: str, hook: str, payload: dict[str, Any] | None, *,
            decision: bool | None = None, connect: bool = True,
            environment: dict[str, str] | None = None,
-           adapter: str | None = None, answer: str | None = None) -> tuple[dict[str, Any] | None, str, int]:
+            adapter: str | None = None, answer: str | None = None,
+            permission_reply: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, int]:
     with tempfile.TemporaryDirectory(prefix="xi-hook-", dir="/tmp") as directory:
         captured: list[dict[str, Any]] = []
         errors: list[Exception] = []
@@ -39,9 +40,12 @@ def invoke(binary: Path, agent: str, hook: str, payload: dict[str, Any] | None, 
                         with stream:
                             message = json.loads(stream.readline(16 * 1024 * 1024))
                         captured.append(message)
-                        if decision is not None:
+                        if decision is not None or permission_reply is not None:
                             response = {"type": "permission_response", "sessionId": message["sessionId"],
-                                        "timestamp": "2026-09-18T00:00:00Z", "approved": decision}
+                                        "timestamp": "2026-09-18T00:00:00Z"}
+                            if decision is not None:
+                                response["approved"] = decision
+                            response.update(permission_reply or {})
                             connection.sendall(json.dumps(response).encode() + b"\n")
                         elif answer is not None:
                             response = {"type": "question_response", "sessionId": message["sessionId"],
@@ -177,6 +181,7 @@ def verify(binary: Path) -> list[str]:
     for agent in ["claude_code", "codex", "qwen", "qoder"]:
         message, output, code = invoke(binary, agent, "PermissionRequest", {
             "hook_event_name": "PermissionRequest", "session_id": "permission-fixture", "cwd": "/tmp/project",
+            **({"turn_id": "deny-turn"} if agent == "codex" else {}),
             "tool_name": "Bash", "tool_input": {"command": "fixture-only; not executed"},
         }, decision=False)
         assert message and message["type"] == "permission_request", (agent, message)
@@ -184,11 +189,41 @@ def verify(binary: Path) -> list[str]:
         assert json.loads(output)["hookSpecificOutput"]["decision"]["behavior"] == "deny", (agent, output)
         passed.append(agent + ":structured-denial")
     _, output, code = invoke(binary, "codex", "PermissionRequest", {
-        "hook_event_name": "PermissionRequest", "session_id": "allow-fixture", "cwd": "/tmp/project",
+        "hook_event_name": "PermissionRequest", "session_id": "allow-fixture", "turn_id": "allow-turn", "cwd": "/tmp/project",
         "tool_name": "Bash", "tool_input": {"command": "fixture-only"},
     }, decision=True)
     assert code == 0 and json.loads(output)["hookSpecificOutput"]["decision"]["behavior"] == "allow"
     passed.append("codex:structured-approval")
+
+    approval = {"hook_event_name": "PermissionRequest", "session_id": "native-approval", "turn_id": "turn-7",
+                "cwd": "/tmp/project", "tool_name": "apply_patch",
+                "tool_input": {"command": "fixture patch", "description": "Check scope"}}
+    for agent in ["codex", "qwen", "qoder"]:
+        message, output, code = invoke(binary, agent, "PermissionRequest", approval, decision=False,
+                                       permission_reply={"denyMessage": "  Only tests.  ", "interrupt": True})
+        assert code == 0 and message and message["type"] == "permission_request"
+        assert json.loads(output) == {"hookSpecificOutput": {
+            "hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": "Only tests."}
+        }}, (agent, output)
+        if agent == "codex":
+            assert message["nativeTurnId"] == "turn-7" and message["permDescription"] == "Check scope"
+            assert json.loads(message["toolInput"]) == approval["tool_input"]
+        passed.append(agent + ":denial-reason")
+
+    mcp = {**approval, "tool_name": "mcp__workspace__lookup", "tool_input": {"command": "query", "limit": 4}}
+    for label, reply in [("native-handoff", {}), ("closed-socket", None)]:
+        message, output, code = invoke(binary, "codex", "PermissionRequest", mcp, permission_reply=reply)
+        assert message and json.loads(message["toolInput"]) == mcp["tool_input"]
+        assert code == 0 and json.loads(output) == {}, (label, code, output)
+        passed.append("codex:" + label)
+
+    _, output, code = invoke(binary, "codex", "PermissionRequest", approval, connect=False)
+    assert code == 0 and json.loads(output) == {}
+    passed.append("codex:offline-native-fallback")
+    for field, value in [("hook_event_name", "PreToolUse"), ("tool_input", {"description": "no command"}), ("turn_id", "")]:
+        _, output, code = invoke(binary, "codex", "PermissionRequest", {**approval, field: value}, connect=False)
+        assert code != 0 and not output, (field, code, output)
+        passed.append("codex:invalid-" + field)
 
     devin = {"hook_event_name": "PermissionRequest", "session_id": "devin-fixture", "prompt_id": "turn",
              "tool_name": "exec", "tool_input": {"command": "fixture-only"}}
@@ -232,6 +267,45 @@ def verify(binary: Path) -> list[str]:
         if output:
             assert json.loads(output) == {}, (agent, output)
         passed.append(agent + ":" + hook)
+
+    for agent, key in [("codex", "CODEX_HOME"), ("claude_code", "CLAUDE_CONFIG_DIR")]:
+        scopes = []
+        for directory in ["/tmp/fixture-one", "/tmp/fixture-two", "/tmp/fixture-one/"]:
+            message, _, code = invoke(binary, agent, "session_start", {
+                "hook_event_name": "SessionStart", "session_id": "same-session", "source": "startup",
+            }, environment={key: directory})
+            assert code == 0 and message and directory not in json.dumps(message)
+            scopes.append(message["clientScopeID"])
+        assert scopes[0] == scopes[2] and scopes[0] != scopes[1] and all(len(scope) == 64 for scope in scopes)
+        passed.append(agent + ":isolated-client-scope")
+
+    for agent in ["trae", "aider", "droid", "gemini_cli", "tabnine", "copilot", "kilo_code", "workbuddy", "hermes",
+                  "doubao_work", "kiro", "cody", "zed", "jetbrains_ai", "pearai", "opencode"]:
+        _, output, code = invoke(binary, agent, "PermissionRequest", approval, connect=False)
+        assert not output and (code != 0 or agent == "workbuddy"), (agent, code, output)
+        passed.append(agent + ":no-generic-permission")
+
+    for agent in ["qwen", "qoder"]:
+        for trigger in ["manual", "auto"]:
+            before, _, code = invoke(binary, agent, "PreCompact", {
+                "session_id": "compact", "hook_event_name": "PreCompact", "trigger": trigger,
+            })
+            assert code == 0 and before and before["nativeEvent"] == "PreCompact"
+            passed.append(agent + ":PreCompact:" + trigger)
+            message, output, code = invoke(binary, agent, "PostCompact", {
+                "session_id": "compact", "hook_event_name": "PostCompact",
+                "trigger": trigger, "compact_summary": "Review changes",
+            })
+            assert code == 0 and json.loads(output) == {} and message and message["type"] == "recap"
+            assert message["recapText"] == "Review changes" and message["statusIsAssistantReply"] is False
+            passed.append(agent + ":PostCompact:" + trigger)
+    for agent in ["gemini_cli", "tabnine"]:
+        message, _, code = invoke(binary, agent, "PostToolUse", {
+            "session_id": "failed-tool", "hook_event_name": "AfterTool", "tool_name": "read_file",
+            "tool_input": {"path": "fixture"}, "tool_response": {"error": {"message": "fixture failure"}},
+        })
+        assert code == 0 and message and message["observedState"] == "error"
+        passed.append(agent + ":structured-tool-error")
 
     for event, trigger, expected_type, state in [
         ("Interrupt", None, "status_update", "completionUnconfirmed"),

@@ -596,7 +596,7 @@ test_m4() {
 
     # T4.2: codex 的空 description，应从 tool_input 回退
     local csid="codex-m4-fallback"
-    p=$(interactive_call codex PermissionRequest "{\"session_id\":\"m4-fallback\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm install\"},\"description\":\"\",\"timestamp\":\"$(stamp)\"}")
+    p=$(interactive_call codex PermissionRequest "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"m4-fallback\",\"turn_id\":\"m4-turn\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"npm install\"},\"description\":\"\",\"timestamp\":\"$(stamp)\"}")
     assert_pending "$csid" "permission" "T4.2 codex permission_request routed"
     kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true
 }

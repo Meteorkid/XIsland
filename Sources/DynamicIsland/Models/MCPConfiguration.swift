@@ -260,18 +260,15 @@ enum MCPConfigurationManager {
                                environment: [String: String]) -> Target? {
         let home = homeDirectory
         switch agent {
-        case .codex:
-            let directory = absoluteEnvironmentPath("CODEX_HOME", environment: environment)
-                ?? home.appendingPathComponent(".codex", isDirectory: true)
-            return Target(agent: agent,
-                          format: .codexTOML(url: directory.appendingPathComponent("config.toml")),
-                          clientDirectory: directory)
-        case .claudeCode:
-            let override = absoluteEnvironmentPath("CLAUDE_CONFIG_DIR", environment: environment)
-            return Target(agent: agent,
-                          format: .json(url: override?.appendingPathComponent(".claude.json")
-                            ?? home.appendingPathComponent(".claude.json"), key: "mcpServers"),
-                          clientDirectory: override ?? home.appendingPathComponent(".claude", isDirectory: true))
+        case .codex, .claudeCode:
+            // 与原生 hooks 共用目录判定，避免环境变量无效时误写默认账户。
+            guard let scope = ClientHookScope(agent: agent.rawValue, home: home, environment: environment),
+                  let file = scope.mcpFile else { return nil }
+            if agent == .codex {
+                return Target(agent: agent, format: .codexTOML(url: file), clientDirectory: scope.directory)
+            }
+            return Target(agent: agent, format: .json(url: file, key: "mcpServers"),
+                          clientDirectory: scope.directory)
         case .geminiCli:
             return Target(agent: agent,
                           format: .json(url: home.appendingPathComponent(".gemini/settings.json"), key: "mcpServers"),
@@ -292,13 +289,6 @@ enum MCPConfigurationManager {
         default:
             return nil
         }
-    }
-
-    private static func absoluteEnvironmentPath(_ key: String,
-                                                environment: [String: String]) -> URL? {
-        guard let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty, raw.hasPrefix("/") else { return nil }
-        return URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
     }
 
     private static func jsonServer(agent: AgentType, bridgePath: String,

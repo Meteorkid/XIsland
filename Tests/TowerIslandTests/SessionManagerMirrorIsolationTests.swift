@@ -201,6 +201,42 @@ final class SessionManagerMirrorIsolationTests: XCTestCase {
         XCTAssertEqual(manager.sessions.filter { $0.statusText.isEmpty }.count, 2)
     }
 
+    func testDisablingClaudeKeepsTheNativeIDEPriorityQueueIntact() throws {
+        guard AppPreferences.isIsolated else { return XCTFail("必须使用隔离偏好") }
+        let key = "autoConfigure.claude_code"
+        let defaults = AppPreferences.defaults
+        let previous = defaults.object(forKey: key)
+        defer {
+            if let previous { defaults.set(previous, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+        for family in [AgentType.cursor, .trae] {
+            defaults.set(true, forKey: key)
+            let manager = SessionManager()
+            manager.handleMessage(message(.sessionStart, agent: family))
+            let session = try XCTUnwrap(manager.sessions.first)
+            let released = expectation(description: "only Claude connections close")
+            released.expectedFulfillmentCount = 2
+            for source in [AgentType.claudeCode, family, .claudeCode] {
+                var request = message(.permissionRequest, agent: source)
+                request.nativeRequestId = UUID().uuidString
+                manager.handlePermissionRequest(request, cancel: {
+                    if source == .claudeCode { released.fulfill() }
+                    else { XCTFail("不应关闭 IDE 的请求") }
+                }, respond: { _ in XCTFail("关闭不能批准或拒绝") })
+            }
+            XCTAssertEqual(session.pendingPermissionDepth, 3)
+            let nativeID = try XCTUnwrap(session.pendingPermissionQueue.first?.id)
+            defaults.set(false, forKey: key)
+            manager.cancelInteractionsForDisabledSource(.claudeCode)
+            wait(for: [released], timeout: 1)
+            XCTAssertEqual(session.pendingPermissionDepth, 1)
+            XCTAssertEqual(session.pendingPermission?.id, nativeID)
+            XCTAssertEqual(manager.focusedInteraction?.requestID, nativeID)
+            XCTAssertEqual(session.status, .waitingPermission)
+        }
+    }
+
     func testClaudeFirstKeepsBoundFamilyForSubsequentClaudeEvents() throws {
         for family in [AgentType.cursor, .trae, .windsurf] {
             let manager = SessionManager()

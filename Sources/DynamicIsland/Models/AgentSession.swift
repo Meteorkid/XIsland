@@ -350,8 +350,17 @@ struct PendingPermission {
 
     static let defaultLease: TimeInterval = 310
 
+    var canDenyWithReason: Bool {
+        PermissionHookContract.supportsDenialMessage(requestingAgent.rawValue) && delivery != nil
+    }
+
+    var canDeferToClient: Bool {
+        delivery != nil && (requestingAgent == .codex || !canApprove)
+    }
+
     var operationText: String {
         guard let input = toolInput, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return description }
+        if requestingAgent == .codex, tool != "Bash", tool != "apply_patch" { return input }
         if let bytes = input.data(using: .utf8),
            let object = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
            let command = object["command"] as? String, !command.isEmpty { return command }

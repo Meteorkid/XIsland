@@ -166,22 +166,31 @@ final class NativeMessageHistoryTests: XCTestCase {
 
     func testActualCompiledObserverFramesDecodeWithSwiftProtocol() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let observer = root.appendingPathComponent("Sources/XIslandVSCode/out/task-observer.js")
+        let output = ProcessInfo.processInfo.environment["X_ISLAND_TEST_VSCODE_OUT"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? root.appendingPathComponent("Sources/XIslandVSCode/out")
+        let observer = output.appendingPathComponent("task-observer.js")
         guard FileManager.default.fileExists(atPath: observer.path) else {
             throw XCTSkip("先编译 Sources/XIslandVSCode，以验证真实 TypeScript 生成消息")
         }
+        for agent in ["pearai", "roo_code"] {
+            try verifyObserver(observer, agent: agent)
+        }
+    }
+
+    private func verifyObserver(_ observer: URL, agent: String) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/node")
-        process.arguments = ["-e", """
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["node", "-e", """
         const {EventEmitter}=require('node:events');
         const {observeTasks}=require(process.argv[1]);
         const api=new EventEmitter();
-        const sub=observeTasks(api,'roo_code','a'.repeat(24),m=>process.stdout.write(JSON.stringify(m)+'\\n'));
+        const sub=observeTasks(api,process.argv[2],'a'.repeat(24),m=>process.stdout.write(JSON.stringify(m)+'\\n'));
         api.emit('taskStarted','native-task');
         api.emit('message',{taskId:'native-task',action:'created',message:{ts:123,type:'say',say:'text',text:'中文'+String.fromCharCode(0xd800),partial:true}});
         api.emit('taskCompleted','native-task',{totalTokensIn:2,totalTokensOut:3,totalCost:0.1},{});
         sub.dispose();
-        """, observer.path]
+        """, observer.path, agent]
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -191,6 +200,7 @@ final class NativeMessageHistoryTests: XCTestCase {
         guard process.terminationStatus == 0 else { XCTFail("编译观察器未成功生成消息"); return }
         let messages = try bytes.split(separator: 10).map { try DIProtocol.decode(Data($0)) }
         guard messages.count == 4 else { XCTFail("应有3条业务事件及1条观察结束通知"); return }
+        XCTAssertTrue(messages.allSatisfy { $0.agentType == agent }, agent)
         XCTAssertEqual(messages.map(\.type), [.sessionStart, .statusUpdate, .statusUpdate, .observationEnded])
         XCTAssertEqual(messages[1].nativeMessageId, "123")
         XCTAssertEqual(messages[1].status, "中文�")

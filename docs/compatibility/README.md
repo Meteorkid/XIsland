@@ -1,8 +1,8 @@
 # AI 工具接入与兼容性
 
-2.4.0 列出 31 个可用入口，包括 30 个客户端和 1 个 GLM 模型场景。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
+2.4.1 列出 31 个可用入口，包括 30 个客户端和 1 个 GLM 模型场景。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
 
-更新日期 2026-12-12。30 个客户端和 1 个 GLM 模型场景都有各自的指南。下表区分项目测试、隔离真实客户端和已通过的活动上报。各来源的完整验收仍需逐项完成。机器可读的历史基线见[适配矩阵](agent-matrix.json)，2.0.1 的发行构建见[公开验证摘要](release-verification-2.0.1.json)。
+更新日期 2026-12-13。[当前 30 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)及[本轮验证记录](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
 
 ## 2026 年合并、改名与停用
 
@@ -46,9 +46,9 @@
 
 | 交互 | 已接入岛上回传的来源 | 仅观察或留在原客户端 |
 | --- | --- | --- |
-| 权限批准 / 拒绝 | Claude Code、Codex（信任 hooks 后）、Qwen Code、Qoder CN、Trae 的 Claude Code hooks、Devin、OpenCode 插件 | Claude Code 支持带原因的 deny.message、修改参数后批准（updatedInput）、拒绝并停止（interrupt）、本会话精确 Bash 规则（updatedPermissions）与 Edit/Write/MultiEdit/NotebookEdit 内联 diff 预览；Cursor 的 `beforeShellExecution` / `beforeMCPExecution` 只消费 `deny` 和 `ask`，岛上只提供「拒绝」与「交回原生确认」，不伪造批准；Kimi Code、Kilo、WorkBuddy、豆包工作、Antigravity、Factory Droid、Copilot CLI、Kiro、Amp、Pi、Aider、DeepSeek/Codewhale、CodeBuddy、VS Code Copilot、Zed/JetBrains 外部 ACP 仍只观察 |
+| 权限批准 / 拒绝 | Claude Code、Codex（用户信任后）、Qwen Code、Qoder CLI 与 CN CLI、Devin CLI、OpenCode 插件 | Cursor 提供拒绝或交回原生处理。TRAE 的六类原生 hooks 只观察。只有 Claude Code 开放改参数、拒绝并停止、会话允许规则。其他客户端依各自协议处理 |
 | 问答 | Claude Code `AskUserQuestion`、OpenCode 的 `question.asked` | 其余来源；Trae/Cursor/Qoder/Qwen 的原生问答入口尚未取得可核实的回传合同 |
-| 计划审查 | Claude Code、Qwen Code、Qoder CN、Trae Claude Code hooks 的 `ExitPlanMode` | OpenCode 及只上报 `waitingPlanReview` 的观察型来源 |
+| 计划审查 | Claude Code、Qwen Code、Qoder CLI 及 CN CLI 的 `ExitPlanMode` | 原生 TRAE 观察入口和仅上报等待计划审查状态的来源留在客户端操作 |
 
 `ExitPlanMode` 的 allow 必须带回原始 `tool_input`；缺少这一字段时 bridge 不会假装批准成功。Cursor 权限 hook 在 X Island 未运行时返回 `permission: ask`，交回 Cursor 原生确认，而不是默认放行或永久阻断。
 
@@ -60,7 +60,7 @@
 
 **审批审计**：每次批准、拒绝、交回原生、超时、原生已处理或取消，都会向 `~/.xisland/approval-audit.jsonl` 追加一条记录，字段包括会话、来源、工具、子代理、native request id、决定、延迟、`toolInput` 的 SHA-256 和前一条记录哈希。文件权限为 `0600`；只存输入哈希，不复制完整命令/文件内容。审批卡和会话详情显示当前会话最近决定。这是本地可追溯性，不是外部可验证凭证：能改本地文件的人也能重写整条链。
 
-**拒绝原因**：Claude Code 的审批卡支持「拒绝并说明」，原因经 `DIMessage.denyMessage` → socket → `DIBridge` 写入 `PermissionRequest` 的 `decision.message`，Claude 会收到这段反馈；官方合同明确 `message` 只用于 deny，`updatedInput` 只用于 allow。空白原因自动退回普通拒绝，原因截断到 1000 字符并拒绝 NUL；它不写入审批审计账本，避免把自由文本复制进持久化记录。Cursor 没有已核实的 `message` 合同，继续只提供 deny 与交回原生确认，不伪造支持。
+**拒绝原因**　2.4.1 支持 Claude Code、Codex、Qwen Code 和 Qoder 的「拒绝并说明」。卡片通过 `DIMessage.denyMessage` 回传 `decision.message`，展示方式取决于宿主。空白原因退回普通拒绝，文本最多 1,000 个字符，不接受 NUL，也不写入审批审计。Codex 另有「交回 Codex 确认」，客户端收到空对象后按原生流程处理。该入口不更改 hooks 信任。[Codex 审批约定](https://learn.chatgpt.com/docs/hooks#permissionrequest) · [本轮验证](validation-2026-12-13.md)
 
 **修改参数后批准**：Claude Code 的审批卡还支持「修改后批准」，对应官方 `PermissionRequest` 的 `decision.updatedInput` 与 Agent SDK 的 Approve with changes。Bash 先编辑 `command` 并保留 `description` 等其它字段；其他工具编辑完整 JSON 对象。参数经 `DIMessage.updatedInput` → socket → `DIBridge` 写回 allow 决策，执行前 Claude 仍会按 deny/ask 规则重新评估修改后的输入。空白、含 NUL、超过 64,000 UTF-8 字节或不是 JSON 对象时，X Island 拒绝提交并保留审批卡，绝不降级为批准原始命令；该能力只对已核实合同的 Claude Code 开放，审计的 `payloadHash` 记录实际执行的编辑后参数。
 
@@ -134,14 +134,14 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [Hermes Agent](hermes-setup.md) | 导出本地观察插件 | 2.4.0 | 在 Hermes 内启用后上报任务、工具和结束状态。原生插件加载、真实客户端上报待验，审批与问答留在原客户端 |
 | [VS Code Copilot](vscode-copilot-setup.md) | Local hooks | 基础已实现 | Local 8 类事件已接入。VS Code 1.110.1 与 Copilot Chat 0.38.2 可打开 Local，真实上报待登录。Agent Host、Remote 与完整交互另验 |
 | [CodeBuddy Code](codebuddy-code-setup.md) | CLI 原生 settings hooks | 基础已实现 | CLI 10 类观察事件已测；完整权限协议、IDE 和 WorkBuddy 分别验证 |
-| [Qwen Code](qwen-setup.md) | 原生 settings hooks | 基础已实现 | 已核对权限协议与身份关联；ExitPlanMode 计划审查路径已接入；完整问答和实际客户端待验 |
+| [Qwen Code](qwen-setup.md) | 原生 settings hooks | 部分原生实测 | 0.29.6 实读文件并关联工具前后事件。本次只收到 Stop，未确认会话结束，压缩与审批仍待实测 |
 | [Kimi Code CLI](kimi-setup.md) | Python / Node 独立 hooks | 基础已实现 | Node 2.1.1 的部分原生 ACP / Web API 场景通过；完整控制、回复、任务树和旧 Python 版本待验 |
 | [DeepSeek-TUI / Codewhale](codewhale-setup.md) | 固定版本原生 hooks | 基础已实现 | 仅第三方 Codewhale 0.10.0 已核对的 14 类观察事件；旧版、实际客户端与交互待验 |
 | [Kiro CLI / IDE](kiro-setup.md) | 2.31.0 V3 独立配置显式导出 | 基础已实现 | 六类观察事件及配置合并/移除已测；真实CLI加载、审批、IDE和其他版本待验 |
 | [Amp](amp-setup.md) | 专用 Plugin API | 基础已实现 | 4 类观察事件及模拟宿主通过；工具开始、审批和真实宿主待补验 |
-| [Pi](pi-setup.md) | TypeScript extensions | 基础已实现 | Pi 1.3.0 在 macOS 上通过官方 CLI 与本地模拟模型验证 8 类事件及会话切换，使用临时桥。当前发行版与真实供应商另验 |
+| [Pi](pi-setup.md) | TypeScript 扩展 | 部分原生实测 | 1.3.0 在临时目录加载本次 macOS 扩展，八类事件、真实读取及退出通过。模型回复为本地夹具 |
 | [GLM 使用场景](glm-setup.md) | Claude Code / OpenCode / Cline / Pi 的模型元数据 | 基础已实现 | 保留客户端身份，显示、筛选和保存GLM模型；缺失字段不猜测，真实服务商与完整交互待验 |
-| [Aider](aider-setup.md) | 显式进程包装器 + 通知 | 基础已实现 | 仅进程与通知观察；工具、轮次、原生交互和固定 0.86.2 实机待验 |
+| [Aider](aider-setup.md) | 显式进程包装器与通知 | 原生超时 | 模拟子进程通过，真实 0.86.2 原生通知未通过验收 |
 | Windsurf（已停用） | 原原生 snake_case hooks | 已停用 | 2026-06-02 应用更新为 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |
 | [Devin Desktop / Devin CLI](devin-setup.md) | 原生 hooks | 基础已实现 | 沿用原 Windsurf 应用身份；桌面端改名后的真实加载、云端会话与完整问答待验 |
 | Amazon Q CLI（已并入 Kiro） | qchat 1.19.7 包装器 | 已停用 | 2025-11-17 更名 Kiro CLI；旧包装器只保留历史会话，新接入用 Kiro |

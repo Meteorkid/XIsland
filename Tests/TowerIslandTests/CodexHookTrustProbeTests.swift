@@ -6,6 +6,34 @@ final class CodexHookTrustProbeTests: XCTestCase {
     private let first = "'/bin/di-bridge' --agent codex --hook session_start || true"
     private let second = "'/bin/di-bridge' --agent codex --hook Stop || true"
 
+    /// 按需用真实 app-server 读空白临时用户目录。不会执行 hooks、提交模型请求或授予信任。
+    func testInstalledCliDiscoversGeneratedHooksWithoutGrantingTrust() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let cli = env["X_ISLAND_TEST_CODEX_BINARY"], cli.hasPrefix("/") else {
+            throw XCTSkip("设置 X_ISLAND_TEST_CODEX_BINARY 后复核运行时发现能力")
+        }
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let directory = temp.appendingPathComponent("separate codex home", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let isolated = ["HOME": temp.path, "CFFIXED_USER_HOME": temp.path, "CODEX_HOME": directory.path,
+                        "PATH": env["PATH"] ?? "/usr/bin:/bin", "TMPDIR": temp.path]
+        let profile = try XCTUnwrap(NativeHookProfile.profile(for: .codex))
+        let bridge = temp.appendingPathComponent(".xisland/bin/di-bridge").path
+        let config = try profile.merging(into: [:], bridgePath: bridge)
+        let url = try XCTUnwrap(profile.configurationURL(homeDirectory: temp, environment: isolated))
+        XCTAssertEqual(url.path, directory.appendingPathComponent("hooks.json").path)
+        try HookConfigurationFile.update(at: url) { _ in config }
+        let commands = IntegrationSetupDiscovery.codexExpectedCommands(homeDirectory: temp)
+        XCTAssertEqual(commands.count, 12)
+        let snapshot = await CodexHookTrustProbe.inspect(binary: URL(fileURLWithPath: cli),
+            cwd: temp, expectedCommands: commands, environment: isolated)
+        XCTAssertEqual(snapshot.configuredCount, commands.count, snapshot.reason ?? "")
+        XCTAssertEqual(snapshot.trustedCount, 0)
+        XCTAssertEqual(snapshot.state, .required, snapshot.reason ?? "")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: temp.appendingPathComponent(".codex/hooks.json").path))
+    }
+
     func testTrustedEnabledExactCommandsAreGranted() throws {
         let snapshot = try parse([hook(first), hook(second)])
         XCTAssertEqual(snapshot.state, .granted)

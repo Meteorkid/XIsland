@@ -1,4 +1,5 @@
 import Foundation
+import DIShared
 
 /// 对应 earendil-works/pi 当前 ExtensionAPI，所有 handler 均只观察。
 /// agent_end 可能仍有自动续跑，只有 agent_settled 才报告空闲。
@@ -7,9 +8,9 @@ enum PiPluginConfiguration {
         case invalidBridgePath
     }
 
-    static func pluginURL(homeDirectory: String) -> URL {
-        URL(fileURLWithPath: homeDirectory, isDirectory: true)
-            .appendingPathComponent(".pi/agent/extensions/xisland.ts")
+    static func pluginURL(homeDirectory: String, environment: [String: String]) -> URL? {
+        ClientHookScope(agent: "pi", home: URL(fileURLWithPath: homeDirectory), environment: environment)?
+            .directory.appendingPathComponent("extensions/xisland.ts")
     }
 
     static func isOwnedSource(_ source: String) -> Bool {

@@ -7,19 +7,17 @@ import XCTest
 /// 用真实桥接进程验证 `doubao-work-mcp` 的 MCP 表面：
 /// 只暴露活动上报工具，不暴露审批图工具，也不向真实运行中的 App 注入测试事件。
 final class DoubaoWorkMCPTests: XCTestCase {
-    private var bridgeURL: URL? {
-        // 源码目录 → 仓库根 → .build/debug/di-bridge；CI 未构建桥接时跳过。
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent(".build/debug/DIBridge")
+    private func currentBridge() throws -> URL {
+        // 使用本次 XCTest 的同目录产物，避免 --scratch-path 下跳过或误测旧 .build。
+        let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("DIBridge")
+        guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            throw XCTSkip("本次测试产物缺少 DIBridge")
+        }
+        return binary
     }
 
     func testConnectorExposesOnlyActivityToolAndReportsSuccess() throws {
-        guard let bridgeURL, FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
-            throw XCTSkip("di-bridge 尚未构建")
-        }
+        let bridgeURL = try currentBridge()
         let socket = FileManager.default.temporaryDirectory
             .appendingPathComponent("xisland-mcp-\(UUID().uuidString).sock")
 
@@ -95,9 +93,7 @@ final class DoubaoWorkMCPTests: XCTestCase {
     }
 
     func testActivityMessagesReachTheAppSocketAndCloseWithTheConnector() throws {
-        guard let bridgeURL, FileManager.default.isExecutableFile(atPath: bridgeURL.path) else {
-            throw XCTSkip("di-bridge 尚未构建")
-        }
+        let bridgeURL = try currentBridge()
         // UNIX socket 路径上限 104 字节；临时目录太深，直接用 /tmp 下的短名。
         let socketPath = "/tmp/xis-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socketPath) }

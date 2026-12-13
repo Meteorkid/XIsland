@@ -17,14 +17,15 @@ enum CodexHookTrustProbe {
     private static let outputLimit = 4 * 1_024 * 1_024
     private static let responseTimeout: TimeInterval = 7
 
-    static func inspect(binary: URL, cwd: URL, expectedCommands: Set<String>) async -> CodexHookTrustSnapshot {
+    static func inspect(binary: URL, cwd: URL, expectedCommands: Set<String>,
+                        environment: [String: String]? = nil) async -> CodexHookTrustSnapshot {
         guard !expectedCommands.isEmpty, expectedCommands.allSatisfy({ !$0.isEmpty }) else {
             return unavailable("没有可核对的 XIsland hook 命令。")
         }
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 do {
-                    let response = try readHooks(binary: binary, cwd: cwd)
+                    let response = try readHooks(binary: binary, cwd: cwd, environment: environment)
                     continuation.resume(returning: try parse(response: response, expectedCommands: expectedCommands))
                 } catch {
                     // 不回传服务端正文、stderr 或第三方 hook 定义。
@@ -117,13 +118,14 @@ enum CodexHookTrustProbe {
         }
     }
 
-    private static func readHooks(binary: URL, cwd: URL) throws -> [String: Any] {
+    private static func readHooks(binary: URL, cwd: URL, environment: [String: String]?) throws -> [String: Any] {
         let deadline = ProcessInfo.processInfo.systemUptime + responseTimeout
         let process = Process()
         let input = Pipe()
         let output = Pipe()
         let terminated = DispatchSemaphore(value: 0)
         process.executableURL = binary
+        if let environment { process.environment = environment }
         process.arguments = ["app-server", "--stdio"]
         process.currentDirectoryURL = cwd
         process.standardInput = input

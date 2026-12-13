@@ -325,6 +325,13 @@ final class SocketServer: @unchecked Sendable {
             return
         }
 
+        // 在协议入口核对实际接收目录。未携带标识的旧消息只能归到默认目录。
+        if let agent = AgentType.from(message.agentType),
+           !ClientHookScope.accepts(message, agent: agent.rawValue) || !ZeroConfigManager.acceptsActivity(from: agent) {
+            close(fd)
+            releaseConnection()
+            return
+        }
         if [.approvalGraphRequest, .mcpHandshake].contains(message.type),
            !Self.isApprovalGraphPeerTrusted(identity, ownUID: ownUID, bridgePath: bridgePath) {
             logger.error("Rejected approval graph MCP message from an unverified bridge")

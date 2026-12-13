@@ -1,6 +1,6 @@
 # 复制给 LLM：接入配置提示库
 
-更新日期 2026-12-12
+更新日期 2026-12-13
 
 本页给每个客户端一段可直接复制给本机 LLM Agent 的提示，让 Agent 代你检查版本、合并 hooks 或插件、准备需要手动导入的文件，并完成基础验证。适用于 Claude Code、Codex、Cursor 等能读写本机文件的 Agent，不要求你手写配置文件。
 
@@ -48,7 +48,7 @@
 
 已知：
 - X Island 已安装在 /Applications/X Island.app，桥接程序是 $HOME/.xisland/bin/di-bridge。
-- X Island 2.3.7 自动准备用户级 hooks 到 $HOME/.claude/settings.json。若当前 Claude Code 使用 CLAUDE_CONFIG_DIR，先核对它实际读取哪个 settings.json，并区分自动写入的路径。
+- 先核对当前的 CLAUDE_CONFIG_DIR。2.4.0 默认准备 $HOME/.claude/settings.json。2.4.1 按 X Island 进程继承的绝对 CLAUDE_CONFIG_DIR 选择目录，两端不一致时先核对来源。
 - 只合并 X Island 自己的 hooks 条目，命令应指向现有的 di-bridge，并使用 --agent claude_code。事件名与结构沿用当前 Claude Code 官方 hooks 合同，不要复制过时的第三方示例。
 
 执行：
@@ -75,7 +75,7 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- X Island 2.3.7 自动准备用户级 hooks 到 $HOME/.codex/hooks.json。若当前 Codex 使用 CODEX_HOME，先核对它实际读取哪个 hooks.json，并区分自动写入的路径。
+- 先核对实际的 CODEX_HOME。2.4.0 默认准备 $HOME/.codex/hooks.json。2.4.1 按 X Island 进程继承的绝对 CODEX_HOME 选择目录。不要替用户信任命令，只有匹配目录的事件能证明该配置已产生活动。
 - 只合并 X Island 自己的条目，命令使用 --agent codex；不要复制无关的第三方 hooks，也不要改 config.toml 中与 hooks 无关的设置。
 
 执行：
@@ -386,7 +386,7 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- 扩展路径是 $HOME/.pi/agent/extensions/xisland.ts。
+- 默认扩展路径是 $HOME/.pi/agent/extensions/xisland.ts。若使用自定义目录，先核对 X Island 和 Pi 进程中的 PI_CODING_AGENT_DIR 是否为同一绝对路径。2.4.1 支持按该目录准备扩展。
 - 扩展只观察，不接管权限或问答。
 
 执行：

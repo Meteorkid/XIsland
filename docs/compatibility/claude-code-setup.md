@@ -1,6 +1,6 @@
 # Claude Code 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-13
 
 桥接程序缺失时，先按[桥接排查说明](README.md#桥接程序缺失时)确认是否已准备。
 
@@ -25,7 +25,9 @@ else
 fi
 ```
 
-**使用自定义配置目录时**，Claude Code 会从 `CLAUDE_CONFIG_DIR` 指定的目录读取用户设置。X Island 2.3.7 的原生 hooks 自动配置写入默认 `~/.claude/settings.json`。要继续使用自定义目录，请在确认实际读取的绝对路径后备份目标文件，仅将 X Island 生成的 `claude_code` 条目合并到该文件的 `hooks`，保留其余事件、命令、权限和模型设置。合并完成后用下文的真实任务验收。项目级 `.claude/settings.json` 会影响项目成员，个人接入优先用用户级设置。 [Claude Code 设置文件与作用域](https://code.claude.com/docs/en/settings)
+**自定义配置目录**　Claude Code 从 `CLAUDE_CONFIG_DIR` 指定的目录读取用户设置。2.4.0 正式版的 hooks 自动准备使用默认 `~/.claude/settings.json`。2.4.1 按 X Island 进程继承的绝对目录准备 `settings.json`。如果从 Finder 启动，先核对它和终端是否指向同一目录。不要把另一目录的确认或历史活动当作本次接入证据。[Claude Code 环境变量](https://code.claude.com/docs/en/env-vars) · [设置作用域](https://code.claude.com/docs/en/settings)
+
+2026-12-13 在隔离用户目录对 2.1.334 执行 `--init-only`，观察到同一会话的开始和结束。这一步不发起模型请求，也不能证明工具或审批已通过。[初始化选项](https://code.claude.com/docs/en/cli-reference) · [本轮记录](validation-2026-12-13.md)
 
 审批任务图 MCP 有独立的启用和验证步骤，也有自己的自定义目录规则。 [审批任务图 MCP 指南](approval-graph-mcp.md)
 
@@ -60,7 +62,7 @@ fi
 ```text
 请帮我把本机的 Claude Code CLI 接入 X Island，并核对真实活动。
 
-1. 核对 Claude Code 和 X Island 的版本，检查 Claude Code 此次加载的用户 settings.json 路径和 ~/.xisland/bin/di-bridge 是否可执行。X Island 2.3.7 的原生 hooks 自动配置写入 ~/.claude/settings.json。
+1. 核对版本、Claude Code 和 X Island 实际读取的配置目录、用户 settings.json 和桥接程序。2.4.0 正式版默认准备 ~/.claude/settings.json，2.4.1 可使用 X Island 进程继承的绝对 CLAUDE_CONFIG_DIR。
 2. 优先使用 X Island 的「自动完成配置」。如果我明确使用自定义目录，备份该目录实际加载的设置，只合并 X Island 生成的 --agent claude_code hooks，并回读校验。保留其他 hooks、模型、凭据和权限。遇到无法确认的格式时保留文件并报告。
 3. 指引我在本地 Claude Code 会话处理需要的工作区信任，并用 /hooks 核对设置来源和实际命令。需要重启或确认权限时交给我操作。
 4. 用一条简短任务做验证，例如只回复「Claude Code 接入验证 C01」，不调用工具、不读写文件。核对 X Island 是否收到这一轮活动，以及 Claude Code 来源在 X Island 中是否显示「已接入」。
