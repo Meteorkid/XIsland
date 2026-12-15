@@ -50,7 +50,7 @@ struct SessionFilterBar: View {
                 } label: {
                     Image(systemName: "line.3.horizontal.decrease.circle\(manager.grouping == .none ? "" : ".fill")")
                         .font(.system(size: 12))
-                        .foregroundStyle(manager.grouping == .none ? IslandStyle.tertiaryText(for: scheme) : .cyan)
+                        .foregroundStyle(manager.grouping == .none ? IslandStyle.tertiaryText(for: scheme) : IslandStyle.accent(for: scheme))
                 }
                 .menuStyle(.borderlessButton)
                 .frame(width: 20, height: 20)

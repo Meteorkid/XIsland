@@ -19,78 +19,97 @@ enum IslandStyle {
     /// Tertiary text — timestamps, meta, hints.
     /// Needs explicit scheme because SwiftUI has no tertiary semantic color.
     static func tertiaryText(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.35) : .black.opacity(0.40)
+        scheme == .dark ? .white.opacity(0.48) : .black.opacity(0.48)
     }
 
     // MARK: - Background / decoration (per-scheme)
 
     /// Capsule + expanded panel background.
     static func surface(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .black : Color(white: 0.965)
+        scheme == .dark ? .black : Color(white: 0.96)
     }
 
     /// Session cards — subtle lift on background.
     static func cardRest(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.06) : Color(white: 0.91)
+        scheme == .dark ? .white.opacity(0.055) : Color(white: 0.995)
     }
 
     static func cardHover(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.10) : Color(white: 0.87)
+        scheme == .dark ? .white.opacity(0.095) : Color(white: 0.945)
     }
 
-    /// Card stroke — full-opacity dedicated color per scheme.
+    /// Card stroke — subtle hairline per scheme.
     static func cardStrokeColor(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white : Color(white: 0.75)
+        scheme == .dark ? .white : .black
     }
 
     static func cardStrokeRest(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.08 : 1.0
+        scheme == .dark ? 0.09 : 0.08
     }
 
     static func cardStrokeHover(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.14 : 1.0
+        scheme == .dark ? 0.16 : 0.15
     }
 
     /// Nested rows (permission copy, question options, jump chip).
     static func insetFill(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.06) : Color(white: 0.89)
+        scheme == .dark ? .white.opacity(0.055) : .black.opacity(0.045)
     }
 
     /// Code / diff / markdown wells.
     static func codeWell(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white.opacity(0.05) : Color(white: 0.88)
+        scheme == .dark ? .white.opacity(0.04) : .black.opacity(0.035)
+    }
+
+    /// Recap / summary inset container — neutral surface without colored glow.
+    static func recapWell(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .white.opacity(0.045) : .black.opacity(0.032)
+    }
+
+    static func recapStroke(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? .white.opacity(0.07) : .black.opacity(0.06)
     }
 
     /// Divider / separator.
     static func divider(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white : Color(white: 0.78)
+        scheme == .dark ? .white : .black
     }
 
     static func dividerOpacity(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.08 : 1.0
+        scheme == .dark ? 0.07 : 0.07
     }
 
     /// Capsule stroke color and opacity.
     static func strokeColor(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white : Color(white: 0.75)
-    }
-
-    static func strokeOpacity(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.14 : 1.0
-    }
-
-    /// Shadow.
-    static func shadowColor(for scheme: ColorScheme) -> Color {
         scheme == .dark ? .white : .black
     }
 
-    static func shadowOpacity(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.04 : 0.08
+    static func strokeOpacity(for scheme: ColorScheme) -> CGFloat {
+        scheme == .dark ? 0.14 : 0.12
     }
 
-    /// Accent color.
+    /// Shadow — dark drop shadow in both schemes (avoids white fog halo in dark mode).
+    static func shadowColor(for scheme: ColorScheme) -> Color {
+        .black
+    }
+
+    static func shadowOpacity(for scheme: ColorScheme) -> CGFloat {
+        scheme == .dark ? 0.42 : 0.12
+    }
+
+    /// Accent color — calm macOS blue instead of harsh neon cyan.
     static func accent(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? .cyan : .blue
+        scheme == .dark
+            ? Color(red: 0.44, green: 0.72, blue: 1.0)
+            : Color(red: 0.0, green: 0.44, blue: 0.88)
+    }
+
+    static func accentFill(for scheme: ColorScheme) -> Color {
+        accent(for: scheme).opacity(scheme == .dark ? 0.14 : 0.10)
+    }
+
+    static func accentStroke(for scheme: ColorScheme) -> Color {
+        accent(for: scheme).opacity(scheme == .dark ? 0.24 : 0.18)
     }
 
     // MARK: - Backward-compatible static properties (dark defaults)

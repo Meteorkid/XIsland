@@ -26,7 +26,7 @@ struct SessionListView: View {
                 } label: {
                     Image(systemName: showFilterBar ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 12))
-                        .foregroundStyle(showFilterBar ? .cyan : IslandStyle.secondaryText)
+                        .foregroundStyle(showFilterBar ? IslandStyle.accent(for: themeManager.resolvedScheme) : IslandStyle.secondaryText)
                 }
                 .buttonStyle(.plain)
             }
@@ -57,7 +57,7 @@ struct SessionListView: View {
                                 Button(L10n.showAllSessions) { activeWindowHours = 0 }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(IslandStyle.accent(for: themeManager.resolvedScheme))
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -283,6 +283,7 @@ struct SessionCardView: View {
                     .padding(.horizontal, 12)
                 HStack(spacing: 8) {
                     if canExpandRecap {
+                        let scheme = themeManager.resolvedScheme
                         Button {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                                 recapExpanded.toggle()
@@ -291,24 +292,33 @@ struct SessionCardView: View {
                             Label(recapExpanded ? L10n.showLess : L10n.showMore,
                                   systemImage: recapExpanded ? "chevron.up" : "chevron.down")
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.primary.opacity(0.06))
+                                .foregroundStyle(IslandStyle.secondaryText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(IslandStyle.insetFill(for: scheme))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(IslandStyle.recapStroke(for: scheme), lineWidth: 0.5)
+                                )
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
                     }
                     if showsContinueBadge {
+                        let scheme = themeManager.resolvedScheme
                         Button {
                             jumpState.requestContinue(session, manager: manager)
                         } label: {
                             Label(L10n.continueNextStep, systemImage: "arrow.right.circle.fill")
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.cyan)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.cyan.opacity(0.12))
+                                .foregroundStyle(IslandStyle.accent(for: scheme))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(IslandStyle.accentFill(for: scheme))
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(IslandStyle.accentStroke(for: scheme), lineWidth: 0.5)
+                                )
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -593,29 +603,35 @@ struct SessionCardView: View {
     }
 
     private func recapSection(_ text: String, isGenerated: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let scheme = themeManager.resolvedScheme
+        return VStack(alignment: .leading, spacing: 5) {
             // 标题反映来源：客户端上报或模型生成显示「摘要」，事件归纳显示「回顾」。
             HStack(spacing: 4) {
                 Image(systemName: "text.document")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.cyan.opacity(0.9))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(IslandStyle.tertiaryText(for: scheme))
                 Text(isGenerated ? L10n.summaryGenerated : L10n.recap)
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.cyan.opacity(0.9))
+                    .foregroundStyle(IslandStyle.secondaryText)
             }
 
             // 摘要默认三行，展开按钮位于底部操作行左侧。
             Text(text)
                 .font(.system(size: 11.5))
                 .foregroundStyle(IslandStyle.primaryText)
+                .lineSpacing(2)
                 .lineLimit(recapExpanded ? nil : 3)
                 .multilineTextAlignment(.leading)
-                .padding(.top, 2)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.cyan.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(IslandStyle.recapWell(for: scheme))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(IslandStyle.recapStroke(for: scheme), lineWidth: 0.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     /// 卡片内任何非按钮区域都走同一个跳转动作。
@@ -735,7 +751,11 @@ struct TagBadge: View {
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.12))
+            .background(color.opacity(0.11))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(color.opacity(0.20), lineWidth: 0.5)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
