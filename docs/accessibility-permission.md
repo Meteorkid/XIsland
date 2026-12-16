@@ -1,6 +1,6 @@
 # 辅助功能权限说明
 
-部分终端和聊天窗口需要借助 macOS 辅助功能定位。当前开发版的[快捷回复](compatibility/quick-reply.md)无需此权限。
+部分终端和聊天窗口需要借助 macOS 辅助功能定位。2.4.3 的[快捷回复](compatibility/quick-reply.md)无需此权限。
 
 ## 这个权限用来做什么
 

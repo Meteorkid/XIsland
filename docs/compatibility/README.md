@@ -1,8 +1,8 @@
 # AI 工具接入与兼容性
 
-当前源码列出 32 个可用入口，包括 31 款客户端和 1 个 GLM 模型场景。新增的 Muse 桌面版为实验入口，未包含在 2.4.1 正式版中。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
+X Island 2.4.3 列出 32 个可用入口，包括 31 款客户端和 1 个 GLM 模型场景。新增的 Muse 桌面版为可选的实验入口。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
 
-更新日期 2026-12-15。[当前 31 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)及[本轮验证记录](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
+更新日期 2026-12-16。[当前 31 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)、[2.4.3 发行说明](../releases/2.4.3.md)及[此前的接入测试](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
 
 ## 2026 年合并、改名与停用
 
@@ -164,7 +164,7 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 - [复制给 LLM：接入配置提示库](llm-setup-prompts.md)
 - [Aider 与 Codewhale 的共享背景](aider-codewhale-usage.md)
 - [外部 ACP 条目生成与还原](acp-setup.md)
-- [快捷回复与原会话续聊（未发布）](quick-reply.md)
+- [快捷回复与原会话续聊](quick-reply.md)
 - [审批任务图 MCP](approval-graph-mcp.md)
 - [Amazon Q 旧 CLI 历史说明](amazonq-setup.md) · [Continue 历史说明](continue-setup.md)
 

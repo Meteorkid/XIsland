@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "checkedAt": "2026-12-16",
-  "baseVersion": "2.4.2",
+  "baseVersion": "2.4.3",
   "platform": "macOS",
-  "scope": "基于 2.4.2 的当前源码共 31 款客户端，Muse 桌面版为本地新增的实验入口。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源。",
+  "scope": "2.4.3 共列出 31 款客户端，其中 Muse 桌面版为可选的实验入口。GLM 按模型来源单列。快捷回复与活动上报分别核对。",
   "clients": [
     {
       "id": "claude_code",

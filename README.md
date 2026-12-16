@@ -45,7 +45,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 - **Plan review** — Review and approve agent plans inline
 - **Smart notifications** — 8-bit sound effects for session events (configurable per event)
 - **Multi-session support** — Multiple conversations per agent, each tracked independently
-- **[Quick replies](docs/compatibility/quick-reply.md) (unreleased)** — Follow up from a completion alert or session card. Codex, Claude Code and OpenCode can send to a verified session. Other clients offer copy and open when an exact chat link is available, or copy only.
+- **[Quick replies](docs/compatibility/quick-reply.md)** — Follow up from a completion alert or session card. Codex, Claude Code and OpenCode can send to a verified session. Other clients offer copy and open when an exact chat link is available, or copy only.
 - **Window jumping** — Click a session to focus its exact terminal tab, IDE window, or chat. Terminal tabs are exact for iTerm2/Terminal/WezTerm/Kitty when the session reports an ID, for Ghostty by TTY when its AppleScript exposes it (otherwise a unique CWD), and for tmux by switching the client to the pane’s session/window, selecting the pane, then the outer tab. Warp uses its local pane database plus `Cmd+1…9`; it refuses ambiguous panes, multiple windows, or a tab without a dedicated shortcut rather than guessing. Claude Desktop Code/Cowork uses its local `local_*` session index and `claude://` link; Claude Code VS Code uses the official session link only for completed sessions (upstream does not yet focus an already-open busy tab), and VS Code integrated terminals use the 1.1.0+ companion extension to reveal the exact TTY. Other IDE windows use project-level routing, then a strict unique AX row/tab match; duplicate titles fail closed.
 - **Horizontal dragging** — Drag the island left/right along the top edge
 - **Session titles** — Shows first user prompt as title, workspace folder as subtitle
@@ -68,7 +68,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md) for the exact scope of testing.
+The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.3 release notes](docs/releases/2.4.3.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
 
 | Agent | Target integration route | Current status |
 |---|---|---|
@@ -78,7 +78,7 @@ The [31-client capability matrix](docs/compatibility/client-capabilities.md) lin
 | Antigravity (App / CLI / IDE) | Named global hooks in `~/.gemini/config/hooks.json` | Five official events contract-tested; PreToolUse returns neutral allow only; real-client loading pending |
 | Cursor | Native hooks | An earlier CLI delivered project-level Ask activity. Shell and MCP offer denial or handoff. Desktop and newer CLI versions need separate checks |
 | TRAE CN / International | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | Project tool calls verified in CN 3.4.28. Version 2.4.0 prepares international profiles. Native verification pending. Solo requires separate checks. |
-| [Muse for Mac](docs/compatibility/muse-setup.md) | Optional local task reports | Experimental in source. Muse 16.1 detected, file monitor tested in isolation. No native hooks or approval control claimed |
+| [Muse for Mac](docs/compatibility/muse-setup.md) | Optional local task reports | Experimental in 2.4.3. Muse 16.1 detected and file monitor tested in isolation. Native report delivery still needs verification. Approve in Muse |
 | Doubao Work | STDIO custom connector → MCP activity reporting ([guide](docs/compatibility/doubao-work-setup.md)) | Observation only; no native hooks, no approvals; real-client loading pending |
 | OpenCode | Plugin and same-instance SDK | 1.19.3 exercised selected permissions and questions with a local mock model. Provider verification pending |
 | Factory Droid | Native hooks.json or settings fallback | Contract tests passed; real client verification pending |
@@ -129,7 +129,7 @@ From 2.3.4 onward, releases also publish `XIsland-<version>.manifest.json` and `
 
 ### Accessibility for session navigation
 
-Some window navigation features use macOS Accessibility. Open **Settings → Permissions** to check access for the running copy of X Island. [Quick replies](docs/compatibility/quick-reply.md) in the current source use client APIs or an explicit copy action. They require no Accessibility permission and never simulate keystrokes.
+Some window navigation features use macOS Accessibility. Open **Settings → Permissions** to check access for the running copy of X Island. [Quick replies](docs/compatibility/quick-reply.md) use client APIs or an explicit copy action. They require no Accessibility permission and never simulate keystrokes.
 
 See [Accessibility permission](docs/accessibility-permission.md) for details.
 

@@ -43,7 +43,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 - **计划审查** — 内联审查和批准 Agent 的执行计划
 - **音效通知** — 8-bit 风格的音效提醒（可按事件类型单独配置）
 - **多会话支持** — 同一 Agent 的多个对话窗口独立追踪
-- **[快捷回复](docs/compatibility/quick-reply.md)（当前源码，未发布）** — 在完成提醒或会话卡片里输入下一步。Codex、Claude Code 和 OpenCode 在具备原生会话通道时可直接发送。其他客户端按能力提供复制并打开原会话或仅复制。
+- **[快捷回复](docs/compatibility/quick-reply.md)** — 在完成提醒或会话卡片里输入下一步。Codex、Claude Code 和 OpenCode 在具备原生会话通道时可直接发送。其他客户端按能力提供复制并打开原会话或仅复制。
 - **窗口跳转** — 点击会话卡片跳到终端标签页、IDE 窗口或聊天；终端标签在 iTerm2/Terminal/WezTerm/Kitty 且会话带 ID 时精确，Ghostty 在 AppleScript 暴露 TTY 时按 TTY，否则只用唯一 CWD，tmux 先切换 client 到 pane 所在 session/window、选中 pane，再聚焦外层标签页。Warp 读取本地 pane 数据库并用 `Cmd+1…9` 切标签；遇到歧义 pane、多窗口或没有对应快捷键的标签时直接拒绝，不做猜测。Claude Desktop 的 Code/Cowork 用应用自己的 `local_*` 会话索引换 `claude://` 链接；Claude Code VS Code 仅在已完成状态使用官方会话链接（上游尚不能聚焦已打开的忙碌标签），VS Code 集成终端由 1.1.0+ 伴生扩展按精确 TTY 显示。其他 IDE 先打开项目，再按标题做严格的唯一 AX 行/标签匹配；同名多个直接放弃。
 - **水平拖动** — 可沿屏幕顶部左右拖动灵动岛位置
 - **智能标题** — 显示首条用户提问作为标题，工作目录文件夹名作为副标题
@@ -66,7 +66,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，2.4.1 的实测范围见[本轮验证记录](docs/compatibility/validation-2026-12-13.md)。
+[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.4.3 发行说明](docs/releases/2.4.3.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
@@ -76,7 +76,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 | Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
 | Cursor | 原生 hooks | 旧版 CLI 项目级 Ask 活动已实测。Shell 和 MCP 仅提供拒绝和交回，桌面端及新 CLI 另验 |
 | TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
-| [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件上报 | 源码新增。已识别 16.1，隔离文件上报通过，客户端写回待验。审批留在 Muse |
+| [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件上报 | 2.4.3 实验功能。已识别 16.1，隔离文件上报通过，客户端写回待验。审批留在 Muse |
 | 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
 | OpenCode | 专用插件 / 实例 SDK | 1.19.3 配合本地模拟模型验证部分审批和问答，真实服务待验 |
 | Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |
@@ -127,7 +127,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 ### 辅助功能与会话定位
 
-部分终端和聊天窗口的定位会使用 macOS 辅助功能。可在 **设置 → 权限** 检查当前运行副本的权限。当前源码中的[快捷回复](docs/compatibility/quick-reply.md)走原生通道或由你主动复制，无需授权辅助功能，也不会模拟键盘输入。
+部分终端和聊天窗口的定位会使用 macOS 辅助功能。可在 **设置 → 权限** 检查当前运行副本的权限。[快捷回复](docs/compatibility/quick-reply.md)走原生通道或由你主动复制，无需授权辅助功能，也不会模拟键盘输入。
 
 详见 [辅助功能权限说明](docs/accessibility-permission.md)。
 
