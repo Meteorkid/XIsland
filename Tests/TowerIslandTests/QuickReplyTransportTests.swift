@@ -22,17 +22,27 @@ final class QuickReplyTransportTests: XCTestCase {
                    "X_ISLAND_TEST_RUNTIME_DIR": root.path, "X_ISLAND_TEST_CODEX_BINARY": cli.path,
                    "HOME": root.path + "/home", "CFFIXED_USER_HOME": root.path + "/home",
                    "CODEX_HOME": root.path + "/codex"]
-        XCTAssertEqual(QuickReplyCLI.isolatedCodex(environment: env, arguments: args), [.codex: cli])
+        let normal = try XCTUnwrap(QuickReplyCLI.isolatedCodex(environment: env, arguments: args))
+        XCTAssertEqual(normal.executable, cli)
+        var launched = env
+        launched["HOME"] = "/Users/example"
+        launched["PATH"] = "/bin"
+        launched["UNRELATED"] = "ignored"
+        let child = try XCTUnwrap(QuickReplyCLI.isolatedCodex(environment: launched, arguments: args))
+        XCTAssertEqual(child.environment, normal.environment)
+        XCTAssertEqual(child.environment["HOME"], root.resolvingSymlinksInPath().appendingPathComponent("home").path)
+        XCTAssertEqual(child.environment["CODEX_HOME"], env["CODEX_HOME"])
+        XCTAssertNil(child.environment["UNRELATED"])
         for excluded in args {
-            XCTAssertTrue(QuickReplyCLI.isolatedCodex(environment: env, arguments: args.filter { $0 != excluded }).isEmpty)
+            XCTAssertNil(QuickReplyCLI.isolatedCodex(environment: env, arguments: args.filter { $0 != excluded }))
         }
-        for key in Array(env.keys) {
+        for key in env.keys where key != "HOME" {
             var missing = env
             missing[key] = nil
-            XCTAssertTrue(QuickReplyCLI.isolatedCodex(environment: missing, arguments: args).isEmpty, key)
+            XCTAssertNil(QuickReplyCLI.isolatedCodex(environment: missing, arguments: args), key)
         }
         env["CODEX_HOME"] = "/Users/example/.codex"
-        XCTAssertTrue(QuickReplyCLI.isolatedCodex(environment: env, arguments: args).isEmpty)
+        XCTAssertNil(QuickReplyCLI.isolatedCodex(environment: env, arguments: args))
     }
     #endif
 

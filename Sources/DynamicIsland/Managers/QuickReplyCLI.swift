@@ -26,7 +26,12 @@ final class QuickReplyCLI {
             self.binaries = binaries
         } else if AppPreferences.isIsolated {
             #if DEBUG
-            self.binaries = Self.isolatedCodex(environment: env, arguments: CommandLine.arguments)
+            if let client = Self.isolatedCodex(environment: env, arguments: CommandLine.arguments) {
+                self.binaries = [.codex: client.executable]
+                env = client.environment
+            } else {
+                self.binaries = [:]
+            }
             #else
             self.binaries = [:]
             #endif
@@ -53,20 +58,33 @@ final class QuickReplyCLI {
 
     #if DEBUG
     /// 仅供显式启动的原生窗口验收。普通夹具、正式配置目录和缺少私有 socket 的进程不启用。
-    static func isolatedCodex(environment: [String: String], arguments: [String]) -> [AgentType: URL] {
+    static func isolatedCodex(environment: [String: String], arguments: [String])
+        -> (executable: URL, environment: [String: String])? {
         guard arguments.contains("--ui-test-quick-reply"), arguments.contains("--ui-test-socket"),
               environment["X_ISLAND_TEST_MODE"] == "1", environment["X_ISLAND_TEST_ENFORCE_PEER_AUTH"] == "1",
               let runtime = environment["X_ISLAND_TEST_RUNTIME_DIR"],
               (try? DISocketConfig.validateTestRuntimeDirectory(runtime)) != nil,
               let app = environment["X_ISLAND_TEST_CODEX_BINARY"], app.hasPrefix("/"), app.hasSuffix("/codex"),
-              FileManager.default.isExecutableFile(atPath: app) else { return [:] }
+              FileManager.default.isExecutableFile(atPath: app) else { return nil }
         let root = URL(fileURLWithPath: runtime, isDirectory: true).resolvingSymlinksInPath()
-        for (key, folder) in [("HOME", "home"), ("CFFIXED_USER_HOME", "home"), ("CODEX_HOME", "codex")] {
+        for (key, folder) in [("CFFIXED_USER_HOME", "home"), ("CODEX_HOME", "codex")] {
             guard let path = environment[key], path.hasPrefix("/"),
                   URL(fileURLWithPath: path).resolvingSymlinksInPath().path == root.appendingPathComponent(folder).path
-            else { return [:] }
+            else { return nil }
         }
-        return [.codex: URL(fileURLWithPath: app)]
+        // LaunchServices 会重写 HOME 和 PATH。子进程只使用已验证的临时目录与本机工具目录。
+        let home = root.appendingPathComponent("home").path
+        let keys = ["X_ISLAND_TEST_MODE", "X_ISLAND_TEST_RUNTIME_DIR", "X_ISLAND_TEST_ENFORCE_PEER_AUTH",
+                    "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "LANG", "CODEX_HOME"]
+        var child = environment.filter { keys.contains($0.key) }
+        child["HOME"] = home
+        child["CFFIXED_USER_HOME"] = home
+        child["TMPDIR"] = root.appendingPathComponent("tmp").path
+        child["XDG_CONFIG_HOME"] = home + "/.config"
+        child["XDG_CACHE_HOME"] = home + "/.cache"
+        child["XDG_DATA_HOME"] = home + "/.local/share"
+        child["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        return (URL(fileURLWithPath: app), child)
     }
     #endif
 
