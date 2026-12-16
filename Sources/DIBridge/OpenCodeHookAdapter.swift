@@ -9,6 +9,20 @@ enum OpenCodeHookAdapter {
             throw DIBridge.NativePayloadError.invalidField("native_event")
         }
         let id = try text(data, "session_id")
+        if hookType.hasPrefix("reply.") {
+            let kinds: [String: DIQuickReply.Kind] = ["reply.offer": .offer, "reply.accepted": .accepted,
+                                                     "reply.declined": .declined, "reply.uncertain": .uncertain]
+            guard agentType == "opencode", sessionPrefix == nil, let kind = kinds[hookType],
+                  DIQuickReply.validOpenCodeID(id), let request = UUID(uuidString: try text(data, "request_id")),
+                  let cwd = data["cwd"] as? String, cwd.hasPrefix("/") else {
+                throw DIBridge.NativePayloadError.invalidField("reply")
+            }
+            var message = DIMessage(type: .statusUpdate, sessionId: "opencode-\(id)")
+            message.agentType = agentType
+            message.workingDir = cwd
+            message.quickReply = DIQuickReply(kind, nativeID: id, requestID: request)
+            return message
+        }
         let type: DIMessageType
         switch hookType {
         case "session.created", "prompt.submitted": type = .sessionStart

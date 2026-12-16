@@ -26,6 +26,10 @@ final class OpenCodePluginConfigurationTests: XCTestCase {
 
     func testOwnershipRecognizesOnlyCompleteSourceAndExactLegacyTemplate() throws {
         let source = try OpenCodePluginConfiguration.source(bridgePath: "/bin/di-bridge")
+        let previous = try OpenCodePluginConfiguration.template(bridgePath: "/bin/di-bridge", replies: false)
+        XCTAssertTrue(OpenCodePluginConfiguration.isOwnedSource(previous))
+        XCTAssertFalse(previous.contains("reply.offer"))
+        XCTAssertFalse(OpenCodePluginConfiguration.isOwnedSource(previous + "\n// custom"))
         XCTAssertTrue(OpenCodePluginConfiguration.isOwnedSource(source))
         XCTAssertTrue(OpenCodePluginConfiguration.isOwnedSource(Self.legacyPlugin))
         XCTAssertTrue(OpenCodePluginConfiguration.isOwnedSource(" \n" + Self.legacyPlugin.replacingOccurrences(of: "\n", with: "\r\n") + "\n\t"))
@@ -37,6 +41,7 @@ final class OpenCodePluginConfigurationTests: XCTestCase {
     }
 
     func testObservationalEventsPreserveNativeSessionAndToolIDs() throws { try runMock("events") }
+    func testFollowUpRequiresSameIdleSessionAndNativeAcceptance() throws { try runMock("followup") }
     func testNativeRepliesUseModernAndLegacyInjectedSDKs() throws { try runMock("sdk") }
     func testFailedOrMissingBridgeNeverFabricatesNativeDecisions() throws { try runMock("failures") }
     func testNativeReplyCancelsOnlyItsChildWithoutPosting() throws { try runMock("cancellation") }
@@ -103,6 +108,12 @@ final class OpenCodePluginConfigurationTests: XCTestCase {
           clearInterval(timer);
           process.stdout.write("{}");
         }, 10);
+        return;
+      }
+      if (payload.native_event === "reply.offer") {
+        process.stdout.write(JSON.stringify({ kind: "submit", nativeID: payload.session_id,
+          requestID: payload.session_id === "ses_mismatch" ? "wrong" : payload.request_id.toUpperCase(),
+          text: "中文\n继续" }));
         return;
       }
       if (!["permission.asked", "question.asked"].includes(payload.native_event)) return;
@@ -212,6 +223,49 @@ final class OpenCodePluginConfigurationTests: XCTestCase {
       return hooks;
     };
     const requestID = call => call.parameters.requestID ?? call.parameters.path?.requestID ?? call.parameters.path?.permissionID;
+
+    async function followup() {
+      const submitted = [];
+      let releaseSlow;
+      const hooks = await create({ session: {
+        get: async ({path, query}) => {
+          assert.equal(query.directory, "/workspace/default");
+          if (path.id === "ses_slow") await new Promise(resolve => { releaseSlow = resolve; });
+          return { data: { id: path.id === "ses_replaced" ? "ses_other" : path.id,
+            directory: path.id === "ses_moved" ? "/other" : "/workspace/chat",
+            parentID: path.id === "ses_child" ? "ses_parent" : undefined } };
+        },
+        promptAsync: async ({path, query, body, signal, redirect}) => {
+          assert.equal(query.directory, "/workspace/default");
+          assert.deepEqual(body.parts, [{type: "text", text: "中文\n继续"}]);
+          assert(signal instanceof AbortSignal);
+          assert.equal(redirect, "error");
+          submitted.push(path.id);
+          return { response: { status: path.id === "ses_unclear" ? 200 : 204 } };
+        }
+      } });
+      await invoke(hooks, "session.created", { info: { id: "ses_knownchild", parentID: "ses_parent", directory: "/workspace/chat" } });
+      await invoke(hooks, "session.idle", { sessionID: "ses_knownchild" });
+      for (const sid of ["ses_ok", "ses_moved", "ses_replaced", "ses_child", "ses_unclear", "ses_mismatch", "ses_slow"]) {
+        await invoke(hooks, "session.created", {info:{id:sid,directory:"/workspace/chat"}});
+        await invoke(hooks, "session.idle", {sessionID:sid});
+        await waitFor(() => matching("reply.offer").some(r => r.payload.session_id === sid), sid);
+        if (sid === "ses_mismatch") continue;
+        if (sid === "ses_slow") {
+          await waitFor(() => releaseSlow, "preflight");
+          await invoke(hooks,"session.status",{sessionID:sid, status:{type:"busy"}});
+          releaseSlow();
+        }
+        const kind = sid === "ses_ok" ? "accepted" : sid === "ses_unclear" ? "uncertain" : "declined";
+        await waitFor(() => matching("reply." + kind).some(r => r.payload.session_id === sid), sid+" "+kind);
+      }
+      assert.deepEqual(submitted, ["ses_ok","ses_unclear"]);
+      assert(!matching("reply.offer").some(r => r.payload.session_id === "ses_knownchild"));
+      const ack = matching("reply.accepted");
+      assert.equal(ack.length, 1);
+      assert.equal(ack[0].payload.request_id, matching("reply.offer")[0].payload.request_id);
+      assert.equal(ack[0].payload.text, undefined);
+    }
 
     async function events() {
       const hooks = await create();
@@ -534,7 +588,7 @@ final class OpenCodePluginConfigurationTests: XCTestCase {
     }
 
     try {
-      await ({ events, sdk, failures, cancellation, queues, ordering, questions, utf8, dispose })[scenario]();
+      await ({ events, followup, sdk, failures, cancellation, queues, ordering, questions, utf8, dispose })[scenario]();
       for (const record of spawns) {
         assert.equal(record.args[0], bridge);
         assert.equal(record.args[2].shell, false);

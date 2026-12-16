@@ -2,7 +2,10 @@ import Foundation
 
 /// 提醒只是呈现事件，不代表任务被查看、请求被回答或权限已授权。
 struct TaskAttentionEvent: Equatable {
-    enum Kind: Hashable { case completion, permission, question, planReview }
+    enum Kind: Hashable {
+        case completion, replyAvailable, permission, question, planReview
+        var isPassive: Bool { self == .completion || self == .replyAvailable }
+    }
 
     let id = UUID()
     let sessionID: String
@@ -15,6 +18,7 @@ struct TaskAttentionEvent: Equatable {
 enum TaskAttentionSettings {
     static let enabledKey = "taskAttentionEnabled"
     static let onCompletionKey = "taskAttentionOnCompletion"
+    static let quickReplyKey = "quickReplyOnCompletion"
     static let onInteractionKey = "taskAttentionOnInteraction"
     static let forceAcrossSpacesKey = "taskAttentionForceAcrossSpaces"
 
@@ -39,6 +43,8 @@ enum TaskAttentionSettings {
                               defaults: UserDefaults = AppPreferences.defaults) -> Bool {
         guard isEnabled(defaults: defaults) else { return false }
         switch kind {
+        case .replyAvailable:
+            return onCompletion(defaults: defaults) && (defaults.object(forKey: quickReplyKey) as? Bool ?? true)
         case .completion:
             return onCompletion(defaults: defaults)
         case .permission, .question, .planReview:

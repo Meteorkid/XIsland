@@ -1719,35 +1719,6 @@ enum L10n {
                   ja: "次のステップへ", fr: "Continuer", en: "Continue")
     }
 
-    static var continuePasted: String {
-        localized("continuePasted", zh: "已粘贴，按回车发送", ko: "붙여넣었습니다. Enter로 전송하세요",
-                  ja: "貼り付けました。Enter で送信", fr: "Collé — appuyez sur Entrée pour envoyer",
-                  en: "Pasted — press Return to send")
-    }
-
-    static var continueCopied: String {
-        localized("continueCopied", zh: "已复制，请按 ⌘V 粘贴后回车", ko: "복사했습니다. ⌘V로 붙여넣고 Enter",
-                  ja: "コピーしました。⌘V で貼り付けて Enter", fr: "Copié — collez avec ⌘V puis Entrée",
-                  en: "Copied — paste with ⌘V, then Return")
-    }
-
-    static var continueNeedsAccessibility: String {
-        localized("continueNeedsAccessibility",
-                  zh: "已复制；请在「隐私与安全性 → 辅助功能」允许 X Island 后重试",
-                  ko: "복사했습니다. '개인정보 보호 및 보안 → 손쉬운 사용'에서 X Island를 허용한 뒤 다시 시도하세요",
-                  ja: "コピーしました。「プライバシーとセキュリティ → アクセシビリティ」で X Island を許可して再試行してください",
-                  fr: "Copié ; autorisez X Island dans « Confidentialité et sécurité → Accessibilité » puis réessayez",
-                  en: "Copied — allow X Island in Privacy & Security → Accessibility, then retry")
-    }
-
-    static var continueNeedsAccessibilityPath: String {        localized("continueNeedsAccessibilityPath",
-                  zh: "已复制；把 %@ 拖入「辅助功能」列表即可（设置与 Finder 已打开）",
-                  ko: "복사했습니다. %@ 를 '손쉬운 사용' 목록으로 끌어다 놓으세요(설정과 Finder를 열었습니다)",
-                  ja: "コピーしました。%@ を「アクセシビリティ」リストへドラッグしてください(設定と Finder を開きました)",
-                  fr: "Copié ; glissez %@ dans la liste « Accessibilité » (réglages et Finder ouverts)",
-                  en: "Copied — drag %@ into the Accessibility list (Settings and Finder opened)")
-    }
-
     // MARK: - Permissions
 
     static var panePermissions: String {
@@ -1785,11 +1756,11 @@ enum L10n {
 
     static var permissionAccessibilityDetailPath: String {
         localized("permissionAccessibilityDetailPath",
-                  zh: "「继续下一步」自动粘贴需要。当前运行：%@",
-                  ko: "'다음 단계 계속' 자동 붙여넣기에 필요합니다. 현재 실행: %@",
-                  ja: "「次のステップへ」の自動貼り付けに必要です。現在の実行: %@",
-                  fr: "Requis pour le collage automatique. Exécution actuelle : %@",
-                  en: "Required for Continue auto-paste. Running from: %@")
+                  zh: "用于定位部分客户端的会话窗口。快捷回复无需此权限。当前应用为 %@",
+                  ko: "일부 앱에서 대화 창을 찾는 데 사용됩니다. 빠른 답장에는 필요하지 않습니다. %@",
+                  ja: "一部のアプリで会話の場所を特定します。クイック返信には不要です。%@",
+                  fr: "Aide à retrouver certaines conversations. Les réponses rapides restent disponibles sans cette autorisation. %@",
+                  en: "Helps locate some chat windows. Quick replies work without this permission. Running from %@")
     }
 
     static var permissionReauthAfterUpdate: String {
@@ -1822,11 +1793,11 @@ enum L10n {
 
     static var permissionAccessibilityDetail: String {
         localized("permissionAccessibilityDetail",
-                  zh: "「继续下一步」自动粘贴需要；更新版本后需重新拖入一次。",
-                  ko: "'다음 단계 계속' 자동 붙여넣기에 필요하며, 업데이트 후 다시 추가해야 합니다.",
-                  ja: "「次のステップへ」の自動貼り付けに必要です。更新後は再度追加が必要です。",
-                  fr: "Requis pour le collage automatique de « Continuer » ; à réautoriser après chaque mise à jour.",
-                  en: "Required for Continue auto-paste; re-authorize after each update.")
+                  zh: "用于定位部分会话窗口。快捷回复无需此权限。",
+                  ko: "일부 대화 창을 찾는 데 사용됩니다. 빠른 답장에는 필요하지 않습니다.",
+                  ja: "一部の会話ウインドウの特定に使用します。クイック返信には不要です。",
+                  fr: "Aide à retrouver certaines conversations. Les réponses rapides restent disponibles sans cette autorisation.",
+                  en: "Helps locate some chat windows. Quick replies work without this permission.")
     }
 
     static var permissionAutomation: String {

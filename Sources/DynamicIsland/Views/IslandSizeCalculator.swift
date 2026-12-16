@@ -6,6 +6,7 @@ enum IslandSizeCalculator {
     static let expandedPanelBottomInset: CGFloat = 16
     /// 交互卡片包含请求说明与操作按钮，不能按一行普通会话估算高度。
     static let interactionContentMinimumHeight: CGFloat = 320
+    static let replyHeight: CGFloat = 140
     static let defaultCollapsedShapeHeight: CGFloat = 38.77
     static let collapsedPillWidthNotched: CGFloat = 276
     /// 收起状态默认宽度（未被刘海遮挡时）
@@ -44,14 +45,16 @@ enum IslandSizeCalculator {
         visibleSessionCount: Int,
         panelMaxHeight: CGFloat,
         activityLogExpanded: Bool = false,
-        perSessionHeight: CGFloat = 80
+        perSessionHeight: CGFloat = 80,
+        showsReply: Bool = false
     ) -> CGFloat {
         switch state {
         case .collapsed: return 0
         case .expanded, .permission, .question, .planReview:
             let minimumContentHeight: CGFloat = state == .expanded ? 0 : interactionContentMinimumHeight
-            let listH = min(max(CGFloat(visibleSessionCount) * perSessionHeight + 30, minimumContentHeight), panelMaxHeight)
-            let logH: CGFloat = activityLogExpanded ? 140 : 0
+            let listH = min(max(CGFloat(visibleSessionCount) * perSessionHeight + 30, minimumContentHeight)
+                            + (showsReply ? replyHeight : 0), panelMaxHeight)
+            let logH: CGFloat = activityLogExpanded && !showsReply ? 140 : 0
             return expandedPanelHeaderHeight + listH + logH + expandedPanelBottomInset
         }
     }
@@ -64,7 +67,8 @@ enum IslandSizeCalculator {
         panelWidth: CGFloat,
         panelMaxHeight: CGFloat,
         activityLogExpanded: Bool = false,
-        perSessionHeight: CGFloat = 80
+        perSessionHeight: CGFloat = 80,
+        showsReply: Bool = false
     ) -> (width: CGFloat, height: CGFloat) {
         switch state {
         case .collapsed:
@@ -75,7 +79,7 @@ enum IslandSizeCalculator {
                 visibleSessionCount: visibleSessionCount,
                 panelMaxHeight: panelMaxHeight,
                 activityLogExpanded: activityLogExpanded,
-                perSessionHeight: perSessionHeight
+                perSessionHeight: perSessionHeight, showsReply: showsReply
             ))
         }
     }

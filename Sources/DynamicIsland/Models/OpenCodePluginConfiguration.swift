@@ -17,7 +17,8 @@ enum OpenCodePluginConfiguration {
         if let line = normalized.components(separatedBy: "\n").first(where: { $0.hasPrefix(prefix) }),
            line.hasSuffix(";"),
            let bridgePath = try? JSONDecoder().decode(String.self, from: Data(line.dropFirst(prefix.count).dropLast().utf8)),
-           let expected = try? Self.source(bridgePath: bridgePath), normalized == expected {
+           let expected = try? Self.source(bridgePath: bridgePath),
+           normalized == expected || normalized == (try? Self.template(bridgePath: bridgePath, replies: false)) {
             return true
         }
         let digest = SHA256.hash(data: Data(normalized.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -36,10 +37,14 @@ enum OpenCodePluginConfiguration {
     }
 
     static func source(bridgePath: String) throws -> String {
+        try template(bridgePath: bridgePath, replies: true)
+    }
+
+    static func template(bridgePath: String, replies: Bool) throws -> String {
         guard bridgePath.hasPrefix("/"), !bridgePath.utf8.contains(0) else { throw ConfigurationError.invalidBridgePath }
         let path = String(decoding: try JSONEncoder().encode(bridgePath), as: UTF8.self)
         return #"""
-        // XIsland OpenCode native bridge v2.
+        // XIsland OpenCode native bridge v\#(replies ? 3 : 2).
         import { spawn } from "node:child_process";
         import { TextDecoder } from "node:util";
         const BRIDGE = \#(path);
@@ -212,7 +217,7 @@ enum OpenCodePluginConfiguration {
             void work.finally(() => { if (lanes.get(sid) === work) lanes.delete(sid); }).catch(() => diagnose("request-failed"));
           }
 
-          async function dispose() {
+          \#(replies ? quickReplySource + "\n  " : "")async function dispose() {
             if (disposed) return;
             disposed = true;
             const visible = [...pending.values()].filter(task => task.presented);
@@ -229,7 +234,7 @@ enum OpenCodePluginConfiguration {
           return {
             dispose,
             "chat.message": observe(async (input, output) => {
-              closed.delete(input.sessionID);
+              closed.delete(input.sessionID);\#(replies ? " revokeReply(input.sessionID);" : "")
               const prompt = (output.parts ?? []).filter(p => p.type === "text" && !p.synthetic && !p.ignored).map(p => p.text).join("\n");
               await bridge("prompt.submitted", input.sessionID, { prompt, model: input.model?.modelID });
             }),
@@ -249,14 +254,14 @@ enum OpenCodePluginConfiguration {
               if (type === "question.replied" || type === "question.rejected") { await clear("question", p.sessionID, p.requestID); return; }
               if (type === "session.created" || type === "session.updated") {
                 if (!valid(p.info?.id)) return;
-                if (type === "session.created") closed.delete(p.info.id);
+                if (type === "session.created") closed.delete(p.info.id);\#(replies ? " trackParent(p.info);" : "")
                 if (valid(p.info.directory)) cwd.set(p.info.id, p.info.directory);
                 if (!p.info.time?.archived) { if (type === "session.created") await bridge("session.created", p.info.id); return; }
               }
               if (type === "session.deleted" || (type === "session.updated" && p.info?.time?.archived)) {
                 const sid = p.info?.id;
                 if (!valid(sid)) return;
-                closed.add(sid);
+                closed.add(sid);\#(replies ? " revokeReply(sid); childSessions.delete(sid);" : "")
                 if (closed.size > 1000) closed.delete(closed.values().next().value);
                 for (const task of [...pending.values()]) if (task.sid === sid) { pending.delete(task.key); task.controller.abort(); }
                 cwd.delete(sid); texts.delete(sid); states.delete(sid);
@@ -265,9 +270,9 @@ enum OpenCodePluginConfiguration {
               if (type === "session.status" || type === "session.idle") {
                 const status = type === "session.idle" ? "idle" : p.status?.type;
                 if (!["idle", "busy", "retry"].includes(status)) return;
-                states.set(p.sessionID, status);
+                states.set(p.sessionID, status);\#(replies ? " if (status !== \"idle\") revokeReply(p.sessionID);" : "")
                 if (hasPending(p.sessionID)) return;
-                await bridge(status === "idle" ? "session.idle" : "session.busy", p.sessionID); return;
+                await bridge(status === "idle" ? "session.idle" : "session.busy", p.sessionID);\#(replies ? " if (status === \"idle\") offerReply(p.sessionID);" : "") return;
               }
               if (type === "session.error") { await bridge("session.error", p.sessionID, { error: p.error?.data?.message ?? "OpenCode session error" }); return; }
               if (type === "session.compacted") { await bridge("session.compacted", p.sessionID); return; }
@@ -292,4 +297,50 @@ enum OpenCodePluginConfiguration {
         }
         """#
     }
+
+    // v1 SDK 的 promptAsync 在原插件路由上返回 204。不能猜端口、切换项目或重试 POST。
+    private static let quickReplySource = #"""
+    const offers = new Map(), childSessions = new Set();
+      function trackParent(info) {
+        if (valid(info.parentID)) {
+          childSessions.add(info.id);
+          revokeReply(info.id);
+        }
+      }
+      function revokeReply(sid) {
+        offers.get(sid)?.abort();
+        offers.delete(sid);
+      }
+      function offerReply(sid) {
+        const ready = () => !disposed && !closed.has(sid) && !childSessions.has(sid)
+          && states.get(sid) === "idle" && !hasPending(sid);
+        if (!ready() || !/^ses_[A-Za-z0-9_-]{1,124}$/.test(sid) || offers.has(sid)
+            || typeof client?.session?.promptAsync !== "function" || typeof client.session.get !== "function") return;
+        if (offers.size >= 4) revokeReply(offers.keys().next().value);
+        const controller = new AbortController();
+        offers.set(sid, controller);
+        const request_id = crypto.randomUUID(), project = cwd.get(sid) ?? directory;
+        void bridge("reply.offer", sid, { request_id }, controller.signal, true).then(async reply => {
+          if (reply?.kind !== "submit" || reply.nativeID !== sid || reply.requestID?.toLowerCase() !== request_id
+              || !valid(reply.text) || Buffer.byteLength(reply.text) > 16384) return;
+          let result = "declined";
+          try {
+            const target = { path: { id: sid }, query: { directory }, throwOnError: true, redirect: "error" };
+            const found = await client.session.get({ ...target, signal: AbortSignal.timeout(3000) });
+            const info = found?.data;
+            if (!ready() || offers.get(sid) !== controller || !info || info.id !== sid || info.directory !== project
+                || info.time?.archived || info.parentID) return;
+            offers.delete(sid);
+            result = "uncertain";
+            const receipt = await client.session.promptAsync({ ...target, signal: AbortSignal.timeout(6000),
+              body: { parts: [{ type: "text", text: reply.text }] } });
+            if (!receipt?.error && receipt?.response?.status === 204) result = "accepted";
+          } finally {
+            await bridge("reply." + result, sid, { request_id });
+          }
+        }).catch(() => diagnose("reply-unavailable")).finally(() => {
+          if (offers.get(sid) === controller) offers.delete(sid);
+        });
+      }
+    """#
 }

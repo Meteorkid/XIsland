@@ -532,6 +532,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         window.keyEquivalentHandler = { [weak self] event in
             guard let self = self else { return false }
+            if let editor = self.notchWindow?.firstResponder as? QuickReplyTextView {
+                return editor.handleShortcut(event)
+            }
             let flags = event.modifierFlags
             let chars = event.charactersIgnoringModifiers?.lowercased()
             let isCommand = flags.contains(.command)
@@ -1167,7 +1170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.protectsTaskAttention = true
         if TaskAttentionSettings.forcesAcrossSpaces() { window.presentAcrossSpaces() }
         if NSApp.isHidden, !testConfiguration.isEnabled { NSApp.unhideWithoutActivation() }
-        window.showAtActiveScreen(pinUntilCollapse: event.kind != .completion || sessionManager.hasInteraction)
+        window.showAtActiveScreen(pinUntilCollapse: !event.kind.isPassive || sessionManager.hasInteraction)
         // 提醒优先于隐藏与让位：应用刚被隐藏、或另一个岛刚接管时，普通 orderFront 可能不生效。
         // 测试环境使用注入的窗口桩，不能触碰真实窗口。
         if !testConfiguration.isEnabled { window.orderFrontRegardless() }

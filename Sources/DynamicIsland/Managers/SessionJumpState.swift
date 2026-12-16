@@ -9,7 +9,7 @@ final class SessionJumpState {
     typealias Performer = (AgentSession, @escaping (SessionJumpResult) -> Void) -> Void
     private(set) var isRunning = false
     private(set) var errorMessage: String?
-    /// 非错误类反馈，例如「已粘贴，按回车发送」。
+    /// 等待客户端打开会话时的提示。
     private(set) var noticeMessage: String?
     private var generation = 0
 
@@ -54,58 +54,6 @@ final class SessionJumpState {
     }
 
     func cancel() { generation += 1; isRunning = false }
-
-    /// 「继续下一步」：复制指令 → 激活会话窗口 → 尝试自动粘贴 → 提示按回车发送。
-    /// 不自动按回车：是否发送由用户决定，避免把未确认的指令直接提交给 Agent。
-    func requestContinue(_ session: AgentSession, manager: SessionManager,
-                         prompt: String = L10n.continueNextStep) {
-        guard !isRunning else { return }
-        guard let target = Self.targetSession(session, lookup: manager.sessionForNavigation) else {
-            errorMessage = SessionJumpResult.missingIdentity.message
-            return
-        }
-        isRunning = true
-        errorMessage = nil
-        noticeMessage = nil
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(prompt, forType: .string)
-        TerminalJumpManager.jump(to: target) { [weak self] result in
-            guard let self else { return }
-            self.isRunning = false
-            guard result.accepted else {
-                self.errorMessage = result.message
-                return
-            }
-            // 等窗口真正拿到焦点后再粘贴，否则按键会落到原来的前台应用。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                if Self.pasteClipboard() {
-                    self.noticeMessage = L10n.continuePasted
-                } else {
-                    self.noticeMessage = String(format: L10n.continueNeedsAccessibilityPath,
-                                                Bundle.main.bundlePath)
-                    AccessibilityDragHelper.shared.present()
-                }
-            }
-        }
-    }
-
-    /// 静默检查授权：带 prompt 的检查会在每次点击时重复弹窗，已授权也可能被再次提示。
-    private static func pasteClipboard() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        let source = CGEventSource(stateID: .hidSystemState)
-        guard let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
-            return false
-        }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        return true
-    }
-
-    /// 同时打开系统设置的辅助功能页，并在系统设置旁浮起可拖拽的 App 图标。
 
     static func targetSession(_ session: AgentSession,
                               lookup: (String) -> AgentSession?) -> AgentSession? {

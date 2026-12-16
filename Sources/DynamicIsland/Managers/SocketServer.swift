@@ -340,6 +340,28 @@ final class SocketServer: @unchecked Sendable {
             return
         }
 
+        if let reply = message.quickReply {
+            let verified = Self.isApprovalGraphPeerTrusted(identity, ownUID: ownUID, bridgePath: bridgePath)
+            if reply.kind == .resumable {
+                // 旧式单向上报照常显示，只有已核对的桥接程序可以启用回复。
+                var update = message
+                if !verified { update.quickReply = nil }
+                Task { @MainActor [update] in self.sessionManager.handleMessage(update) }
+            } else if verified, message.type == .statusUpdate, message.agentType == "opencode",
+                      reply.text == nil, reply.kind != .submit {
+                if reply.kind == .offer {
+                    let channel = SocketResponseChannel(fd: fd, idleTimeout: 270,
+                        onRelease: { [weak self] in self?.releaseConnection() })
+                    Task { @MainActor in self.sessionManager.acceptReplyOffer(message, channel: channel) }
+                    return
+                }
+                Task { @MainActor in self.sessionManager.quickReply.relay.receive(message) }
+            }
+            close(fd)
+            releaseConnection()
+            return
+        }
+
         let statusPreview = String((message.status ?? "nil").prefix(100))
         logger.debug("Message: type=\(message.type.rawValue) session=\(message.sessionId) agent=\(message.agentType ?? "nil") tool=\(message.tool ?? "nil") desc=\(message.permDescription ?? "nil") question=\(message.questionText ?? "nil") options=\(message.options?.joined(separator: ",") ?? "nil") status=\(statusPreview)")
 

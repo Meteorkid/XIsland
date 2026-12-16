@@ -87,7 +87,7 @@ enum IntegrationSetupDiscovery {
     static func scan(environment: Environment) -> [IntegrationSetupDiscoveryEntry] {
         let bridge = environment.homeDirectory.appendingPathComponent(".xisland/bin/di-bridge").path
         let extensions = Set((environment.extensionIDs ?? installedExtensionIDs(home: environment.homeDirectory)).map { $0.lowercased() })
-        let directories = executableDirectories(in: environment)
+        let directories = executableDirectories(home: environment.homeDirectory, path: environment.path)
         func executable(_ names: [String]) -> URL? {
             for name in names {
                 for directory in directories {
@@ -109,10 +109,8 @@ enum IntegrationSetupDiscovery {
             let extensionInstalled = extensionIDs(for: agent).contains { extensions.contains($0) }
             let app = applications.first?.1 ?? namedApp ?? (extensionInstalled
                 ? environment.applicationURL("com.microsoft.VSCode") ?? environment.applicationURL("com.microsoft.VSCodeInsiders") : nil)
-            let codexBinary = agent == .codex ? applications.lazy.flatMap {
-                [$0.1.appendingPathComponent("Contents/Resources/codex-cli/bin/codex"),
-                 $0.1.appendingPathComponent("Contents/Resources/codex")]
-            }.first(where: environment.isExecutable) ?? binary : nil
+            let codexBinary = agent == .codex ? applications.lazy.flatMap { codexExecutables(in: $0.1) }
+                .first(where: environment.isExecutable) ?? binary : nil
             var installed = app != nil || binary != nil || extensionInstalled
             var automatic = descriptor.canAutoConfigure
             var detail: String?
@@ -274,9 +272,14 @@ enum IntegrationSetupDiscovery {
         }
     }
 
-    private static func executableDirectories(in environment: Environment) -> [URL] {
-        let home = environment.homeDirectory.path
-        let directories = environment.path.split(separator: ":").map(String.init)
+    static func codexExecutables(in app: URL) -> [URL] {
+        [app.appendingPathComponent("Contents/Resources/codex-cli/bin/codex"),
+         app.appendingPathComponent("Contents/Resources/codex")]
+    }
+
+    static func executableDirectories(home homeURL: URL, path: String) -> [URL] {
+        let home = homeURL.path
+        let directories = path.split(separator: ":").map(String.init)
             + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "\(home)/.local/bin",
                "\(home)/.cargo/bin", "\(home)/.npm-global/bin", "\(home)/.bun/bin", "\(home)/.volta/bin",
                "\(home)/.opencode/bin", "\(home)/.claude/local"]

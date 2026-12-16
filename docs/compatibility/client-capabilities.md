@@ -1,48 +1,49 @@
 # X Island 客户端能力矩阵
 
-核对日期 2026-12-13。适用平台 macOS。X Island 2.4.1。仅核对当前启用的 30 款客户端。GLM 是模型来源，历史停用来源单列在旧基线。
+核对日期 2026-12-16。适用平台 macOS。基于 2.4.2 的 30 款客户端。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源，历史停用来源单列在旧基线。
 
 ## 如何读这张表
 
 - **公开依据**按覆盖程度区分。直接表示官方文档或源码说明了使用的接口。部分表示只覆盖某版、某一端或部分字段。间接表示只找到平台或标准协议，缺少客户端专属事件合同。
 - **本轮原生**记录当前证据。仅版本表示只调用版本或帮助命令。仅发现表示客户端已列出配置。仅生命周期表示收到了真实的开始、结束事件。本地实读表示客户端用本机固定响应执行了真实文件读取。待信任、超时、待实测都没有通过本轮活动验收。
 - **岛上操作**表示已有代码和回归用例。原客户端仍可能要求确认。仅观察包括只显示等待状态的入口。
+- **[快捷回复](quick-reply.md)** 列出当前源码支持的最高能力。直发需要当前会话的有效回执通道。缺少通道时只提供复制或精确跳转。本轮原生一栏仍指活动验收，续聊证据见快捷回复说明。
 - 「已接入」要求收到匹配当前接入定义的活动。安装、写文件、导出插件、信任命令各自只证明一个步骤。没有一项据此认定为全版本、全功能兼容。
 
 [本轮验证记录](validation-2026-12-13.md) · [机器可读清单](client-capabilities.json) · [历史接入记录](README.md)
 
-| 客户端与指南 | 接入方式 | 岛上操作 | 公开依据 | 本轮原生 |
-| --- | --- | --- | --- | --- |
-| [Claude Code CLI](claude-code-setup.md) | 原生 hooks · settings.json，支持 CLAUDE_CONFIG_DIR | 允许、拒绝、拒绝理由、修改参数、本会话规则、结束本轮、问答、计划审查 | 直接 | 仅生命周期 |
-| [Codex CLI / 桌面核心](codex-setup.md) | 原生 hooks · hooks.json，支持 CODEX_HOME | 允许、拒绝、拒绝理由、交回原生 | 直接 | 仅发现 |
-| [Gemini CLI](gemini-cli-setup.md) | 原生 hooks · 用户 settings.json，仅观察 | 仅观察 | 直接 | 待信任 |
-| [Antigravity App / CLI / IDE](antigravity-setup.md) | 原生 hooks · 全局 config/hooks.json，按调用标识关联 | 仅观察 | 直接 | 待实测 |
-| [Cursor CLI / IDE](cursor-setup.md) | 原生 hooks · 原生 hooks.json，Shell 与 MCP 保留原生确认 | 拒绝、交回原生 | 部分 | 仅版本 |
-| [TRAE CN / 国际版](../integrations/trae-hooks.md) | 原生 hooks · 按发行版分别准备目录，专用观察适配器 | 仅观察 | 部分 | 待实测 |
-| [豆包工作](doubao-work-setup.md) | MCP 连接器 · 本地电脑模式，手动导入 STDIO 连接器 | 仅观察 | 间接 | 待实测 |
-| [OpenCode](opencode-setup.md) | 插件 · 专用插件，关联实例和请求 ID | 允许、拒绝、问答 | 直接 | 待实测 |
-| [Factory Droid](droid-setup.md) | 原生 hooks · 优先 .factory/hooks.json，兼容已有 settings.json | 仅观察 | 直接 | 待实测 |
-| [Qoder CLI / Qoder CN CLI](qoder-setup.md) | 原生 hooks · 按已安装发行版合并 settings.json，支持 QODERCN_CONFIG_DIR | 允许、拒绝、拒绝理由、计划审查 | 直接 | 待实测 |
-| [VS Code Copilot Local](vscode-copilot-setup.md) | 原生 hooks · VS Code 注册的 Local hooks 文件 | 仅观察 | 直接 | 待实测 |
-| [CodeBuddy Code CLI](codebuddy-code-setup.md) | 原生 hooks · 用户 settings.json，固定十类观察事件 | 仅观察 | 部分 | 待实测 |
-| [WorkBuddy 桌面端](workbuddy-setup.md) | 插件 · 导出后由用户导入并启用观察插件 | 仅观察 | 部分 | 待实测 |
-| [Qwen Code](qwen-setup.md) | 原生 hooks · 用户 settings.json，独立的权限与计划入口 | 允许、拒绝、拒绝理由、计划审查 | 直接 | 本地实读 |
-| [Kimi Code CLI](kimi-setup.md) | 原生 hooks · 按运行时解析，Node 入口支持 KIMI_CODE_HOME | 仅观察 | 直接 | 待实测 |
-| [DeepSeek-TUI / Codewhale](codewhale-setup.md) | 原生 hooks · 仅固定版本 Codewhale 原生 hooks | 仅观察 | 部分 | 待实测 |
-| [Kiro CLI V3](kiro-setup.md) | 原生 hooks · 按 2.31.0 的 CLI V3 格式导出观察配置 | 仅观察 | 直接 | 待实测 |
-| [Amp](amp-setup.md) | 插件 · TypeScript 观察插件 | 仅观察 | 直接 | 待实测 |
-| [Pi](pi-setup.md) | 扩展 · TypeScript 扩展，支持 PI_CODING_AGENT_DIR | 仅观察 | 直接 | 本地实读 |
-| [Kilo Code CLI / VS Code](kilo-setup.md) | 插件 · Kilo 专用插件标识及独立会话前缀 | 仅观察 | 直接 | 待实测 |
-| [Hermes Agent](hermes-setup.md) | 插件 · 导出 Python 插件，需要用户自行启用 | 仅观察 | 直接 | 待实测 |
-| [Aider](aider-setup.md) | 进程通知 · 显式 xisland-aider 包装器，按进程区分 | 仅观察 | 直接 | 超时 |
-| [Devin CLI / Desktop](devin-setup.md) | 原生 hooks · 独立配置及 approve / block 决定 | 允许、拒绝 | 直接 | 待实测 |
-| [Tabnine CLI](tabnine-setup.md) | 原生 hooks · 旧版 agent/settings.json，毫秒超时 | 仅观察 | 部分 | 待实测 |
-| [Sourcegraph Cody](cody-setup.md) | JSON-RPC 代理 · 显式包装 @sourcegraph/cody 5.5.26 的 JSON-RPC stdio | 仅观察 | 部分 | 待实测 |
-| [Cline VS Code](cline-setup.md) | 原生 hooks · VS Code 扩展的用户级事件脚本 | 仅观察 | 部分 | 待实测 |
-| [GitHub Copilot CLI](copilot-cli-setup.md) | 原生 hooks · 用户级 hooks/xisland.json，支持 COPILOT_HOME | 仅观察 | 直接 | 待实测 |
-| [PearAI](pearai-setup.md) | 扩展 · 默认关闭的配套 VS Code 观察扩展 | 仅观察 | 部分 | 待实测 |
-| [Zed 外部 Agent](zed-setup.md) | ACP 代理 · 显式选择外部 ACP 包装器 | 仅观察 | 直接 | 待实测 |
-| [JetBrains AI Assistant 外部 Agent](jetbrains-ai-setup.md) | ACP 代理 · 显式选择外部 ACP 包装器 | 仅观察 | 直接 | 待实测 |
+| 客户端与指南 | 接入方式 | 岛上操作 | 快捷回复 | 公开依据 | 本轮原生 |
+| --- | --- | --- | --- | --- | --- |
+| [Claude Code CLI](claude-code-setup.md) | 原生 hooks · settings.json，支持 CLAUDE_CONFIG_DIR | 允许、拒绝、拒绝理由、修改参数、本会话规则、结束本轮、问答、计划审查 | 原会话发送 | 直接 | 仅生命周期 |
+| [Codex CLI / 桌面核心](codex-setup.md) | 原生 hooks · hooks.json，支持 CODEX_HOME | 允许、拒绝、拒绝理由、交回原生 | 原会话发送 | 直接 | 仅发现 |
+| [Gemini CLI](gemini-cli-setup.md) | 原生 hooks · 用户 settings.json，仅观察 | 仅观察 | 复制 | 直接 | 待信任 |
+| [Antigravity App / CLI / IDE](antigravity-setup.md) | 原生 hooks · 全局 config/hooks.json，按调用标识关联 | 仅观察 | 复制 | 直接 | 待实测 |
+| [Cursor CLI / IDE](cursor-setup.md) | 原生 hooks · 原生 hooks.json，Shell 与 MCP 保留原生确认 | 拒绝、交回原生 | 复制并打开 | 部分 | 仅版本 |
+| [TRAE CN / 国际版](../integrations/trae-hooks.md) | 原生 hooks · 按发行版分别准备目录，专用观察适配器 | 仅观察 | 复制 | 部分 | 待实测 |
+| [豆包工作](doubao-work-setup.md) | MCP 连接器 · 本地电脑模式，手动导入 STDIO 连接器 | 仅观察 | 复制 | 间接 | 待实测 |
+| [OpenCode](opencode-setup.md) | 插件 · 专用插件，关联实例和请求 ID | 允许、拒绝、问答 | 原会话发送 | 直接 | 待实测 |
+| [Factory Droid](droid-setup.md) | 原生 hooks · 优先 .factory/hooks.json，兼容已有 settings.json | 仅观察 | 复制 | 直接 | 待实测 |
+| [Qoder CLI / Qoder CN CLI](qoder-setup.md) | 原生 hooks · 按已安装发行版合并 settings.json，支持 QODERCN_CONFIG_DIR | 允许、拒绝、拒绝理由、计划审查 | 复制 | 直接 | 待实测 |
+| [VS Code Copilot Local](vscode-copilot-setup.md) | 原生 hooks · VS Code 注册的 Local hooks 文件 | 仅观察 | 复制 | 直接 | 待实测 |
+| [CodeBuddy Code CLI](codebuddy-code-setup.md) | 原生 hooks · 用户 settings.json，固定十类观察事件 | 仅观察 | 复制 | 部分 | 待实测 |
+| [WorkBuddy 桌面端](workbuddy-setup.md) | 插件 · 导出后由用户导入并启用观察插件 | 仅观察 | 复制并打开 | 部分 | 待实测 |
+| [Qwen Code](qwen-setup.md) | 原生 hooks · 用户 settings.json，独立的权限与计划入口 | 允许、拒绝、拒绝理由、计划审查 | 复制 | 直接 | 本地实读 |
+| [Kimi Code CLI](kimi-setup.md) | 原生 hooks · 按运行时解析，Node 入口支持 KIMI_CODE_HOME | 仅观察 | 复制 | 直接 | 待实测 |
+| [DeepSeek-TUI / Codewhale](codewhale-setup.md) | 原生 hooks · 仅固定版本 Codewhale 原生 hooks | 仅观察 | 复制 | 部分 | 待实测 |
+| [Kiro CLI V3](kiro-setup.md) | 原生 hooks · 按 2.31.0 的 CLI V3 格式导出观察配置 | 仅观察 | 复制 | 直接 | 待实测 |
+| [Amp](amp-setup.md) | 插件 · TypeScript 观察插件 | 仅观察 | 复制 | 直接 | 待实测 |
+| [Pi](pi-setup.md) | 扩展 · TypeScript 扩展，支持 PI_CODING_AGENT_DIR | 仅观察 | 复制 | 直接 | 本地实读 |
+| [Kilo Code CLI / VS Code](kilo-setup.md) | 插件 · Kilo 专用插件标识及独立会话前缀 | 仅观察 | 复制 | 直接 | 待实测 |
+| [Hermes Agent](hermes-setup.md) | 插件 · 导出 Python 插件，需要用户自行启用 | 仅观察 | 复制 | 直接 | 待实测 |
+| [Aider](aider-setup.md) | 进程通知 · 显式 xisland-aider 包装器，按进程区分 | 仅观察 | 复制 | 直接 | 超时 |
+| [Devin CLI / Desktop](devin-setup.md) | 原生 hooks · 独立配置及 approve / block 决定 | 允许、拒绝 | 复制 | 直接 | 待实测 |
+| [Tabnine CLI](tabnine-setup.md) | 原生 hooks · 旧版 agent/settings.json，毫秒超时 | 仅观察 | 复制 | 部分 | 待实测 |
+| [Sourcegraph Cody](cody-setup.md) | JSON-RPC 代理 · 显式包装 @sourcegraph/cody 5.5.26 的 JSON-RPC stdio | 仅观察 | 复制 | 部分 | 待实测 |
+| [Cline VS Code](cline-setup.md) | 原生 hooks · VS Code 扩展的用户级事件脚本 | 仅观察 | 复制 | 部分 | 待实测 |
+| [GitHub Copilot CLI](copilot-cli-setup.md) | 原生 hooks · 用户级 hooks/xisland.json，支持 COPILOT_HOME | 仅观察 | 复制 | 直接 | 待实测 |
+| [PearAI](pearai-setup.md) | 扩展 · 默认关闭的配套 VS Code 观察扩展 | 仅观察 | 复制 | 部分 | 待实测 |
+| [Zed 外部 Agent](zed-setup.md) | ACP 代理 · 显式选择外部 ACP 包装器 | 仅观察 | 复制 | 直接 | 待实测 |
+| [JetBrains AI Assistant 外部 Agent](jetbrains-ai-setup.md) | ACP 代理 · 显式选择外部 ACP 包装器 | 仅观察 | 复制 | 直接 | 待实测 |
 
 ## 逐项依据与验收
 
@@ -56,7 +57,7 @@
 - **已有证据**　本轮 CLI 2.1.334 从临时目录加载产品生成的配置，实际触发 SessionStart 和 SessionEnd，桥接和会话管理器匹配到同一会话。2.3.7 曾收到真实任务，最终回复超时。
 - **限制**　初始化不含模型或工具。历史 2.1.234 本地模拟模型只验证了部分读操作和拒绝。
 - **下一步**　在隔离项目发起一次只读调用，再分别核对带理由拒绝、单题问答和计划决定。
-- **回归**　`ClaudeLifecycleIdentityTests`、`ClaudePlanReviewTests`、`DIBridgeQuestionResponseTests`、`NativeTurnEndedTests`、`PermissionQueueTests`
+- **回归**　`QuickReplyTests`、`QuickReplyTransportTests`、`ClaudeLifecycleIdentityTests`、`ClaudePlanReviewTests`、`DIBridgeQuestionResponseTests`、`NativeTurnEndedTests`、`PermissionQueueTests`
 
 ### Codex CLI / 桌面核心
 
@@ -66,7 +67,7 @@ PermissionRequest 与 PreToolUse 使用不同响应。允许或拒绝可决定�
 - **已有证据**　本轮 CLI 0.177.3 在隔离目录发现 12 条命令，0 条受信任。合成审批通过真实桥接进程、SocketServer 与 SessionManager 往返，覆盖批准、带理由拒绝、交回和错目录回退。2.3.7 曾在用户确认后收到真实 CLI 回显。
 - **限制**　未改用户信任，未验证真实 Codex 消费这三种决定。桌面端未单独验收。
 - **下一步**　人工核对信任后，触发无副作用的需确认操作，分别验证允许、带理由拒绝、交回和断连。
-- **回归**　`CodexHookTrustProbeTests`、`CodexLifecycleStateTests`、`CodexLifecycleIdentityTests`、`DIBridgeQuestionResponseTests`、`PermissionQueueTests`
+- **回归**　`QuickReplyTests`、`QuickReplyTransportTests`、`CodexHookTrustProbeTests`、`CodexLifecycleStateTests`、`CodexLifecycleIdentityTests`、`DIBridgeQuestionResponseTests`、`PermissionQueueTests`
 
 ### Gemini CLI
 
@@ -126,7 +127,7 @@ CN 的配置参考列出六类项目事件。国际版同名页面未取得可�
 - **已有证据**　历史 1.19.3 使用隔离本地模拟模型，验证了原生权限和部分问答。
 - **限制**　历史模拟模型不能证明当前实例、远端服务或所有插件版本。
 - **下一步**　在新实例逐项复测允许、拒绝和问答，检查原生端已处理时能否撤卡。
-- **回归**　`OpenCodePluginConfigurationTests`、`OpenCodeHookAdapterTests`
+- **回归**　`QuickReplyTests`、`QuickReplyTransportTests`、`OpenCodePluginConfigurationTests`、`OpenCodeHookAdapterTests`
 
 ### Factory Droid
 

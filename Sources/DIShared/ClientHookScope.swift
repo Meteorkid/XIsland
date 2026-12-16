@@ -19,11 +19,11 @@ public struct ClientHookScope: Sendable {
         case "pi": relative = ".pi/agent"
         default: return nil
         }
-        let standard = home.appendingPathComponent(relative, isDirectory: true).standardizedFileURL
+        let standard = Self.normalizedDirectory(home.appendingPathComponent(relative, isDirectory: true))
         let raw = environment[key] ?? ""
         if !raw.isEmpty {
             guard raw.hasPrefix("/"), !raw.utf8.contains(0) else { return nil }
-            directory = URL(fileURLWithPath: raw, isDirectory: true).standardizedFileURL
+            directory = Self.normalizedDirectory(URL(fileURLWithPath: raw, isDirectory: true))
             guard directory.path != "/" else { return nil }
         } else {
             directory = standard
@@ -45,6 +45,17 @@ public struct ClientHookScope: Sendable {
             mcpFile = nil
             mcpIdentifier = nil
         }
+    }
+
+    /// macOS 对尚不存在的 /private/tmp/… 保留 /private，创建后却可能省略它。
+    /// 只规范化已存在的系统目录，避免首次接入前后的同一个配置目录得到不同摘要。
+    private static func normalizedDirectory(_ url: URL) -> URL {
+        let path = url.standardized
+        let parts = path.pathComponents
+        guard parts.count >= 3, parts[1] == "private" else { return path }
+        let root = URL(fileURLWithPath: "/private", isDirectory: true)
+            .appendingPathComponent(parts[2], isDirectory: true).standardizedFileURL
+        return parts.dropFirst(3).reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
     }
 
     private static let current: [String: ClientHookScope] = {

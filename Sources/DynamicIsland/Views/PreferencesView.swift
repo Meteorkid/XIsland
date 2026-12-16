@@ -351,6 +351,8 @@ struct PreferencesView: View {
                         Toggle("", isOn: $taskAttentionEnabled).labelsHidden()
                     }
                     dividerLine
+                    QuickReplySettingsView()
+                    dividerLine
                     settingRow(L10n.approvalContextMap, id: ApprovalContextMapSettings.enabledKey,
                                description: L10n.approvalContextMapDescription) {
                         Toggle("", isOn: $approvalContextMapEnabled)

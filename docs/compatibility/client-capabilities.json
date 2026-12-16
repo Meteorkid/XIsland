@@ -1,12 +1,13 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-12-13",
-  "baseVersion": "2.4.1",
+  "checkedAt": "2026-12-16",
+  "baseVersion": "2.4.2",
   "platform": "macOS",
-  "scope": "X Island 2.4.1。仅核对当前启用的 30 款客户端。GLM 是模型来源，历史停用来源单列在旧基线。",
+  "scope": "基于 2.4.2 的 30 款客户端。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源，历史停用来源单列在旧基线。",
   "clients": [
     {
       "id": "claude_code",
+      "followUp": "session",
       "client": "Claude Code CLI",
       "guide": "claude-code-setup.md",
       "sourceScope": "direct",
@@ -41,6 +42,8 @@
         "plan"
       ],
       "suites": [
+        "QuickReplyTests",
+        "QuickReplyTransportTests",
         "ClaudeLifecycleIdentityTests",
         "ClaudePlanReviewTests",
         "DIBridgeQuestionResponseTests",
@@ -56,6 +59,7 @@
     },
     {
       "id": "codex",
+      "followUp": "session",
       "client": "Codex CLI / 桌面核心",
       "guide": "codex-setup.md",
       "sourceScope": "direct",
@@ -86,6 +90,8 @@
         "defer"
       ],
       "suites": [
+        "QuickReplyTests",
+        "QuickReplyTransportTests",
         "CodexHookTrustProbeTests",
         "CodexLifecycleStateTests",
         "CodexLifecycleIdentityTests",
@@ -101,6 +107,7 @@
     },
     {
       "id": "gemini_cli",
+      "followUp": "copy",
       "client": "Gemini CLI",
       "guide": "gemini-cli-setup.md",
       "sourceScope": "direct",
@@ -134,6 +141,7 @@
     },
     {
       "id": "antigravity",
+      "followUp": "copy",
       "client": "Antigravity App / CLI / IDE",
       "guide": "antigravity-setup.md",
       "sourceScope": "direct",
@@ -163,6 +171,7 @@
     },
     {
       "id": "cursor",
+      "followUp": "handoff",
       "client": "Cursor CLI / IDE",
       "guide": "cursor-setup.md",
       "sourceScope": "partial",
@@ -202,6 +211,7 @@
     },
     {
       "id": "trae",
+      "followUp": "copy",
       "client": "TRAE CN / 国际版",
       "guide": "../integrations/trae-hooks.md",
       "sourceScope": "partial",
@@ -233,6 +243,7 @@
     },
     {
       "id": "doubao_work",
+      "followUp": "copy",
       "client": "豆包工作",
       "guide": "doubao-work-setup.md",
       "sourceScope": "indirect",
@@ -262,6 +273,7 @@
     },
     {
       "id": "opencode",
+      "followUp": "session",
       "client": "OpenCode",
       "guide": "opencode-setup.md",
       "sourceScope": "direct",
@@ -289,6 +301,8 @@
         "question"
       ],
       "suites": [
+        "QuickReplyTests",
+        "QuickReplyTransportTests",
         "OpenCodePluginConfigurationTests",
         "OpenCodeHookAdapterTests"
       ],
@@ -301,6 +315,7 @@
     },
     {
       "id": "droid",
+      "followUp": "copy",
       "client": "Factory Droid",
       "guide": "droid-setup.md",
       "sourceScope": "direct",
@@ -335,6 +350,7 @@
     },
     {
       "id": "qoder",
+      "followUp": "copy",
       "client": "Qoder CLI / Qoder CN CLI",
       "guide": "qoder-setup.md",
       "sourceScope": "direct",
@@ -379,6 +395,7 @@
     },
     {
       "id": "copilot",
+      "followUp": "copy",
       "client": "VS Code Copilot Local",
       "guide": "vscode-copilot-setup.md",
       "sourceScope": "direct",
@@ -412,6 +429,7 @@
     },
     {
       "id": "code_buddy",
+      "followUp": "copy",
       "client": "CodeBuddy Code CLI",
       "guide": "codebuddy-code-setup.md",
       "sourceScope": "partial",
@@ -446,6 +464,7 @@
     },
     {
       "id": "workbuddy",
+      "followUp": "handoff",
       "client": "WorkBuddy 桌面端",
       "guide": "workbuddy-setup.md",
       "sourceScope": "partial",
@@ -483,6 +502,7 @@
     },
     {
       "id": "qwen",
+      "followUp": "copy",
       "client": "Qwen Code",
       "guide": "qwen-setup.md",
       "sourceScope": "direct",
@@ -526,6 +546,7 @@
     },
     {
       "id": "kimi",
+      "followUp": "copy",
       "client": "Kimi Code CLI",
       "guide": "kimi-setup.md",
       "sourceScope": "direct",
@@ -573,6 +594,7 @@
     },
     {
       "id": "deepseek",
+      "followUp": "copy",
       "client": "DeepSeek-TUI / Codewhale",
       "guide": "codewhale-setup.md",
       "sourceScope": "partial",
@@ -611,6 +633,7 @@
     },
     {
       "id": "kiro",
+      "followUp": "copy",
       "client": "Kiro CLI V3",
       "guide": "kiro-setup.md",
       "sourceScope": "direct",
@@ -643,6 +666,7 @@
     },
     {
       "id": "amp",
+      "followUp": "copy",
       "client": "Amp",
       "guide": "amp-setup.md",
       "sourceScope": "direct",
@@ -671,6 +695,7 @@
     },
     {
       "id": "pi",
+      "followUp": "copy",
       "client": "Pi",
       "guide": "pi-setup.md",
       "sourceScope": "direct",
@@ -704,6 +729,7 @@
     },
     {
       "id": "kilo_code",
+      "followUp": "copy",
       "client": "Kilo Code CLI / VS Code",
       "guide": "kilo-setup.md",
       "sourceScope": "direct",
@@ -736,6 +762,7 @@
     },
     {
       "id": "hermes",
+      "followUp": "copy",
       "client": "Hermes Agent",
       "guide": "hermes-setup.md",
       "sourceScope": "direct",
@@ -765,6 +792,7 @@
     },
     {
       "id": "aider",
+      "followUp": "copy",
       "client": "Aider",
       "guide": "aider-setup.md",
       "sourceScope": "direct",
@@ -791,6 +819,7 @@
     },
     {
       "id": "devin",
+      "followUp": "copy",
       "client": "Devin CLI / Desktop",
       "guide": "devin-setup.md",
       "sourceScope": "direct",
@@ -826,6 +855,7 @@
     },
     {
       "id": "tabnine",
+      "followUp": "copy",
       "client": "Tabnine CLI",
       "guide": "tabnine-setup.md",
       "sourceScope": "partial",
@@ -859,6 +889,7 @@
     },
     {
       "id": "cody",
+      "followUp": "copy",
       "client": "Sourcegraph Cody",
       "guide": "cody-setup.md",
       "sourceScope": "partial",
@@ -888,6 +919,7 @@
     },
     {
       "id": "cline",
+      "followUp": "copy",
       "client": "Cline VS Code",
       "guide": "cline-setup.md",
       "sourceScope": "partial",
@@ -917,6 +949,7 @@
     },
     {
       "id": "copilot_cli",
+      "followUp": "copy",
       "client": "GitHub Copilot CLI",
       "guide": "copilot-cli-setup.md",
       "sourceScope": "direct",
@@ -952,6 +985,7 @@
     },
     {
       "id": "pearai",
+      "followUp": "copy",
       "client": "PearAI",
       "guide": "pearai-setup.md",
       "sourceScope": "partial",
@@ -983,6 +1017,7 @@
     },
     {
       "id": "zed",
+      "followUp": "copy",
       "client": "Zed 外部 Agent",
       "guide": "zed-setup.md",
       "sourceScope": "direct",
@@ -1013,6 +1048,7 @@
     },
     {
       "id": "jetbrains_ai",
+      "followUp": "copy",
       "client": "JetBrains AI Assistant 外部 Agent",
       "guide": "jetbrains-ai-setup.md",
       "sourceScope": "direct",

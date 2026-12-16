@@ -43,7 +43,7 @@ final class TaskAttentionEventTests: XCTestCase {
         case .permission: manager.handlePermissionRequest(value, respond: { _ in })
         case .question: manager.handleQuestionRequest(value, respond: { _ in })
         case .planReview: manager.handlePlanReview(value, respond: { _, _ in })
-        case .completion: manager.handleMessage(value)
+        case .completion, .replyAvailable: manager.handleMessage(value)
         }
     }
 

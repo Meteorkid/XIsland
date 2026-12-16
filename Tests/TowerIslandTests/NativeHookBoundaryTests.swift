@@ -5,6 +5,22 @@ import DIShared
 
 @MainActor
 final class NativeHookBoundaryTests: XCTestCase {
+    func testCreatingAProfileAfterLaunchDoesNotChangeItsScope() throws {
+        let home = URL(fileURLWithPath: "/private/tmp/xi-profile-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        for (agent, key) in ClientHookScope.variables {
+            let directory = home.appendingPathComponent("custom/\(key)", isDirectory: true)
+            let before = try XCTUnwrap(ClientHookScope(agent: agent, home: home, environment: [key: directory.path]))
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for path in [directory.path, directory.standardizedFileURL.path] {
+                let after = try XCTUnwrap(ClientHookScope(agent: agent, home: home, environment: [key: path]))
+                XCTAssertEqual(before.identifier, after.identifier)
+                XCTAssertEqual(before.mcpIdentifier, after.mcpIdentifier)
+                XCTAssertEqual(before.directory.path, after.directory.path)
+            }
+        }
+    }
+
     func testForeignProfileCannotConfirmCurrentInstallationOrDeliverAnApproval() throws {
         for agent in [AgentType.codex, .claudeCode, .pi] {
             let key = try XCTUnwrap(ClientHookScope.variables[agent.rawValue])

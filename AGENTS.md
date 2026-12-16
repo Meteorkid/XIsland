@@ -52,3 +52,5 @@ swift test --filter IntegrationSetupRenderTests
 - `SessionManager` 根据统一消息维护会话，工具前后事件优先用原生调用标识配对。
 - 合成回调可验证协议和桥接。原生验收另记客户端版本、操作和接收结果。
 - 测试使用独立偏好、临时配置及私有 socket，避免更改用户会话库。
+- 续聊须在清除当前回合前核对原生身份。仅凭前台窗口、历史 ID、进程退出或 socket 写入成功不能判定回复已送达。
+- 配置目录在首次创建前后必须有相同的作用域标识，覆盖 macOS 的 /private/tmp 与 /tmp 两种路径。

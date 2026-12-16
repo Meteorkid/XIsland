@@ -163,6 +163,7 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 - [复制给 LLM：接入配置提示库](llm-setup-prompts.md)
 - [Aider 与 Codewhale 的共享背景](aider-codewhale-usage.md)
 - [外部 ACP 条目生成与还原](acp-setup.md)
+- [快捷回复与原会话续聊（未发布）](quick-reply.md)
 - [审批任务图 MCP](approval-graph-mcp.md)
 - [Amazon Q 旧 CLI 历史说明](amazonq-setup.md) · [Continue 历史说明](continue-setup.md)
 

@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs/compatibility"
 INDEX = DOCS / "client-capabilities.json"
 REPORT = INDEX.with_suffix(".md")
+FOLLOW_UP = {"session": "原会话发送", "handoff": "复制并打开", "copy": "复制"}
 ACTIONS = {
     "allow": "允许", "deny": "拒绝", "reason": "拒绝理由", "defer": "交回原生",
     "edit": "修改参数", "sessionRule": "本会话规则", "interrupt": "结束本轮",
@@ -44,6 +45,7 @@ def validate(rows, test_log):
         check(row["sources"] and all(urlsplit(u).scheme == "https" and urlsplit(u).hostname
                                      for u in row["sources"]), f"{name} 缺少公开资料")
         check(row["channel"] in CHANNELS, f"{name} 缺少接入通道")
+        check(row.get("followUp") in FOLLOW_UP, f"{name} 缺少快捷回复能力")
         check(row["signals"] and (DOCS / row["guide"]).is_file(), f"{name} 缺事件或独立指南")
         check(row["complete"] is False and row["currentNative"] in NATIVE, f"{name} 验收范围不明确")
         check(row["sourceScope"] in SCOPE and set(row["decisions"]) <= ACTIONS.keys(), f"{name} 协议不明确")
@@ -65,17 +67,18 @@ def render(data):
         "- **公开依据**按覆盖程度区分。直接表示官方文档或源码说明了使用的接口。部分表示只覆盖某版、某一端或部分字段。间接表示只找到平台或标准协议，缺少客户端专属事件合同。",
         "- **本轮原生**记录当前证据。仅版本表示只调用版本或帮助命令。仅发现表示客户端已列出配置。仅生命周期表示收到了真实的开始、结束事件。本地实读表示客户端用本机固定响应执行了真实文件读取。待信任、超时、待实测都没有通过本轮活动验收。",
         "- **岛上操作**表示已有代码和回归用例。原客户端仍可能要求确认。仅观察包括只显示等待状态的入口。",
+        "- **[快捷回复](quick-reply.md)** 列出当前源码支持的最高能力。直发需要当前会话的有效回执通道。缺少通道时只提供复制或精确跳转。本轮原生一栏仍指活动验收，续聊证据见快捷回复说明。",
         "- 「已接入」要求收到匹配当前接入定义的活动。安装、写文件、导出插件、信任命令各自只证明一个步骤。没有一项据此认定为全版本、全功能兼容。",
         "",
         "[本轮验证记录](validation-2026-12-13.md) · [机器可读清单](client-capabilities.json) · [历史接入记录](README.md)",
         "",
-        "| 客户端与指南 | 接入方式 | 岛上操作 | 公开依据 | 本轮原生 |",
-        "| --- | --- | --- | --- | --- |",
+        "| 客户端与指南 | 接入方式 | 岛上操作 | 快捷回复 | 公开依据 | 本轮原生 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     for row in rows:
         actions = "、".join(ACTIONS[action] for action in row["decisions"]) or "仅观察"
         lines.append(f'| [{row["client"]}]({row["guide"]}) | {CHANNELS[row["channel"]]} · {row["route"]} | {actions} | '
-                     f'{SCOPE[row["sourceScope"]]} | {NATIVE[row["currentNative"]]} |')
+                     f'{FOLLOW_UP[row["followUp"]]} | {SCOPE[row["sourceScope"]]} | {NATIVE[row["currentNative"]]} |')
     lines += ["", "## 逐项依据与验收", "",
               "信号列出 X Island 实际配置的事件或插件与包装器的代表性消息。多运行时按各自的指南拆分。", ""]
     for row in rows:

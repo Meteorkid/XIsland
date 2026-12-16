@@ -67,6 +67,7 @@ struct NotchContentView: View {
     @AppStorage("taskAttentionEnabled") private var taskAttentionEnabled = true
     @AppStorage(ApprovalContextMapSettings.enabledKey) private var approvalContextMapEnabled = true
     @AppStorage(TaskAttentionSettings.onCompletionKey) private var taskAttentionOnCompletion = true
+    @AppStorage(TaskAttentionSettings.quickReplyKey, store: AppPreferences.defaults) private var quickReplyOnCompletion = true
     @AppStorage(TaskAttentionSettings.onInteractionKey) private var taskAttentionOnInteraction = true
     @AppStorage(TaskAttentionSettings.forceAcrossSpacesKey) private var taskAttentionAcrossSpaces = false
     @AppStorage("autoHideWhenNoActiveSessions") private var autoHideWhenNoActiveSessions = false
@@ -155,7 +156,7 @@ struct NotchContentView: View {
             visibleSessionCount: manager.filteredSessions.count,
             panelMaxHeight: panelMaxHeight,
             activityLogExpanded: activityLogExpanded,
-            perSessionHeight: cardHeightEstimate
+            perSessionHeight: cardHeightEstimate, showsReply: manager.quickReply.selected != nil
         )
     }
 
@@ -634,7 +635,7 @@ struct NotchContentView: View {
                     let generation = collapseGeneration
                     let windowGeneration = notchWindow?.handoffState.generation
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        if manager.visibleSessions.isEmpty, generation == collapseGeneration,
+                        if manager.visibleSessions.isEmpty, !manager.quickReply.protectsPanel, generation == collapseGeneration,
                            let window = notchWindow, windowGeneration == window.handoffState.generation,
                            !window.isSwitchingApps, window.handoffState.pendingPreparation == nil {
                             window.orderOut(nil)
@@ -689,7 +690,7 @@ struct NotchContentView: View {
                   let event = notification.userInfo?["event"] as? TaskAttentionEvent,
                   manager.isCurrentTaskAttention(event) else { return }
             // 完成提醒不打开详情；并行审批到达时仍优先保留真实交互面板。
-            guard event.kind != .completion || manager.hasInteraction else { return }
+            guard !event.kind.isPassive || manager.hasInteraction else { return }
             cancelAutoCollapse()
             if manager.hasInteraction {
                 autoExpandForInteraction()
@@ -700,12 +701,24 @@ struct NotchContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .xislandRequestExpand)) { note in
             guard let window = notchWindow, note.object as AnyObject? === window else { return }
+            let event = note.userInfo?["event"] as? TaskAttentionEvent
+            if let event, event.kind.isPassive {
+                guard manager.isCurrentTaskAttention(event), !manager.hasInteraction,
+                      !manager.quickReply.protectsPanel else { return }
+                if quickReplyOnCompletion, let session = manager.sessionForNavigation(event.sessionID) {
+                    manager.quickReply.present(session, automatic: true)
+                }
+            }
             // 提醒类事件要求用户立刻看到完整面板，而不是只显示一个提示药丸。
             requestAttentionExpansion()
             // 完成不是必须立刻处理的事项：停留几秒后自动收起，避免面板一直挡着。
-            if let event = note.userInfo?["event"] as? TaskAttentionEvent, event.kind == .completion {
+            if event?.kind.isPassive == true {
                 scheduleAttentionAutoCollapse()
             }
+        }
+        .onChange(of: manager.quickReply.protectsPanel) { _, editing in
+            cancelAutoCollapse()
+            if editing { cancelAttentionAutoCollapse() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .xislandScrollDown)) { _ in
             let now = Date()
@@ -773,6 +786,8 @@ struct NotchContentView: View {
         .onChange(of: manager.hasInteraction) { _, hasInteraction in
             if hasInteraction {
                 cancelAutoCollapse()
+                cancelAttentionAutoCollapse()
+                if !manager.quickReply.protectsPanel { manager.quickReply.dismiss() }
                 if collapseAnimating {
                     let generation = collapseGeneration
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -919,7 +934,7 @@ struct NotchContentView: View {
     }
 
     private func handleAttentionTimeout() {
-        guard state != .collapsed else { return }
+        guard state != .collapsed, !manager.quickReply.protectsPanel, !manager.protectsInteraction else { return }
         // 展开/收起动画尚未结束时只重试判定，不重置保持窗口。
         if expandPending || collapseAnimating {
             let work = DispatchWorkItem { self.handleAttentionTimeout() }
@@ -1005,6 +1020,7 @@ struct NotchContentView: View {
             notchWindow?.cancelIslandSwitchPreview()
             return
         }
+        manager.quickReply.dismiss()
         notchWindow?.isCollapsedPreviewReady = false
         EnergyGovernor.shared.notePanelExpanded(false)
         cancelAutoCollapse()
@@ -1117,7 +1133,7 @@ struct NotchContentView: View {
             panelWidth: panelWidth,
             panelMaxHeight: panelMaxHeight,
             activityLogExpanded: activityLogExpanded,
-            perSessionHeight: cardHeightEstimate
+            perSessionHeight: cardHeightEstimate, showsReply: manager.quickReply.selected != nil
         )
     }
 
@@ -1138,7 +1154,7 @@ struct NotchContentView: View {
             switch state {
             case .expanded, .permission, .question, .planReview:
                 // Agent Flow 区域仅在普通展开态显示，避免与 question/permission/planReview 内联卡片冲突
-                if case .expanded = state {
+                if case .expanded = state, manager.quickReply.selected == nil {
                     AgentFlowRegion(
                         projects: agentFlowProjects,
                         onJump: {
@@ -1152,7 +1168,12 @@ struct NotchContentView: View {
                     // 跳转后保持面板打开——鼠标仍在面板上，auto-collapse 会在鼠标移出时自然触发
                 })
 
-                if activityLogExpanded {
+                if let session = manager.quickReply.selected {
+                    QuickReplyComposer(session: session, onDelivered: collapse)
+                        .id(manager.quickReply.presentation)
+                        .frame(height: IslandSizeCalculator.replyHeight)
+                        .layoutPriority(1)
+                } else if activityLogExpanded {
                     activityLogContent
                 }
 
@@ -1160,7 +1181,7 @@ struct NotchContentView: View {
                 EmptyView()
             }
 
-            if case .expanded = state, !quotaTracker.quotas.isEmpty {
+            if case .expanded = state, manager.quickReply.selected == nil, !quotaTracker.quotas.isEmpty {
                 quotaPills
             }
         }
@@ -1430,7 +1451,7 @@ struct NotchContentView: View {
         }
         let delay = ExpandedAutoCollapsePolicy.delay(
             state: state,
-            protectsInteraction: manager.protectsInteraction || expandPending || collapseAnimating,
+            protectsInteraction: manager.protectsInteraction || manager.quickReply.protectsPanel || expandPending || collapseAnimating,
             isEnabled: autoCollapseEnabled,
             configuredDelay: pointerExitCollapseDelay
         )

@@ -415,6 +415,45 @@ final class NotchContentHandoffTests: XCTestCase {
         XCTAssertFalse(fixture.window.isVisible)
     }
 
+    func testCompletionExpansionMountsQuickReplyAndDoesNotStealDraftOrMarkRead() async throws {
+        let fixture = try makeFixture(sessions: [])
+        defer { fixture.close() }
+        enableAttentionForTest()
+        let mounted = expectation(description: "挂载完成提醒面板")
+        fixture.window.beginInboundHandoff { generation in
+            fixture.window.showPreparedHandoff(generation: generation)
+            mounted.fulfill()
+        }
+        try fixture.mount()
+        await fulfillment(of: [mounted], timeout: 1)
+        await pump(fixture, for: 0.08)
+        var events: [TaskAttentionEvent] = []
+        fixture.manager.onTaskAttention = { events.append($0) }
+        for id in ["first", "second"] {
+            var start = attentionMessage(.sessionStart)
+            start.sessionId = id
+            var end = attentionMessage(.sessionEnd)
+            end.sessionId = id
+            fixture.manager.handleMessage(start)
+            fixture.manager.handleMessage(end)
+            let event = try XCTUnwrap(events.last)
+            NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window,
+                                             userInfo: ["event": event])
+            await pump(fixture, for: 0.38)
+            let reply = fixture.manager.quickReply
+            XCTAssertEqual(fixture.window.islandState, .expanded)
+            XCTAssertEqual(reply.selected?.id, "first")
+            XCTAssertNil(reply.focusRequest)
+            XCTAssertFalse(fixture.window.firstResponder is QuickReplyTextView)
+            XCTAssertTrue(try XCTUnwrap(fixture.manager.sessionForNavigation(id)).completionNeedsReview)
+            if id == "first" { reply.draft = "保持在第一条" }
+            XCTAssertEqual(reply.draft, "保持在第一条")
+        }
+        await pump(fixture, for: 6.2)
+        XCTAssertEqual(fixture.window.islandState, .expanded)
+        XCTAssertEqual(fixture.manager.quickReply.draft, "保持在第一条")
+    }
+
     func testObservedWaitingAttentionOpensOverviewWithoutLocalApprovalControls() async throws {
         let fixture = try makeFixture(sessions: [])
         defer { fixture.close() }

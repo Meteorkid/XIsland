@@ -127,6 +127,10 @@ struct GitCheckpoint: Identifiable, Sendable {
 @Observable
 final class AgentSession: Identifiable {
     let id: String
+    /// 不入库。恢复历史、重建同名会话时不能继承旧目标或未发送正文。
+    let replyIdentity = UUID()
+    var quickReplyTarget: QuickReplyTarget?
+    var acceptedReplyID: UUID?
     /// May be updated when bridging both Cursor and Claude hooks for the same logical session (mirrored id suffix).
     var agentType: AgentType
     let startTime: Date

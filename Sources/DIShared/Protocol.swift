@@ -248,6 +248,8 @@ public struct DIMessage: Codable, Sendable {
     public var integrationFingerprint: String?
     /// 非默认客户端配置目录的摘要。独立于 MCP 命令指纹，也不是信任凭据。
     public var clientScopeID: String?
+    /// 仅用于本次在线会话的续聊。正文只允许从岛返回给等待中的原生插件。
+    public var quickReply: DIQuickReply?
     public var approvalGraphRequest: ApprovalGraphRequest?
     public var approvalGraphResponse: ApprovalGraphResponsePayload?
 

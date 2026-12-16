@@ -88,6 +88,14 @@ struct DIBridge {
             stdinData: stdinData
         )
 
+        // App Server 的 thread/resume 可能先触发 SessionStart。只有实际提交的新提示
+        // 才能推进这个回合，否则预检本身就会让回复框误判目标已更新。
+        if agentType == "codex", let id = ProcessInfo.processInfo.environment["X_ISLAND_RESUMING_CODEX_THREAD"],
+           isReplyResume(session: sessionId, expected: id, payload: stdinData) {
+            print("{}")
+            exit(0)
+        }
+
         dumpStdin(hook: hookType, data: stdinData)
 
         var message: DIMessage
@@ -100,6 +108,10 @@ struct DIBridge {
             exit(agentType == "workbuddy" ? 0 : 1)
         }
         message.agentType = agentType
+        if args["session"] == nil, ProcessInfo.processInfo.environment["DI_SESSION_ID"] == nil,
+           args["adapter"] == nil {
+            message.quickReply = resumableTarget(message, payload: stdinData)
+        }
         ClientHookScope.stamp(&message)
         enrichProcessContext(&message)
 
@@ -127,6 +139,22 @@ struct DIBridge {
             exit(agentType == "workbuddy" ? 0 : 1)
         }
         shutdown(fd, SHUT_WR)
+
+        if let reply = message.quickReply, reply.kind != .offer {
+            // 等接收端完成对 di-bridge 可执行文件的核对，避免短命 hook 已退出。
+            _ = readFramedMessage(fd, timeoutSeconds: 0.5)
+        }
+        if let offer = message.quickReply, offer.kind == .offer {
+            // 和原插件共用一次连接。没有匹配的回复就结束，不能走审批的默认决策。
+            let response = receiveResponse(fd)
+            close(fd)
+            guard let response, response.sessionId == message.sessionId,
+                  let reply = response.quickReply, reply.kind == .submit, reply.nativeID == offer.nativeID,
+                  reply.requestID == offer.requestID, let text = reply.text, DIQuickReply.validText(text) else { exit(1) }
+            let output = try? JSONEncoder().encode(reply)
+            if let output { FileHandle.standardOutput.write(output) }
+            exit(output == nil ? 1 : 0)
+        }
 
         if isInteractive {
             dumpStdin(hook: "AWAIT_RESPONSE", data: ["type": message.type.rawValue, "fd": "\(fd)"])
@@ -228,6 +256,26 @@ struct DIBridge {
     }
 
     /// 解析会话标识：命令行参数 > 环境变量 > stdin 里的原生会话 ID > 稳定哈希。
+    static func isReplyResume(session: String, expected: String, payload: [String: Any]?) -> Bool {
+        UUID(uuidString: expected) != nil && session == "codex-" + expected
+            && payload?["session_id"] as? String == expected && payload?["hook_event_name"] as? String == "SessionStart"
+            && (payload?["prompt"] as? String ?? "").isEmpty
+    }
+
+    /// 手动 --session、环境覆盖、镜像 ID 和哈希兜底均不能证明原客户端支持续聊。
+    static func resumableTarget(_ message: DIMessage, payload: [String: Any]?) -> DIQuickReply? {
+        guard let agent = message.agentType, ["claude_code", "codex"].contains(agent),
+              let event = payload?["hook_event_name"] as? String,
+              (event == "Stop" && message.type == .statusUpdate && message.nativeEvent == event)
+                || (event == "SessionEnd" && message.type == .sessionEnd),
+              payload?["agent_id"] == nil, payload?["parent_session_id"] == nil, message.nativeAgentId == nil,
+              let id = payload?["session_id"] as? String, UUID(uuidString: id) != nil,
+              message.sessionId == "\(agent)-\(id)",
+              let cwd = payload?["cwd"] as? String, cwd.hasPrefix("/"), cwd == message.workingDir
+        else { return nil }
+        return DIQuickReply(.resumable, nativeID: id)
+    }
+
     private static func resolveSessionId(
         agentType: String,
         explicitSession: String?,

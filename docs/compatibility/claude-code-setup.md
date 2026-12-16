@@ -4,6 +4,8 @@
 
 桥接程序缺失时，先按[桥接排查说明](README.md#桥接程序缺失时)确认是否已准备。
 
+当前开发版增加了[原会话快捷回复](quick-reply.md)。本机 Claude Code CLI 需要能在当前项目中恢复对应的会话 UUID，配置目录与上报时一致。收到回显前请勿重复发送。临时配置目录下的两轮本地固定响应已验证，真实账号和交互式终端显示仍需确认。
+
 本指南适用于 macOS 上的本地 Claude Code CLI 和 X Island 2.3.7。接入使用 Claude Code 用户级 hooks，可以显示会话与工具活动。权限请求、问答和计划审查的覆盖范围见兼容性总览。 [X Island 2.3.7 发行说明](https://github.com/Meteorkid/XIsland/releases/tag/v2.3.7) · [兼容性总览](README.md#交互回传边界)
 
 ## 1. 准备配置

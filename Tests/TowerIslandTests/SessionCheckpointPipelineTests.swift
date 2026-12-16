@@ -53,6 +53,55 @@ final class SessionCheckpointPipelineTests: XCTestCase {
         XCTAssertEqual(try persistence.restoreSession(sessionId: start.sessionId)?.prompt, start.prompt)
     }
 
+    func testQueuedPromptOrApprovalBlocksQuickReplyBeforeBackgroundCommit() async throws {
+        for type in [DIMessageType.sessionStart, .permissionRequest, .question, .planReview] {
+            let entered = expectation(description: "等待前一笔后台保存")
+            let gate = CheckpointCommitGate(entered: entered)
+            defer { gate.release() }
+            let manager = manager(beforeCommit: { try gate.waitForRelease() })
+            let id = UUID().uuidString
+            let chat = AgentSession(id: "claude_code-" + id, agentType: .claudeCode, workingDirectory: "/tmp/fixture")
+            chat.status = .completionUnconfirmed
+            var stop = message(.statusUpdate, id: chat.id)
+            stop.nativeEvent = "Stop"
+            stop.workingDir = chat.workingDirectory
+            stop.observedState = "completionUnconfirmed"
+            stop.quickReply = DIQuickReply(.resumable, nativeID: id)
+            ClientHookScope.stamp(&stop)
+            chat.quickReplyTarget = try XCTUnwrap(QuickReplyTarget(stop, session: chat))
+            manager.sessions = [chat]
+            let editor = manager.quickReply
+            editor.present(chat)
+            editor.draft = "只发到原轮次"
+            var unrelated = message(.sessionStart)
+            unrelated.prompt = "other"
+            manager.handleMessage(unrelated)
+            await fulfillment(of: [entered], timeout: 5)
+            let submit = await editor.submit(in: manager) { _, _, current in
+                XCTAssertTrue(current(), "无关会话的保存不应影响发送")
+                var incoming = self.message(type, id: chat.id)
+                incoming.prompt = "new turn"
+                incoming.tool = "Read"
+                incoming.questionText = "Which?"
+                incoming.options = ["A", "B"]
+                incoming.planMarkdown = "Plan"
+                switch type {
+                case .permissionRequest: manager.handlePermissionRequest(incoming, respond: { _ in })
+                case .question: manager.handleQuestionRequest(incoming, respond: { _ in })
+                case .planReview: manager.handlePlanReview(incoming, respond: { _, _ in })
+                default: manager.handleMessage(incoming)
+                }
+                XCTAssertFalse(current(), "排队事件必须立即让写前核对失败")
+                return .changed
+            }
+            XCTAssertFalse(submit)
+            _ = await editor.submit(in: manager) { _,_,_ in XCTFail("队列未清空前不应启动客户端"); return .changed }
+            XCTAssertEqual(editor.draft, "只发到原轮次")
+            gate.release()
+            _ = await manager.drainPersistenceOperations()
+        }
+    }
+
     func testMessageReceiptWaitsForActualBackgroundCommit() async throws {
         let entered = expectation(description: "Background checkpoint reached commit")
         let gate = CheckpointCommitGate(entered: entered)

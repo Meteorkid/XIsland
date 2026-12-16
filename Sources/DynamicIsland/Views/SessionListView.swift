@@ -276,8 +276,8 @@ struct SessionCardView: View {
                 }
             }
 
-            // 底部操作行：摘要展开/收起（左）+ 继续下一步。
-            if showsContinueBadge || canExpandRecap {
+            // 回复按钮只打开草稿，不触发跳转、粘贴或发送。
+            if showsReplyButton || canExpandRecap {
                 Divider()
                     .background(IslandStyle.divider(for: themeManager.resolvedScheme).opacity(IslandStyle.dividerOpacity(for: themeManager.resolvedScheme)))
                     .padding(.horizontal, 12)
@@ -304,12 +304,12 @@ struct SessionCardView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    if showsContinueBadge {
+                    if showsReplyButton {
                         let scheme = themeManager.resolvedScheme
                         Button {
-                            jumpState.requestContinue(session, manager: manager)
+                            manager.quickReply.present(session)
                         } label: {
-                            Label(L10n.continueNextStep, systemImage: "arrow.right.circle.fill")
+                            Label(ReplyCopy.reply, systemImage: "arrowshape.turn.up.left.fill")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(IslandStyle.accent(for: scheme))
                                 .padding(.horizontal, 9)
@@ -322,6 +322,8 @@ struct SessionCardView: View {
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(manager.quickReply.sending != nil)
+                        .accessibilityIdentifier("session.quickReply.\(session.id)")
                     }
                     Spacer(minLength: 0)
                 }
@@ -639,11 +641,8 @@ struct SessionCardView: View {
         jumpState.request(session, manager: manager, onAccepted: { onJump?() })
     }
 
-    /// 只有已结束或空闲的顶层会话显示「继续下一步」；子代理不单独发送。
-    private var showsContinueBadge: Bool {
-        !session.isSubagent
-            && (session.status == .completed || session.status == .idle
-                || session.status == .completionUnconfirmed)
+    private var showsReplyButton: Bool {
+        session.canComposeReply && manager.quickReply.selected !== session
     }
 
     /// 摘要超过三行或 120 字时才提供展开控件。
@@ -656,6 +655,8 @@ struct SessionCardView: View {
     private var displayedRecap: String? {
         if let reported = session.recapText?.trimmingCharacters(in: .whitespacesAndNewlines),
            !reported.isEmpty {
+            if manager.quickReply.selected === session, showsSessionDetails,
+               reported == session.agentResponse.trimmingCharacters(in: .whitespacesAndNewlines) { return nil }
             return reported
         }
         guard let recap = LocalRecapGenerator.make(for: session) else { return nil }

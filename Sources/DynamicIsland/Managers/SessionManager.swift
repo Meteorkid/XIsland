@@ -70,6 +70,7 @@ final class SessionManager {
         let timestamp: Date
     }
     var sessions: [AgentSession] = []
+    let quickReply = QuickReplyController()
     var selectedSessionId: String?
     var focusedInteraction: InteractionFocus?
     /// O(1) 查找索引：session ID → sessions 数组下标
@@ -112,12 +113,14 @@ final class SessionManager {
     private struct PersistenceOperation {
         let reduce: @MainActor () -> Void
         let complete: (@MainActor () -> Void)?
+        let replySessionID: String?
     }
     @ObservationIgnored private var persistenceOperations: [PersistenceOperation?] = []
     @ObservationIgnored private var persistenceOperationHead = 0
     @ObservationIgnored private var persistenceOperationTask: Task<Void, Never>?
     @ObservationIgnored private var collectedPersistenceCommands: [PersistenceCommand]?
     @ObservationIgnored private var pendingCheckpointCounts: [String: Int] = [:]
+    @ObservationIgnored private var queuedReplyUpdates: [String: Int] = [:]
     @ObservationIgnored private var acceptsPersistenceOperations = true
     @ObservationIgnored private var isLicenseSuspended = false
     @ObservationIgnored private var inFlightInteractionDeliveries = 0
@@ -126,6 +129,7 @@ final class SessionManager {
     /// reducer 不跨挂起点；只有提交完成后才执行依赖耐久结果的回调。
     private func performPersistedOperation(
         allowAfterStop: Bool = false,
+        replySessionID: String? = nil,
         onRejected: (() -> Void)? = nil,
         completion: (@MainActor () -> Void)? = nil,
         _ reduce: @escaping @MainActor () -> Void
@@ -141,7 +145,9 @@ final class SessionManager {
             completion?()
             return
         }
-        persistenceOperations.append(PersistenceOperation(reduce: reduce, complete: completion))
+        // 新提示可能正排在另一笔磁盘写入之后。收到事件即拦住对应会话的旧草稿。
+        if let id = replySessionID { queuedReplyUpdates[id, default: 0] += 1 }
+        persistenceOperations.append(PersistenceOperation(reduce: reduce, complete: completion, replySessionID: replySessionID))
         guard persistenceOperationTask == nil else { return }
         persistenceOperationTask = Task { [self] in
             while persistenceOperationHead < persistenceOperations.count {
@@ -151,6 +157,9 @@ final class SessionManager {
                 // UI 删除和保留期清理也使用持久化队列；恢复读取不能越过它们。
                 _ = await persistenceManager?.flushPendingWrites()
                 collectedPersistenceCommands = []
+                if let id = operation.replySessionID, let count = queuedReplyUpdates[id] {
+                    queuedReplyUpdates[id] = count > 1 ? count - 1 : nil
+                }
                 operation.reduce()
                 let commands = collectedPersistenceCommands ?? []
                 collectedPersistenceCommands = nil
@@ -453,6 +462,8 @@ final class SessionManager {
     /// 授权失效时停止监控并取消未处理交互，保留历史与已接受的持久化写入。
     func suspendForLicense() {
         isLicenseSuspended = true
+        quickReply.reset()
+        for session in sessions { session.quickReplyTarget = nil }
         stopAcceptingPersistenceOperations()
         cleanupTimer?.invalidate()
         cleanupTimer = nil
@@ -772,7 +783,7 @@ final class SessionManager {
     }
 
     func handleMessage(_ message: DIMessage) {
-        performPersistedOperation(completion: { [self] in
+        performPersistedOperation(replySessionID: message.sessionId, completion: { [self] in
             handledMessageCount += 1
             AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
             // 会话状态已落盘，同步给伴端。未启用或无连接时内部直接返回，零开销。
@@ -815,6 +826,10 @@ final class SessionManager {
 
     func cancelInteractionsForDisabledSource(_ agent: AgentType) {
         guard !ZeroConfigManager.acceptsActivity(from: agent) else { return }
+        for session in sessions where session.agentType == agent {
+            session.quickReplyTarget = nil
+            quickReply.relay.revoke(session.id)
+        }
         // 与切换开关同步释放当前及排队连接，不能等异步配置文件清理完成。
         let affected = sessions.filter { $0.agentType == agent && $0.hasPendingInteraction }
         reapStaleInteractionSessions(Set(affected.map(\.id)))
@@ -985,7 +1000,32 @@ final class SessionManager {
                 && !known.observed.contains(turn)
             guard beginsNewTurn else { return }
         }
+        if session.agentType.quickReplyCapability == .send {
+            updateQuickReplyTarget(message, session: session)
+        }
         onIntegrationActivity?(agent)
+    }
+
+    private func updateQuickReplyTarget(_ message: DIMessage, session: AgentSession) {
+        // Claude 的 idle_prompt 与 OpenCode 重复的 idle 回执都不代表新回合。
+        if let previous = session.quickReplyTarget, !session.hasPendingInteraction,
+           previous.agent == session.agentType, previous.directory == session.workingDirectory {
+            if message.observedState == "idle", message.type == .statusUpdate { return }
+            // SessionEnd 可能没有 turn_id。沿用刚核对的 Stop，不能扩大到任意最新回合。
+            if message.type == .sessionEnd, message.quickReply?.kind == .resumable,
+               message.quickReply?.nativeID == previous.nativeID, message.workingDir == previous.directory,
+               message.nativeTurnId == nil || message.nativeTurnId == previous.turnID { return }
+        }
+        if message.type == .sessionStart || message.type == .sessionEnd || message.type == .toolStart
+            || session.hasPendingInteraction || message.observedState != nil {
+            if session.quickReplyTarget?.agent == .openCode { quickReply.relay.revoke(session.id) }
+            session.quickReplyTarget = QuickReplyTarget(message, session: session)
+            session.acceptedReplyID = nil
+            if session.status == .completionUnconfirmed, let target = session.quickReplyTarget,
+               !(message.status ?? "").isEmpty {
+                scheduleReplyAttention(target)
+            }
+        }
     }
 
     private func isCodexTurnObservation(_ message: DIMessage) -> Bool {
@@ -1450,7 +1490,7 @@ final class SessionManager {
     }
 
     func handlePermissionRequest(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool) -> Void) {
-        performPersistedOperation(onRejected: cancel) { [self] in
+        performPersistedOperation(replySessionID: message.sessionId, onRejected: cancel) { [self] in
             handlePermissionRequestImmediately(message, delivery: delivery, cancel: cancel, respond: respond)
         }
     }
@@ -1535,7 +1575,7 @@ final class SessionManager {
     }
 
     func handleQuestionRequest(_ message: DIMessage, delivery: InteractionDelivery? = nil, respond: @escaping @Sendable (String) -> Void, cancel: (@Sendable () -> Void)? = nil) {
-        performPersistedOperation(onRejected: cancel) { [self] in
+        performPersistedOperation(replySessionID: message.sessionId, onRejected: cancel) { [self] in
             handleQuestionRequestImmediately(message, delivery: delivery, respond: respond, cancel: cancel)
         }
     }
@@ -1596,7 +1636,7 @@ final class SessionManager {
     }
 
     func handlePlanReview(_ message: DIMessage, delivery: InteractionDelivery? = nil, cancel: (@Sendable () -> Void)? = nil, respond: @escaping @Sendable (Bool, String?) -> Void) {
-        performPersistedOperation(onRejected: cancel) { [self] in
+        performPersistedOperation(replySessionID: message.sessionId, onRejected: cancel) { [self] in
             handlePlanReviewImmediately(message, delivery: delivery, cancel: cancel, respond: respond)
         }
     }
@@ -2005,12 +2045,12 @@ final class SessionManager {
     }
 
     func dismissSession(_ session: AgentSession) {
-        performPersistedOperation { [self, session] in
+        performPersistedOperation(replySessionID: session.id) { [self, session] in
             guard !session.hasPendingInteraction, sessions.contains(where: { $0 === session }) else { return }
             persistSession(session) { [self, session] saved in
                 guard saved, !session.hasPendingInteraction, sessions.contains(where: { $0 === session }) else { return }
-                sessions.removeAll { $0.id == session.id }
                 forgetSessionState(session.id)
+                sessions.removeAll { $0.id == session.id }
                 rebuildSessionIndex()
                 lastAssistantReplySoundAt.removeValue(forKey: session.id)
                 taskAttentionEvents.removeValue(forKey: session.id)
@@ -2034,6 +2074,81 @@ final class SessionManager {
                   session.completionNeedsReview else { return }
             session.completionNeedsReview = false
             persistSession(session)
+        }
+    }
+
+    // MARK: - 原会话回复
+
+    func isReplySessionCurrent(_ session: AgentSession) -> Bool {
+        !isLicenseSuspended && sessionById(session.id) === session && session.canComposeReply
+            && ZeroConfigManager.acceptsActivity(from: session.agentType)
+    }
+
+    func canDispatchReply(to session: AgentSession) -> Bool {
+        acceptsPersistenceOperations && queuedReplyUpdates[session.id] == nil && isReplySessionCurrent(session)
+    }
+
+    func acceptReplyOffer(_ message: DIMessage, channel: SocketResponseChannel) {
+        // 等前一条 idle 经过同一个串行 reducer，避免后台检查点较慢时丢失回复入口。
+        performPersistedOperation(replySessionID: message.sessionId, onRejected: { channel.cancel() }) { [self] in
+            guard let session = sessionById(message.sessionId), isReplySessionCurrent(session),
+                  let target = QuickReplyTarget(message, session: session), target.agent == .openCode else {
+                channel.cancel()
+                return
+            }
+            quickReply.relay.install(target, for: session, channel: channel)
+            if session.quickReplyTarget == target { scheduleReplyAttention(target) }
+        }
+    }
+
+    private func canPresentReplyAttention(_ target: QuickReplyTarget, session: AgentSession) -> Bool {
+        // SessionEnd 已走正式完成提醒，不能再由先到的 Stop 追加第二次展开。
+        session.status != .completed && canDispatchReply(to: session) && target.matches(session)
+            && !hasInteraction && !quickReply.protectsPanel && TaskAttentionSettings.shouldPresent(for: .replyAvailable)
+    }
+
+    /// Stop 可能请求继续执行。只在原目标短暂稳定后显示输入入口，保留原有完成状态语义。
+    private func scheduleReplyAttention(_ target: QuickReplyTarget) {
+        guard TaskAttentionSettings.shouldPresent(for: .replyAvailable) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let session = self.sessionById(target.sessionID),
+                  self.canPresentReplyAttention(target, session: session) else { return }
+            self.recordTaskAttention(TaskAttentionEvent(sessionID: session.id, kind: .replyAvailable,
+                                                         requestID: target.generation))
+        }
+    }
+
+    func quickReplyAccepted(_ target: QuickReplyTarget) {
+        performPersistedOperation(replySessionID: target.sessionID) { [self] in
+            // 原生事件可能比发送回执更早到达。此时不能重置新一轮、审批或完成标记。
+            guard let session = sessionById(target.sessionID), isReplySessionCurrent(session),
+                  target.matches(session) else { return }
+            session.quickReplyTarget = nil
+            session.acceptedReplyID = target.generation
+            session.lastActivityTime = Date()
+            _ = resumeSession(session)
+            persistSession(session)
+            publishToCompanion()
+            if target.agent == .openCode {
+                // 已入队但插件断开时，不能永远显示工作中。
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    self?.quickReplyFinished(target, success: false)
+                }
+            }
+        }
+    }
+
+    func quickReplyFinished(_ target: QuickReplyTarget, success: Bool) {
+        performPersistedOperation { [self] in
+            guard let session = sessionById(target.sessionID), session.acceptedReplyID == target.generation,
+                  !session.hasPendingInteraction, session.status == .active else { return }
+            session.acceptedReplyID = nil
+            session.status = success ? .idle : .completionUnconfirmed
+            session.lastActivityTime = Date()
+            persistSession(session)
+            publishToCompanion()
         }
     }
 
@@ -2296,6 +2411,8 @@ final class SessionManager {
         let alreadyCompleted = session.status == .completed
         let wasUnavailable = session.status == .observationUnavailable
         cancelPendingInteractions(session)
+        // 完成时会清掉 Codex 的当前回合。在此之前核对原生回合并绑定本次回复目标。
+        if !alreadyCompleted, !wasUnavailable { reportIntegrationActivity(message, session: session) }
         selectNextInteraction()
         updateTokenUsage(session: session, message: message)
 
@@ -2342,7 +2459,6 @@ final class SessionManager {
         if session.status == .completed, selectedSessionId == session.id {
             selectedSessionId = activeSessions.first?.id
         }
-        if !alreadyCompleted, !wasUnavailable { reportIntegrationActivity(message, session: session) }
     }
 
     /// Claude 的 Stop 表示本轮已经结束：原生 PermissionRequest 弹窗此时不可能还开着。
@@ -2629,6 +2745,7 @@ final class SessionManager {
         if completedSessions.count > 20 {
             toRemove.formUnion(completedSessions[20...].map(\.id))
         }
+        if let selected = quickReply.selected, quickReply.protectsPanel { toRemove.remove(selected.id) }
         if !toRemove.isEmpty {
             for id in toRemove { forgetSessionState(id) }
             sessions.removeAll { toRemove.contains($0.id) }
@@ -3339,6 +3456,7 @@ final class SessionManager {
     private var recapInFlight = Set<String>()
 
     private func forgetSessionState(_ sessionID: String) {
+        if let session = sessionById(sessionID) { quickReply.forget(session) }
         recapInFlight.remove(sessionID)
         recentToolIntents.removeValue(forKey: sessionID)
         approvalAuditCache.removeValue(forKey: sessionID)
@@ -3481,6 +3599,9 @@ final class SessionManager {
               taskAttentionEvents[event.sessionID]?[event.kind]?.id == event.id,
               let session = sessionById(event.sessionID) else { return false }
         switch event.kind {
+        case .replyAvailable:
+            guard let target = session.quickReplyTarget else { return false }
+            return event.requestID == target.generation && canPresentReplyAttention(target, session: session)
         case .completion:
             return session.status == .completed && session.completionNeedsReview
                 && session.completedAt == event.completedAt && !session.hasPendingInteraction

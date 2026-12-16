@@ -30,7 +30,7 @@ final class TaskAttentionPresenter {
             self.pending.removeAll()
             guard self.environment.isEnabled() else { return }
             // 同批只显示一次；实际交互优先，多个完成选择最近到达者。
-            guard let event = candidates.first(where: { $0.kind != .completion }) ?? candidates.last else { return }
+            guard let event = candidates.first(where: { !$0.kind.isPassive }) ?? candidates.last else { return }
             self.environment.present(event)
         }
     }

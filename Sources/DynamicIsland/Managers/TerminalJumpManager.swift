@@ -443,6 +443,16 @@ enum TerminalJumpManager {
     /// 原生链接明确指定应用与会话，禁止退化成激活应用、工作区或任意窗口。
     static func jump(to session: AgentSession, completion: @escaping (SessionJumpResult) -> Void = { _ in }) {
         let route = plan(for: snapshot(session))
+        performJump(route, completion: completion)
+    }
+
+    static func openExactConversation(_ session: AgentSession, completion: @escaping (SessionJumpResult) -> Void) {
+        let route = plan(for: snapshot(session))
+        guard case .conversation = route else { completion(.missingIdentity); return }
+        performJump(route, completion: completion)
+    }
+
+    private static func performJump(_ route: SessionJumpPlan, completion: @escaping (SessionJumpResult) -> Void) {
         switch route {
         case .failure(let result): completion(result)
         case .conversation(let app, let url):

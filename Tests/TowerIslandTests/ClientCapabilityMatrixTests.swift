@@ -10,6 +10,7 @@ final class ClientCapabilityMatrixTests: XCTestCase {
             let signals: [String]
             let decisions: [String]
             let complete: Bool
+            let followUp: String
         }
         let clients: [Entry]
     }
@@ -27,6 +28,12 @@ final class ClientCapabilityMatrixTests: XCTestCase {
         XCTAssertEqual(rows.count, 30)
         XCTAssertEqual(Set(rows.map(\.id)), Set(clients.map(\.rawValue)))
         for agent in clients {
+            let followUp = try XCTUnwrap(rows.first { $0.id == agent.rawValue }?.followUp)
+            switch agent.quickReplyCapability {
+            case .send: XCTAssertEqual(followUp, "session", agent.rawValue)
+            case .copyAndOpen: XCTAssertEqual(followUp, "handoff", agent.rawValue)
+            case .copy: XCTAssertEqual(followUp, "copy", agent.rawValue)
+            }
             let descriptor = IntegrationSetupDescriptor.descriptor(for: agent, language: "zh")
             var evidence = IntegrationSetupEvidence(installed: true, configured: true,
                                                     configurationFingerprint: "new")

@@ -45,6 +45,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 - **Plan review** — Review and approve agent plans inline
 - **Smart notifications** — 8-bit sound effects for session events (configurable per event)
 - **Multi-session support** — Multiple conversations per agent, each tracked independently
+- **[Quick replies](docs/compatibility/quick-reply.md) (unreleased)** — Follow up from a completion alert or session card. Codex, Claude Code and OpenCode can send to a verified session. Other clients offer copy and open when an exact chat link is available, or copy only.
 - **Window jumping** — Click a session to focus its exact terminal tab, IDE window, or chat. Terminal tabs are exact for iTerm2/Terminal/WezTerm/Kitty when the session reports an ID, for Ghostty by TTY when its AppleScript exposes it (otherwise a unique CWD), and for tmux by switching the client to the pane’s session/window, selecting the pane, then the outer tab. Warp uses its local pane database plus `Cmd+1…9`; it refuses ambiguous panes, multiple windows, or a tab without a dedicated shortcut rather than guessing. Claude Desktop Code/Cowork uses its local `local_*` session index and `claude://` link; Claude Code VS Code uses the official session link only for completed sessions (upstream does not yet focus an already-open busy tab), and VS Code integrated terminals use the 1.1.0+ companion extension to reveal the exact TTY. Other IDE windows use project-level routing, then a strict unique AX row/tab match; duplicate titles fail closed.
 - **Horizontal dragging** — Drag the island left/right along the top edge
 - **Session titles** — Shows first user prompt as title, workspace folder as subtitle
@@ -125,16 +126,9 @@ From 2.3.4 onward, releases also publish `XIsland-<version>.manifest.json` and `
 >
 > Or: **System Settings → Privacy & Security → scroll down → click "Open Anyway"** next to the X Island warning.
 
-### Accessibility permission ("Continue" auto-paste)
+### Accessibility for session navigation
 
-The **Continue** action sends ⌘V to the terminal window, which macOS only allows for apps holding the Accessibility permission.
-
-- On first use, X Island opens **System Settings → Privacy & Security → Accessibility** and floats a draggable app icon next to System Settings.
-- Drag the icon into the Accessibility list (or click `+` and choose `/Applications/X Island.app`).
-- **Re-authorize after every update**: X Island is adhoc-signed, so macOS treats each new build as a different app.
-- On the first launch after an update, the app **clears its old Accessibility entries** automatically — stale entries record the previous build's code hash, which makes macOS believe the app is still authorized. The Permissions page shows "Version updated — old entries were cleared"; drag the app in once.
-- If the status still shows "Not allowed", the Permissions page offers **Reset** (`tccutil reset Accessibility dev.xisland.app`) and **Relaunch**; resetting then re-adding usually fixes it.
-- Without the permission nothing breaks: the command is still copied to the clipboard, and you can paste it manually with ⌘V before pressing Return.
+Some window navigation features use macOS Accessibility. Open **Settings → Permissions** to check access for the running copy of X Island. [Quick replies](docs/compatibility/quick-reply.md) in the current source use client APIs or an explicit copy action. They require no Accessibility permission and never simulate keystrokes.
 
 See [Accessibility permission](docs/accessibility-permission.md) for details.
 
