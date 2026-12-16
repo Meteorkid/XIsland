@@ -65,15 +65,28 @@ public enum DISocketConfig {
     }
 
     public static func validateTestRuntimeDirectory(_ directory: String) throws {
-        let path = URL(fileURLWithPath: directory).standardizedFileURL.resolvingSymlinksInPath().path
+        let path = resolvedTestPath(URL(fileURLWithPath: directory))
         let temporaryRoots = [URL(fileURLWithPath: "/tmp"), FileManager.default.temporaryDirectory]
-            .map { $0.standardizedFileURL.resolvingSymlinksInPath().path }
+            .map(resolvedTestPath)
         // Darwin 的 sockaddr_un.sun_path 只有 104 字节，末尾还需保留 NUL。
         guard directory.hasPrefix("/"), !directory.contains("\0"),
               (directory + "/di.sock").utf8.count < 104,
               temporaryRoots.contains(where: { path.hasPrefix($0 + "/") }) else {
             throw ConfigurationError.invalidTestRuntimeDirectory(directory)
         }
+    }
+
+    /// 新诊断文件和运行目录可能尚未创建。先解析已有父目录，再拼回缺失的路径，
+    /// 避免 macOS 只在路径存在时把 /private/tmp 规范化为 /tmp。
+    public static func resolvedTestPath(_ url: URL) -> String {
+        var ancestor = url.standardized
+        var suffix = [String]()
+        while ancestor.path != "/", !FileManager.default.fileExists(atPath: ancestor.path) {
+            suffix.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+        }
+        let resolved = ancestor.standardizedFileURL.resolvingSymlinksInPath()
+        return suffix.reversed().reduce(resolved) { $0.appendingPathComponent($1) }.path
     }
 
     /// 服务端监听的 Unix domain socket 绝对路径。

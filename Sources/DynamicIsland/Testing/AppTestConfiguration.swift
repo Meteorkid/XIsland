@@ -160,9 +160,8 @@ struct AppTestConfiguration: Equatable {
             throw ConfigurationError.invalidAnimationProfile
         }
         if let diagnosticsPath, let runtimeURL {
-            let runtime = runtimeURL.standardizedFileURL.resolvingSymlinksInPath().path
-            let diagnostics = URL(fileURLWithPath: diagnosticsPath)
-                .standardizedFileURL.resolvingSymlinksInPath().path
+            let runtime = DISocketConfig.resolvedTestPath(runtimeURL)
+            let diagnostics = DISocketConfig.resolvedTestPath(URL(fileURLWithPath: diagnosticsPath))
             guard diagnosticsPath.hasPrefix("/"), diagnostics.hasPrefix(runtime + "/") else {
                 throw ConfigurationError.diagnosticsOutsideRuntime
             }

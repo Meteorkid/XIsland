@@ -84,6 +84,28 @@ final class AppTestConfigurationTests: XCTestCase {
         XCTAssertEqual(defaults.persistentDomain(forName: suite)?[key] as? String, "isolated")
     }
 
+    func testFirstLaunchAcceptsNewDiagnosticsFileUnderPrivateTemporaryDirectory() throws {
+        let root = URL(fileURLWithPath: "/private/tmp/xi-first-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func config(_ file: URL) -> AppTestConfiguration {
+            .make(arguments: ["--ui-test-mode"], environment: [
+                "X_ISLAND_TEST_RUNTIME_DIR": root.path,
+                "X_ISLAND_TEST_DIAGNOSTICS_PATH": file.path
+            ])
+        }
+        let file = root.appendingPathComponent("diag.json")
+        try config(file).validateIsolation()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try config(file).validateIsolation()
+        try config(root.appendingPathComponent("reports/diag.json")).validateIsolation()
+        try Data().write(to: file)
+        try config(file).validateIsolation()
+        let alias = root.appendingPathComponent("outside")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root.deletingLastPathComponent())
+        XCTAssertThrowsError(try config(alias.appendingPathComponent("other.json")).validateIsolation())
+        XCTAssertThrowsError(try config(root.appendingPathComponent("../outside.json")).validateIsolation())
+    }
+
     func testSocketConfigurationKeepsProductionDefaultAndSupportsIndependentTestPath() throws {
         let environment = ["X_ISLAND_TEST_RUNTIME_DIR": "/tmp/xi-tests-config"]
         XCTAssertEqual(
