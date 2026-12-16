@@ -1,6 +1,10 @@
 # 接入验收与剩余工作
 
-更新日期 2026-12-13。以 [30 款客户端能力矩阵](client-capabilities.md) 为准。GLM 按模型来源单列，Windsurf、Continue、Roo Code 和 Amazon Q 只保留历史入口。[验证记录](validation-2026-12-13.md)区分本轮真机、编译桥接、模拟宿主和历史报告。
+更新日期 2026-12-15。以 [31 款客户端能力矩阵](client-capabilities.md) 为准。GLM 按模型来源单列，Windsurf、Continue、Roo Code 和 Amazon Q 只保留历史入口。[验证记录](validation-2026-12-13.md)区分本轮真机、编译桥接、模拟宿主和历史报告。
+
+## Muse 桌面版（2.4.1 之后的源码）
+
+- [Muse](muse-setup.md) 使用本机文件上报。已核对 16.1 的应用标识，已用临时文件验证接收与状态。需要用户在真实客户端确认本机写入和对应任务结果，暂不提供直接审批或精确聊天跳转。
 
 ## 2.4.1 接入变更
 

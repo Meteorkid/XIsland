@@ -68,7 +68,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-The [30-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md) for the exact scope of testing.
+The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md) for the exact scope of testing.
 
 | Agent | Target integration route | Current status |
 |---|---|---|
@@ -78,6 +78,7 @@ The [30-client capability matrix](docs/compatibility/client-capabilities.md) lin
 | Antigravity (App / CLI / IDE) | Named global hooks in `~/.gemini/config/hooks.json` | Five official events contract-tested; PreToolUse returns neutral allow only; real-client loading pending |
 | Cursor | Native hooks | An earlier CLI delivered project-level Ask activity. Shell and MCP offer denial or handoff. Desktop and newer CLI versions need separate checks |
 | TRAE CN / International | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | Project tool calls verified in CN 3.4.28. Version 2.4.0 prepares international profiles. Native verification pending. Solo requires separate checks. |
+| [Muse for Mac](docs/compatibility/muse-setup.md) | Optional local task reports | Experimental in source. Muse 16.1 detected, file monitor tested in isolation. No native hooks or approval control claimed |
 | Doubao Work | STDIO custom connector → MCP activity reporting ([guide](docs/compatibility/doubao-work-setup.md)) | Observation only; no native hooks, no approvals; real-client loading pending |
 | OpenCode | Plugin and same-instance SDK | 1.19.3 exercised selected permissions and questions with a local mock model. Provider verification pending |
 | Factory Droid | Native hooks.json or settings fallback | Contract tests passed; real client verification pending |

@@ -158,7 +158,7 @@ enum IntegrationSetupDiscovery {
             let scope = ClientHookScope(agent: agent.rawValue, home: environment.homeDirectory,
                                         environment: environment.configDirectories)
             let validDirectory = directoryKey == nil || scope != nil
-            let hookConfigured = installed && agent != .glm && validDirectory
+            let hookConfigured = installed && agent != .glm && agent != .muse && validDirectory
                 && (editionHooks?.isConfigured(bridgePath: bridge) ?? environment.hasConfiguration(agent))
             let mcpRequired = installed && ApprovalContextMapSettings.isEnabled()
                 && MCPConfigurationManager.isSupported(agent)
@@ -257,6 +257,7 @@ enum IntegrationSetupDiscovery {
         case .amp: return try AmpPluginConfiguration.source(bridgePath: bridgePath)
         case .pi: return try PiPluginConfiguration.source(bridgePath: bridgePath)
         case .aider: return try AiderWrapperConfiguration.source(bridgePath: bridgePath)
+        case .muse: return MuseTaskReport.definition
         case .workBuddy, .hermes, .doubaoWork:
             let files: [String: Data]
             switch agent {

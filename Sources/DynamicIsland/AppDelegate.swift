@@ -852,6 +852,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sessionManager.onIntegrationActivity = { [weak self] agent in
             self?.integrationSetupManager.recordActivity(from: agent)
         }
+        integrationSetupManager.onMuseReport = { [weak self] report in
+            guard let self, self.licensedRuntimeRunning, !self.isTerminating else { return }
+            self.sessionManager.handleMuseReport(report)
+        }
+        integrationSetupManager.onMuseStopped = { [weak self] in self?.sessionManager.endMuseObservation() }
         integrationSetupManager.onNeedsAttention = { [weak self] in
             self?.scheduleIntegrationReminder()
         }
@@ -1294,6 +1299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard let self, !self.testConfiguration.isEnabled,
                           let url = await self.integrationSetupManager.prepareFiles(for: agent),
                           !Task.isCancelled else { return }
+                    if agent == .muse { return } // 监听就绪后直接在接入面板展示复制和打开客户端操作。
                     if agent == .doubaoWork { NSWorkspace.shared.open(url) }
                     else if agent == .hermes {
                         NSWorkspace.shared.activateFileViewerSelecting([url.appendingPathComponent("xisland")])

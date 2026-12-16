@@ -30,6 +30,7 @@ struct IntegrationSetupView: View {
     @State private var expandedDetails: Set<String> = []
     @State private var handledFocusID: UUID?
     @State private var copiedHermesCommand = false
+    @State private var copiedMuseInstructions = false
 
     private var pendingRows: [IntegrationSetupRow] { IntegrationSetupPresentation.pendingRows(rows) }
     private var readyRows: [IntegrationSetupRow] { IntegrationSetupPresentation.readyRows(rows) }
@@ -207,17 +208,25 @@ struct IntegrationSetupView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text(row.agent.displayName).font(.system(size: 13, weight: .semibold))
-                        Text(row.agent == .glm ? copy("模型来源", "Model source")
-                             : row.agent == .codex && isRefreshing ? copy("检查中…", "Checking…") : statusTitle(row.phase))
+                        Text(sourceStatus(row))
                             .font(.system(size: 11))
                             .foregroundStyle(row.phase == .connected ? Color.green : Color.secondary)
                     }
                     Text(summary(for: row))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(row.agent == .muse ? 4 : 2)
                     if row.agent == .hermes && row.phase == .needsSetup && row.filesReady {
                         hermesCommand
+                    }
+                    if row.agent == .muse, row.filesReady, row.phase != .disabled {
+                        Button(copiedMuseInstructions ? copy("已复制，请粘贴给 Muse", "Copied. Paste into Muse")
+                                                      : copy("复制上报说明", "Copy instructions")) {
+                            copyMuseInstructions()
+                        }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12, weight: .medium))
+                        .accessibilityIdentifier("integration-setup.copy.muse")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -233,7 +242,7 @@ struct IntegrationSetupView: View {
                         .accessibilityIdentifier(isFileAction(action) ? "integration-setup.files.\(row.id)" : "integration-setup.action.\(row.id)")
                 }
             }
-            if let failure = clientLaunchFailure, failure.agent == row.agent, row.phase == .needsAuthorization {
+            if let failure = clientLaunchFailure, failure.agent == row.agent, row.phase == .needsAuthorization || row.agent == .muse {
                 Text(failure.message(language: L10n.effectiveLanguage))
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
@@ -259,6 +268,16 @@ struct IntegrationSetupView: View {
         .accessibilityIdentifier("integration-setup.row.\(row.id)")
     }
 
+    private func sourceStatus(_ row: IntegrationSetupRow) -> String {
+        if row.agent == .glm { return copy("模型来源", "Model source") }
+        if row.agent == .codex && isRefreshing { return copy("检查中…", "Checking…") }
+        if row.agent == .muse {
+            if row.phase == .connected { return copy("已收到文件上报", "Report received") }
+            if row.filesReady && row.phase == .needsSetup { return copy("等待上报", "Waiting for report") }
+        }
+        return statusTitle(row.phase)
+    }
+
     private func summary(for row: IntegrationSetupRow) -> String {
         if row.phase == .disabled {
             return copy("已在设置中关闭，可在 X Island 设置中重新开启。", "Disabled in settings. Re-enable this connection in X Island settings.")
@@ -268,6 +287,9 @@ struct IntegrationSetupView: View {
         }
         guard row.filesReady, row.phase == .needsSetup else { return row.detail }
         switch row.agent {
+        case .muse:
+            return copy("把下方说明粘贴给 Muse。收到 ~/XIsland-Muse 的新报告后，任务会显示在岛上。",
+                        "Paste the instructions into Muse. New reports in ~/XIsland-Muse will appear on the island.")
         case .hermes:
             return copy("将 xisland 文件夹放入 Hermes 的 plugins 目录。审阅后运行下方命令，重启会话。",
                         "Copy xisland to your Hermes plugins folder. Review it, run this command and restart the session.")
@@ -357,11 +379,20 @@ struct IntegrationSetupView: View {
         }
     }
 
+    private func copyMuseInstructions() {
+        let board = NSPasteboard.general
+        board.clearContents()
+        copiedMuseInstructions = board.setString(
+            MuseTaskReport.instructions(chinese: L10n.effectiveLanguage.hasPrefix("zh")), forType: .string)
+    }
+
     private func perform(_ action: IntegrationSetupAction) {
         switch action {
         case .prepareAll: onPrepareAll?()
         case .configure(let agent): onConfigure(agent)
-        case .openClient(let agent): onOpenClient(agent)
+        case .openClient(let agent):
+            if agent == .muse { copyMuseInstructions() }
+            onOpenClient(agent)
         case .prepareFiles(let agent): onPrepareFiles?(agent)
         case .openGuide(let agent): onOpenGuide(agent)
         case .refresh: onRefresh()
@@ -370,6 +401,8 @@ struct IntegrationSetupView: View {
 
     private func primaryTitle(_ action: IntegrationSetupAction) -> String {
         switch action {
+        case .prepareFiles(.muse): copy("开启 Muse 文件上报", "Enable Muse reports")
+        case .openClient(.muse): copy("复制并打开 Muse", "Copy and open Muse")
         case .prepareAll, .configure: copy("自动完成配置", "Set up automatically")
         case .prepareFiles: copy("查看接入文件", "Show setup files")
         case .refresh: copy("重新检查", "Check again")
@@ -379,6 +412,8 @@ struct IntegrationSetupView: View {
 
     private func actionTitle(_ action: IntegrationSetupAction) -> String {
         switch action {
+        case .prepareFiles(.muse): copy("开启文件上报", "Enable reports")
+        case .openClient(.muse): copy("复制并打开 Muse", "Copy and open Muse")
         case .prepareAll, .configure: copy("准备接入", "Set up")
         case .openClient: copy("前往确认", "Open app")
         case .prepareFiles: copy("查看接入文件", "Show setup files")

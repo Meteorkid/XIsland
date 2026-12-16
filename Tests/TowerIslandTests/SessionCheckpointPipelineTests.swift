@@ -53,6 +53,30 @@ final class SessionCheckpointPipelineTests: XCTestCase {
         XCTAssertEqual(try persistence.restoreSession(sessionId: start.sessionId)?.prompt, start.prompt)
     }
 
+    func testStoppingMuseDropsReportsQueuedBehindAnEarlierCheckpoint() async throws {
+        let entered = expectation(description: "Hold the current transaction")
+        let gate = CheckpointCommitGate(entered: entered)
+        defer { gate.release() }
+        let manager = manager(beforeCommit: { try gate.waitForRelease() })
+        var start = message(.sessionStart)
+        start.prompt = "isolate the preceding checkpoint"
+        manager.handleMessage(start)
+        await fulfillment(of: [entered], timeout: 5)
+        var received = 0
+        manager.onIntegrationActivity = { if $0 == .muse { received += 1 } }
+        manager.handleMuseReport(.init(task: "oldtask1", sequence: 1, title: "旧监听", state: .completed))
+        manager.endMuseObservation()
+        gate.release()
+        let drained = await manager.drainPersistenceOperations()
+        XCTAssertTrue(drained)
+        XCTAssertEqual(received, 0)
+        XCTAssertFalse(manager.sessions.contains { $0.agentType == .muse })
+        manager.handleMuseReport(.init(task: "newtask1", sequence: 1, title: "新监听", state: .running))
+        _ = await manager.drainPersistenceOperations()
+        XCTAssertEqual(received, 1)
+        XCTAssertEqual(manager.sessions.filter { $0.agentType == .muse }.map(\.id), ["muse-newtask1"])
+    }
+
     func testQueuedPromptOrApprovalBlocksQuickReplyBeforeBackgroundCommit() async throws {
         for type in [DIMessageType.sessionStart, .permissionRequest, .question, .planReview] {
             let entered = expectation(description: "等待前一笔后台保存")

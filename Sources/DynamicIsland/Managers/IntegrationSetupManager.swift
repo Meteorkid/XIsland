@@ -16,6 +16,7 @@ final class IntegrationSetupManager {
         var prepareTools: () async -> Void
         var inspectCodex: (URL) async -> CodexHookTrustSnapshot
         var prepareArtifact: (AgentType) async throws -> URL? = { _ in nil }
+        var museDirectory: URL?
         var waitForRecheck: () async throws -> Void = { try await Task.sleep(for: .seconds(8)) }
 
         static var live: Self {
@@ -50,7 +51,8 @@ final class IntegrationSetupManager {
                             directory: home.appendingPathComponent(".xisland/integrations"),
                             bridgeURL: home.appendingPathComponent(".xisland/bin/di-bridge"))
                     }
-                 })
+                 }, museDirectory: FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent(MuseTaskReport.directoryName, isDirectory: true))
         }
 
         static var isolated: Self {
@@ -62,7 +64,7 @@ final class IntegrationSetupManager {
         }
     }
 
-    private enum ActivitySource: String, Codable { case hook, mcp }
+    private enum ActivitySource: String, Codable { case hook, mcp, fileReport }
 
     private struct ObservationRecord: Codable {
         let fingerprint: String
@@ -81,11 +83,16 @@ final class IntegrationSetupManager {
         static let introductions = "integrationSetup.v1.introductions"
         static let observations = "integrationSetup.v1.observations"
         static let configurationErrors = "integrationSetup.v1.configurationErrors"
+        static let museReports = "integrationSetup.v1.museReports"
     }
 
     private(set) var rows: [IntegrationSetupRow] = []
     private(set) var isRefreshing = false
     var onNeedsAttention: (() -> Void)?
+    var onMuseReport: ((MuseTaskReport) -> Void)?
+    var onMuseStopped: (() -> Void)?
+    @ObservationIgnored private var museMonitor: MuseReportMonitor?
+    @ObservationIgnored private var museGeneration = 0
     private let environment: Environment
     private let defaults: UserDefaults
     private var entries: [AgentType: IntegrationSetupDiscoveryEntry] = [:]
@@ -299,9 +306,17 @@ final class IntegrationSetupManager {
             checkingCodexRow = rows.first { $0.agent == .codex }
         }
         entries = Dictionary(uniqueKeysWithValues: discovered.map { ($0.agent, $0) })
+        if entries[.muse]?.installed != true || !environment.isEnabled(.muse) {
+            stopMuseReports()
+        } else if museMonitor == nil, defaults.bool(forKey: Key.museReports) {
+            _ = await enableMuseReports(create: false, generation: generation)
+            guard isCurrent(generation) else { return }
+        }
         for entry in discovered {
             let previous = evidence[entry.agent]
-            let rawObserved = observations[entry.agent.rawValue]
+            // 当前开启周期必须实际收到一次报告，不能继承上次监听时的状态。
+            let rawObserved = entry.agent == .muse && !receivedThisRun.contains(.muse)
+                ? nil : observations[entry.agent.rawValue]
             let observed = entry.mcpRequired && rawObserved?.source != .mcp ? nil : rawObserved
             evidence[entry.agent] = IntegrationSetupEvidence(
                 installed: entry.installed || receivedThisRun.contains(entry.agent),
@@ -437,6 +452,7 @@ final class IntegrationSetupManager {
 
     func shutdown() {
         isShuttingDown = true
+        stopMuseReports()
         resumesCancelledLicenseScan = false
         isPresented = false
         cancelPendingWork()
@@ -464,7 +480,8 @@ final class IntegrationSetupManager {
     }
 
     func recordActivity(from agent: AgentType, at date: Date = Date()) {
-        _ = recordIntegrationEvidence(from: agent, at: date, source: .hook)
+        guard agent != .muse || museMonitor != nil else { return }
+        _ = recordIntegrationEvidence(from: agent, at: date, source: agent == .muse ? .fileReport : .hook)
     }
 
     static func expectedMCPFingerprint(for agent: AgentType) -> String {
@@ -474,6 +491,7 @@ final class IntegrationSetupManager {
     }
 
     func recordMCPHandshake(from agent: AgentType, fingerprint: String, at date: Date = Date()) {
+        guard agent != .muse else { return }
         guard fingerprint == Self.expectedMCPFingerprint(for: agent) else { return }
         mcpHandshakes[agent] = (date, fingerprint)
         if recordIntegrationEvidence(from: agent, at: date, source: .mcp, fingerprint: fingerprint) {
@@ -540,12 +558,13 @@ final class IntegrationSetupManager {
 
     func prepareFiles(for agent: AgentType) async -> URL? {
         guard !Task.isCancelled, !isShuttingDown, !isRefreshing, let entry = entries[agent], entry.installed, environment.isEnabled(agent),
-              IntegrationSetupArtifacts.supportsPreparation(for: agent) else { return nil }
+              agent == .muse || IntegrationSetupArtifacts.supportsPreparation(for: agent) else { return nil }
         refreshGeneration += 1
         let generation = refreshGeneration
         isRefreshing = true
         let result = await runOperation { [self] in
-            await prepareArtifact(for: agent, generation: generation)
+            if agent == .muse { return await enableMuseReports(create: true, generation: generation) }
+            return await prepareArtifact(for: agent, generation: generation)
         }
         isRefreshing = false
         guard isCurrent(generation) else {
@@ -556,6 +575,70 @@ final class IntegrationSetupManager {
         }
         rebuildRows()
         return result
+    }
+
+    // 仅手动开启时创建目录。启动和批量准备不替用户授权或新建上报入口。
+    private func enableMuseReports(create: Bool, generation: Int) async -> URL? {
+        guard let directory = environment.museDirectory, onMuseReport != nil else { return nil }
+        guard museMonitor == nil else { return directory }
+        let activation = museGeneration
+        do {
+            let receive: @MainActor @Sendable (MuseReportMonitor.Event) -> Void = { [weak self] event in
+                guard let self, self.museGeneration == activation, !self.isShuttingDown, self.environment.isEnabled(.muse),
+                      self.museMonitor != nil else { return }
+                switch event {
+                case .reports(let items):
+                    for item in items { self.onMuseReport?(item) }
+                case .unavailable:
+                    self.stopMuseReports()
+                    self.artifactFailures[.muse] = self.museDirectoryError
+                    self.rebuildRows()
+                }
+            }
+            let monitor = try await IntegrationSetupIO.run {
+                try MuseReportMonitor(directory: directory, create: create, receive: receive)
+            }
+            guard isCurrent(generation), museGeneration == activation, environment.isEnabled(.muse) else {
+                monitor.stop()
+                return nil
+            }
+            museMonitor = monitor
+            defaults.set(true, forKey: Key.museReports)
+            artifactFailures.removeValue(forKey: .muse)
+            return directory
+        } catch {
+            guard isCurrent(generation), museGeneration == activation, !(error is CancellationError) else { return nil }
+            artifactFailures[.muse] = museDirectoryError
+            return nil
+        }
+    }
+
+    private var museDirectoryError: String {
+        text("上报目录不可用。请检查 ~/XIsland-Muse 是否被移动、被其他文件占用或已满，再点开启。",
+             "Check whether ~/XIsland-Muse was moved, is occupied or full, then enable reports again.")
+    }
+
+    func setMuseEnabled(_ enabled: Bool) {
+        ZeroConfigManager.setMuseEnabled(enabled, defaults: defaults)
+        evidence[.muse]?.enabled = enabled
+        if !enabled {
+            defaults.removeObject(forKey: Key.museReports)
+            artifactFailures.removeValue(forKey: .muse)
+            stopMuseReports()
+        }
+        rebuildRows()
+    }
+
+    private func stopMuseReports() {
+        museGeneration += 1
+        let wasMonitoring = museMonitor != nil
+        museMonitor?.stop()
+        museMonitor = nil
+        if wasMonitoring && !isShuttingDown { onMuseStopped?() }
+        if !environment.isEnabled(.muse) { defaults.removeObject(forKey: Key.museReports) }
+        evidence[.muse]?.observedFingerprint = nil
+        if observations.removeValue(forKey: AgentType.muse.rawValue) != nil { saveObservations() }
+        receivedThisRun.remove(.muse)
     }
 
     private func prepareArtifact(for agent: AgentType, generation: Int) async -> URL? {
@@ -614,6 +697,7 @@ final class IntegrationSetupManager {
             }
             let state = evidence[descriptor.agent] ?? IntegrationSetupEvidence()
             var phase = IntegrationSetupState.phase(descriptor: descriptor, evidence: state)
+            if descriptor.agent == .muse && phase == .connected && museMonitor == nil { phase = .needsSetup }
             var detail = entry?.detail ?? descriptor.authorizationGuidance
             let failure: ConfigurationFailureRecord?
             if let entry, entry.installed, entry.canAutoConfigure, state.enabled,
@@ -640,6 +724,9 @@ final class IntegrationSetupManager {
             }
             if let artifactFailure = artifactFailures[descriptor.agent] {
                 detail = artifactFailure
+            } else if descriptor.agent == .muse, museMonitor != nil {
+                detail = text("仅显示 Muse 按说明写入的任务报告。请在 Muse 中处理审批或回答问题。",
+                              "Only tasks explicitly reported through files appear here. Answer questions and review approvals in Muse.")
             } else if preparedArtifacts[descriptor.agent] != nil && phase != .connected {
                 detail = text("接入文件已准备，点击「查看接入文件」取用；仍需按步骤在客户端启用。",
                               "Setup files are ready. Choose Show setup files, then follow the steps to enable them in the client.")
@@ -648,7 +735,8 @@ final class IntegrationSetupManager {
             return IntegrationSetupRow(agent: descriptor.agent, phase: phase, detail: detail,
                 canConfigure: entry?.canAutoConfigure ?? descriptor.canAutoConfigure,
                 lastSeen: phase == .connected ? observations[descriptor.agent.rawValue]?.lastSeen : nil,
-                filesReady: preparedArtifacts[descriptor.agent] != nil && artifactFailures[descriptor.agent] == nil)
+                filesReady: descriptor.agent == .muse ? museMonitor != nil
+                    : preparedArtifacts[descriptor.agent] != nil && artifactFailures[descriptor.agent] == nil)
         }
     }
 

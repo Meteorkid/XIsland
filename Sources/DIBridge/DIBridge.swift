@@ -714,7 +714,7 @@ struct DIBridge {
         }
         // 专用插件和协议包装器已在上方分流，遗留通用模板不构成客户端活动或审批。
         switch agentType {
-        case "kiro", "workbuddy", "hermes", "copilot", "opencode", "kilo_code", "trae", "aider",
+        case "kiro", "workbuddy", "hermes", "copilot", "opencode", "kilo_code", "trae", "aider", "muse",
              "doubao_work", "cody", "pearai", "zed", "jetbrains_ai", "amazon_q", "continue", "roo_code", "glm":
             throw NativePayloadError.invalidField("adapter")
         default: break

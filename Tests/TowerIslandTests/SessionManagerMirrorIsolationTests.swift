@@ -53,6 +53,11 @@ final class SessionManagerMirrorIsolationTests: XCTestCase {
         let manager = SessionManager()
         let agents = AgentType.allCases.filter { $0 != .claudeCode }
         for agent in agents {
+            if agent == .muse {
+                // Muse 不注册通用 hook，使用文件上报的真实入口，仍与其他来源共享相同的后缀。
+                manager.handleMuseReport(.init(task: "shared", sequence: 1, title: agent.rawValue, state: .running))
+                continue
+            }
             var start = message(.sessionStart, agent: agent)
             start.prompt = agent.rawValue
             manager.handleMessage(start)

@@ -238,6 +238,14 @@ struct AgentMascotShape: Shape {
             line(&path, to: (0.30, 0.94))
             curve(&path, to: (0.10, 0.84), c1: (0.18, 0.94), c2: (0.10, 0.91))
             path.closeSubpath()
+        case .petal:
+            // Muse 用四瓣花轮廓，中央留给不同任务状态的表情。
+            path.move(to: CGPoint(x: 0.50, y: 0.15))
+            curve(&path, to: (0.85, 0.50), c1: (0.81, -0.13), c2: (1.13, 0.19))
+            curve(&path, to: (0.50, 0.85), c1: (1.13, 0.81), c2: (0.81, 1.13))
+            curve(&path, to: (0.15, 0.50), c1: (0.19, 1.13), c2: (-0.13, 0.81))
+            curve(&path, to: (0.50, 0.15), c1: (-0.13, 0.19), c2: (0.19, -0.13))
+            path.closeSubpath()
         case .orbit:
             // Antigravity：行星与横向环带，环带尖角是唯一的水平突起。
             polygon(&path, [(0.50, 0.06), (0.64, 0.12), (0.74, 0.24), (0.80, 0.38),

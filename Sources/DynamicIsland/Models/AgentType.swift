@@ -8,6 +8,7 @@ enum AgentType: String, CaseIterable, Codable, Identifiable, Sendable {
     case cursor = "cursor"
     case trae = "trae"
     case doubaoWork = "doubao_work"
+    case muse = "muse"
     case openCode = "opencode"
     case droid = "droid"
     case qoder = "qoder"

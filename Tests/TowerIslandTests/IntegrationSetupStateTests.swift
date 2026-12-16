@@ -11,7 +11,7 @@ final class IntegrationSetupStateTests: XCTestCase {
 
     func testCatalogCoversAllSupportedSourcesExactlyOnce() {
         let agents = IntegrationSetupDescriptor.all.map(\.agent)
-        XCTAssertEqual(agents.count, 31)
+        XCTAssertEqual(agents.count, 32)
         XCTAssertEqual(Set(agents).count, agents.count)
         XCTAssertEqual(Set(agents), Set(AgentType.allCases.filter(\.isSupported)))
         XCTAssertTrue(agents.contains(.workBuddy))
@@ -21,7 +21,7 @@ final class IntegrationSetupStateTests: XCTestCase {
     func testManualRoutesMatchExistingInstallerBoundaries() {
         // 停用来源不再出现在接入目录；豆包工作只能手动添加连接器，不能自动配置。
         let manual: Set<AgentType> = [.workBuddy, .kiro, .hermes, .pearai, .zed, .jetbrainsAi,
-                                     .cody, .glm, .doubaoWork]
+                                     .cody, .glm, .doubaoWork, .muse]
         for descriptor in IntegrationSetupDescriptor.all {
             XCTAssertEqual(descriptor.canAutoConfigure, !manual.contains(descriptor.agent), descriptor.agent.rawValue)
             XCTAssertEqual(descriptor.requiresManualSetup,

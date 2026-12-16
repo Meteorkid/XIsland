@@ -6,7 +6,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
     case goggles, bear, briefcase, cloud, crescent, whale, ghost, bolt
     case pi, wingedEnvelope, crystal, glove, wave, helmet, bubble, cat
     case dog, tent, chevron, paperPlane, kangaroo, pear, zebra, octopus
-    case duo, orbit, kilo
+    case duo, orbit, kilo, petal
     case unknown
 
     var id: String { rawValue }
@@ -48,6 +48,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
         case .zed: return .zebra
         case .jetbrainsAi: return .octopus
         case .doubaoWork: return .duo
+        case .muse: return .petal
         case .antigravity: return .orbit
         }
     }
@@ -93,6 +94,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
         case .zebra: layout = (0.64, 0, 0.07)
         case .octopus: layout = (0.68, 0, -0.04)
         case .duo: layout = (0.70, 0, 0.06)
+        case .petal: layout = (0.62, 0, 0.02)
         case .orbit: layout = (0.66, 0, 0.02)
         case .kilo: layout = (0.68, 0, 0.04)
         case .unknown: layout = (0.75, 0, 0)

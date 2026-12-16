@@ -178,11 +178,16 @@ enum ZeroConfigManager {
         return profile
     }
 
-    static func isAutoConfigEnabled(for agent: AgentType) -> Bool {
-        let defaults = AppPreferences.defaults
+    static func isAutoConfigEnabled(for agent: AgentType, defaults: UserDefaults = AppPreferences.defaults) -> Bool {
         let key = autoConfigKey(for: agent)
         if defaults.object(forKey: key) == nil { return true }
         return defaults.bool(forKey: key)
+    }
+
+    // Muse 不维护第三方配置文件，可在偏好开关的同步回调内完成停用。
+    @MainActor
+    static func setMuseEnabled(_ enabled: Bool, defaults: UserDefaults) {
+        defaults.set(enabled, forKey: autoConfigKey(for: .muse))
     }
 
     @MainActor
@@ -271,7 +276,7 @@ enum ZeroConfigManager {
 
     /// 外部插件由客户端加载。关闭接入后仅忽略事件，不替用户删插件或授权。
     static func usesExternalIntegration(_ agent: AgentType) -> Bool {
-        IntegrationSetupArtifacts.supportsPreparation(for: agent) || usesCompanionExtension(agent)
+        agent == .muse || IntegrationSetupArtifacts.supportsPreparation(for: agent) || usesCompanionExtension(agent)
             || usesACPBridge(agent) || usesStateObserver(agent) || usesCodyBridge(agent) || usesAmazonQWrapper(agent)
     }
 

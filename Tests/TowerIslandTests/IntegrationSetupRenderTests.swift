@@ -28,6 +28,13 @@ final class IntegrationSetupRenderTests: XCTestCase {
         for language in ["zh", "en"] {
             defaults.set(language, forKey: "appLanguage")
             let chinese = language == "zh"
+            let muse = IntegrationSetupDescriptor.descriptor(for: .muse, language: language)
+            for ready in [false, true] {
+                let row = IntegrationSetupRow(agent: .muse, phase: .needsSetup,
+                    detail: muse.authorizationGuidance, canConfigure: false, lastSeen: nil, filesReady: ready)
+                try render([row], language: language, scheme: .dark,
+                           to: output.appendingPathComponent("\(language)-muse-\(ready).png"))
+            }
             let editions = [AgentType.hermes, .trae, .qoder].map { agent in
                 let descriptor = IntegrationSetupDescriptor.descriptor(for: agent, language: language)
                 return IntegrationSetupRow(agent: agent, phase: agent == .hermes ? .needsSetup : .waitingForActivity,

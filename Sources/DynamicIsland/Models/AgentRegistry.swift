@@ -82,6 +82,15 @@ extension AgentType {
             aliases: ["doubao work", "doubao_work", "doubao-work", "豆包", "豆包工作",
                       "trae work", "trae work cn", "traework"]
         ),
+        // Meta Muse 桌面应用。不要用同名的 muse 终端命令推断桌面版已安装。
+        .muse: AgentMeta(
+            displayName: "Muse", shortName: "Muse",
+            color: Color(red: 0.74, green: 0.58, blue: 1.0),
+            iconSymbol: "sparkles",
+            bundleIds: [MuseTaskReport.bundleID], processNames: ["Muse"],
+            isDesktopApp: true, sendsSessionEnd: false,
+            aliases: ["com.meta.endo"]
+        ),
         .openCode: AgentMeta(
             displayName: "OpenCode", shortName: "OpenCode",
             color: Color(red: 0.95, green: 0.7, blue: 0.2),

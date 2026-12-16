@@ -57,6 +57,10 @@ enum IntegrationSetupPresentation {
     static func rowAction(_ row: IntegrationSetupRow, canPrepareAll: Bool,
                           canPrepareFiles: Bool) -> IntegrationSetupAction? {
         if row.agent == .glm { return .openGuide(row.agent) }
+        if row.agent == .muse {
+            if row.filesReady, row.phase == .needsSetup || row.phase == .connected { return .openClient(.muse) }
+            if canPrepareFiles, row.phase == .needsSetup { return .prepareFiles(.muse) }
+        }
         switch row.phase {
         case .needsConfiguration:
             return row.canConfigure ? .configure(row.agent) : .openGuide(row.agent)

@@ -123,6 +123,7 @@ final class SessionManager {
     @ObservationIgnored private var queuedReplyUpdates: [String: Int] = [:]
     @ObservationIgnored private var acceptsPersistenceOperations = true
     @ObservationIgnored private var isLicenseSuspended = false
+    @ObservationIgnored private var museObservationGeneration: UInt64 = 0
     @ObservationIgnored private var inFlightInteractionDeliveries = 0
     @ObservationIgnored private var persistenceWaiters: [CheckedContinuation<Void, Never>] = []
 
@@ -464,6 +465,7 @@ final class SessionManager {
         isLicenseSuspended = true
         quickReply.reset()
         for session in sessions { session.quickReplyTarget = nil }
+        endMuseObservation()
         stopAcceptingPersistenceOperations()
         cleanupTimer?.invalidate()
         cleanupTimer = nil
@@ -547,6 +549,7 @@ final class SessionManager {
 
         for agentType in deadAgents {
             for session in activeSessions where session.agentType == agentType {
+                if agentType == .muse && session.status == .error { continue }
                 markObservationUnavailable(session)
             }
         }
@@ -791,6 +794,38 @@ final class SessionManager {
         }) { [self] in handleMessageImmediately(message) }
     }
 
+    /// Muse 文件只能提供有限的状态。不把报告正文当作命令、对话、工具或可操作的权限请求。
+    func handleMuseReport(_ report: MuseTaskReport) {
+        let generation = museObservationGeneration
+        performPersistedOperation(completion: { [self] in
+            publishToCompanion()
+            AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
+        }) { [self] in
+            guard generation == museObservationGeneration, !isLicenseSuspended,
+                  ZeroConfigManager.acceptsActivity(from: .muse) else { return }
+            var message = DIMessage(type: report.state == .completed ? .sessionEnd : .statusUpdate,
+                                    sessionId: report.sessionID)
+            message.agentType = AgentType.muse.rawValue
+            message.terminal = TerminalApp.muse.rawValue
+            message.nativeEvent = "muse.report." + report.state.rawValue
+            message.prompt = report.title
+            message.statusIsAssistantReply = false
+            message.status = report.state.label(chinese: L10n.effectiveLanguage.hasPrefix("zh"))
+            message.observedState = report.state.sessionStatus.rawValue
+            guard restoreArchivedSessionIfNeeded(message) else { return }
+            let session = findOrCreateSession(message)
+            guard session.agentType == .muse, session.status != .completed, session.status != .error else { return }
+            // 任务可在监听暂停期间继续。恢复后第一份有效报告可能直接给出最终结果。
+            if session.status == .observationUnavailable { _ = resumeSession(session) }
+            if report.state == .completed {
+                endSession(message)
+            } else {
+                handleStatus(message)
+                persistSession(session)
+            }
+        }
+    }
+
     /// 伴端同步的唯一入口。
     ///
     /// 刻意做成一个方法而不是到处直接调 `CompanionPublisher.shared.publish`：
@@ -830,6 +865,7 @@ final class SessionManager {
             session.quickReplyTarget = nil
             quickReply.relay.revoke(session.id)
         }
+        if agent == .muse { endMuseObservation() }
         // 与切换开关同步释放当前及排队连接，不能等异步配置文件清理完成。
         let affected = sessions.filter { $0.agentType == agent && $0.hasPendingInteraction }
         reapStaleInteractionSessions(Set(affected.map(\.id)))
@@ -846,6 +882,16 @@ final class SessionManager {
         }
     }
 
+    func endMuseObservation() {
+        // 先使等待前一笔后台写入的旧报告失效，再排队收尾，避免关开之间把旧报告记作新活动。
+        museObservationGeneration &+= 1
+        performPersistedOperation { [self] in
+            guard activeSessions.contains(where: { $0.agentType == .muse && $0.status != .error }) else { return }
+            handleDeadAgentsImmediately([.muse])
+            publishToCompanion()
+        }
+    }
+
     private func handleMessageImmediately(_ message: DIMessage) {
         // 历史结束事件不能关闭新一轮活动或重新制造待查看完成。
         if message.type == .sessionEnd, message.nativeMessageReplay == true { return }
@@ -853,6 +899,7 @@ final class SessionManager {
         if !message.hasObservationMetadata, message.type == .subagentStart || message.type == .subagentEnd,
            let parent = message.parentSessionId, sessionById(parent)?.sourceInstanceId != nil { return }
         let sourceAgent = resolvedAgentType(for: message)
+        guard sourceAgent != .muse else { return } // 仅接收本地专用目录的类型化报告。
         var message = message
         if sourceAgent == .codex, message.type == .sessionStart, let prompt = message.prompt {
             // 兼容仍发送原始包装的旧桥接；在创建会话、追加历史和保存之前处理。
@@ -1485,6 +1532,7 @@ final class SessionManager {
     /// 排队中的请求也要按当前开关判断，早于自动批准与恢复历史。
     private func acceptsInteraction(_ message: DIMessage) -> Bool {
         !isLicenseSuspended && message.nativeMessageReplay != true && !message.hasObservationMetadata
+            && resolvedAgentType(for: message) != .muse
             && sessionById(message.sessionId)?.sourceInstanceId == nil
             && ZeroConfigManager.acceptsActivity(from: resolvedAgentType(for: message), message: message)
     }
@@ -3329,7 +3377,9 @@ final class SessionManager {
             }
 
             let isClosed = stored.status == .completed || stored.status == .observationUnavailable
-            if isClosed {
+            let museResume = stored.agentType == .muse && stored.status == .observationUnavailable
+                && message.nativeEvent?.hasPrefix("muse.report.") == true
+            if isClosed && !museResume {
                 if isKimiCodeMessage(message), message.nativeEvent == "kimi_code.UserPromptSubmit" { return false }
                 guard message.nativeMessageReplay != true else { return false }
                 switch message.type {

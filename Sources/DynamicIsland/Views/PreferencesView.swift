@@ -1707,14 +1707,17 @@ struct PreferencesView: View {
         case .externalKiro: L10n.hookViaKiro
         }
         let cachedLabel = Self.integrationStatusLabel(setup?.phase, language: L10n.effectiveLanguage)
-        let label = agent == .glm ? routeLabel ?? cachedLabel : cachedLabel
+        let label = agent == .muse && setup?.phase == .connected
+            ? (L10n.effectiveLanguage.hasPrefix("zh") ? "已收到文件上报" : "Report received")
+            : (agent == .glm ? routeLabel ?? cachedLabel : cachedLabel)
         let color: Color = switch setup?.phase {
         case .connected: .green
         case .needsAuthorization, .checkFailed: .orange
         default: .secondary.opacity(0.4)
         }
         return VStack(alignment: .leading, spacing: 0) {
-            row(agent.displayName, subtitle: routeLabel) {
+            row(agent.displayName, subtitle: agent == .muse
+                ? (L10n.effectiveLanguage.hasPrefix("zh") ? "本机文件上报" : "Local file reports") : routeLabel) {
                 HStack(spacing: 10) {
                     HStack(spacing: 4) {
                         Circle()
@@ -1737,6 +1740,10 @@ struct PreferencesView: View {
                                 get: { ZeroConfigManager.isAutoConfigEnabled(for: agent) },
                                 set: { enabled in
                                     configurationTasks[agent]?.cancel()
+                                    if agent == .muse {
+                                        AppDelegate.shared?.integrationSetupManager.setMuseEnabled(enabled)
+                                        return
+                                    }
                                     configurationTasks[agent] = Task {
                                         await ZeroConfigManager.setAutoConfigEnabled(enabled, for: agent) {
                                             sessionManager.cancelInteractionsForDisabledSource(agent)

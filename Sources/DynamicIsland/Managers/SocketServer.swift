@@ -325,6 +325,12 @@ final class SocketServer: @unchecked Sendable {
             return
         }
 
+        // Muse 桌面版不是 socket 客户端。不能从通用 hook、MCP 握手等渠道确认它的接入。
+        if AgentType.from(message.agentType) == .muse || AgentType.from(message.approvalGraphRequest?.target.agentType) == .muse {
+            close(fd)
+            releaseConnection()
+            return
+        }
         // 在协议入口核对实际接收目录。未携带标识的旧消息只能归到默认目录。
         if let agent = AgentType.from(message.agentType),
            !ClientHookScope.accepts(message, agent: agent.rawValue) || !ZeroConfigManager.acceptsActivity(from: agent) {

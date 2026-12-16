@@ -66,7 +66,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-[30 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，2.4.1 的实测范围见[本轮验证记录](docs/compatibility/validation-2026-12-13.md)。
+[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，2.4.1 的实测范围见[本轮验证记录](docs/compatibility/validation-2026-12-13.md)。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
@@ -76,6 +76,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 | Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
 | Cursor | 原生 hooks | 旧版 CLI 项目级 Ask 活动已实测。Shell 和 MCP 仅提供拒绝和交回，桌面端及新 CLI 另验 |
 | TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
+| [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件上报 | 源码新增。已识别 16.1，隔离文件上报通过，客户端写回待验。审批留在 Muse |
 | 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
 | OpenCode | 专用插件 / 实例 SDK | 1.19.3 配合本地模拟模型验证部分审批和问答，真实服务待验 |
 | Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |

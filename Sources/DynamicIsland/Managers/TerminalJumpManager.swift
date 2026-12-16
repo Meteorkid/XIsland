@@ -18,6 +18,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
     case codex = "Codex"
     case workBuddy = "WorkBuddy"
     case doubaoWork = "Doubao Work"
+    case muse = "Muse"
     /// Claude Desktop 的 Code / Cowork 标签页；不是终端，也不应该作为
     /// Claude Code CLI 的默认宿主。
     case claudeDesktop = "Claude Desktop"
@@ -47,6 +48,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .codex: ["com.openai.codex"]
         case .workBuddy: ["com.tencent.workbuddy.mac"]
         case .doubaoWork: ["com.bot.pc.doubao"]
+        case .muse: AgentType.muse.bundleIds
         case .claudeDesktop: ["com.anthropic.claudefordesktop"]
         case .wezTerm: ["org.wezfurlong.wezterm"]
         case .zellij: ["no.bundle.id.zellij"] // multiplexer, runs inside another terminal
@@ -79,6 +81,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .traeWorkCn: ["trae work cn", "trae solo cn", "trae-work-cn", "trae-solo-cn", "traeworkcn", "traesolocn", "trae aicc", "trae-aicc"]
         case .codex: ["codex"]
         case .workBuddy: ["workbuddy", "work-buddy"]
+        case .muse: AgentType.muse.bundleIds
         case .doubaoWork: ["doubao work", "doubao_work", "doubao-work", "doubaowork", "doubao", "豆包", "豆包工作"]
         case .claudeDesktop: ["claude desktop", "claude.app"]
         case .wezTerm: ["wezterm"]
@@ -103,6 +106,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
 
     static func detect(from name: String) -> TerminalApp? {
         let lower = name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if lower == "muse" || lower == "muse.app" { return .muse }
 
         if lower.contains("warp") { return .warp }
         if lower.contains("iterm") { return .iterm2 }
@@ -154,6 +158,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .codex: return .codex
         case .workBuddy: return .workBuddy
         case .doubaoWork: return .doubaoWork
+        case .muse: return .muse
         case .copilot: return .vscode
         case .windsurf: return .windsurf
         case .zed: return .zed
@@ -261,6 +266,8 @@ enum TerminalJumpManager {
     }
 
     static func plan(for snap: SessionSnapshot) -> SessionJumpPlan {
+        // 只有桌面应用身份可用于定位。文件报告不能提供可验证的会话链接或终端。
+        if snap.agentType == .muse { return .project(.muse, nil, "") }
         let app = resolveTargetApp(snap: snap)
         let terminalID = snap.termSessionId ?? ""
         let cwd = snap.workingDirectory
@@ -483,6 +490,7 @@ enum TerminalJumpManager {
             // 表现为“窗口被搬到当前位置”。空选项交给系统切换到该应用窗口所在的桌面。
             if let running = resolved.running {
                 running.activate(options: [])
+                if app == .muse { completion(.applicationRaised); return }
                 // 多窗口 IDE（Antigravity / VS Code / Trae / Zed 等）按工作区目录名先置顶对应窗口，
                 // 再在窗口内按标题定位会话行，避免只唤醒上次聚焦的无关窗口。
                 if let workspaceName = url?.lastPathComponent, !workspaceName.isEmpty {

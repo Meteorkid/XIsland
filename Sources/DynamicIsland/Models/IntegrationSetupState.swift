@@ -51,6 +51,12 @@ struct IntegrationSetupDescriptor: Sendable {
             guidance = text(
                 "Gemini CLI 自 2026-06-18 起已停止为个人版与 Gemini Code Assist 个人版提供服务，仅企业 Gemini Code Assist 与付费 API Key 仍可使用。个人用户请改用 Antigravity（agy）接入。",
                 "Since 2026-06-18 Gemini CLI no longer serves individuals or Gemini Code Assist for individuals; only enterprise Gemini Code Assist and paid API keys remain. Individual users should use Antigravity (agy) instead.")
+        case .muse:
+            manual = true
+            automatic = false
+            guidance = text(
+                "开启后，仅接收 ~/XIsland-Muse 中的新任务报告。复制说明给 Muse，并在 Muse 中确认本机文件操作。审批和提问仍在 Muse 内处理。",
+                "Enable reports, then paste the instructions into Muse. Only new reports in ~/XIsland-Muse are observed. Review file access and respond to questions or approvals in Muse.")
         case .doubaoWork:
             manual = true
             automatic = false

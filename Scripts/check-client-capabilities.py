@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""校验 30 款客户端的证据与可读矩阵。实际的 AgentType 和写入事件由 Swift 测试核对。"""
+"""校验客户端的证据与可读矩阵。实际的 AgentType 和写入事件由 Swift 测试核对。"""
 import argparse
 import json
 from pathlib import Path
@@ -17,9 +17,11 @@ ACTIONS = {
     "question": "问答", "plan": "计划审查",
 }
 CHANNELS = {"hook": "原生 hooks", "plugin": "插件", "extension": "扩展", "connector": "MCP 连接器",
-            "notify": "进程通知", "jsonrpc": "JSON-RPC 代理", "acp": "ACP 代理"}
+            "notify": "进程通知", "jsonrpc": "JSON-RPC 代理", "acp": "ACP 代理",
+            "file_report": "本机文件上报"}
 SCOPE = {"direct": "直接", "partial": "部分", "indirect": "间接"}
 NATIVE = {"not_run": "待实测", "discovery": "仅发现", "lifecycle": "仅生命周期",
+          "app_detected": "仅识别应用",
           "local_read": "本地实读", "version_only": "仅版本", "trust_required": "待信任", "timeout": "超时"}
 
 
@@ -29,7 +31,7 @@ def check(ok, message):
 
 
 def validate(rows, test_log):
-    check(len(rows) == len({row["id"] for row in rows}) == 30, "客户端缺失或重复")
+    check(len(rows) == len({row["id"] for row in rows}) == 31, "客户端缺失或重复")
     declarations = set()
     for source in (ROOT / "Tests/TowerIslandTests").glob("*.swift"):
         declarations.update(re.findall(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b", source.read_text()))

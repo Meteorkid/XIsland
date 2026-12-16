@@ -3,7 +3,7 @@
   "checkedAt": "2026-12-16",
   "baseVersion": "2.4.2",
   "platform": "macOS",
-  "scope": "基于 2.4.2 的 30 款客户端。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源，历史停用来源单列在旧基线。",
+  "scope": "基于 2.4.2 的当前源码共 31 款客户端，Muse 桌面版为本地新增的实验入口。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源。",
   "clients": [
     {
       "id": "claude_code",
@@ -270,6 +270,29 @@
       "nextCheck": "重新导入后显式调用 xisland_activity 并核对唯一标记，闲置期间不应出现完成。",
       "complete": false,
       "channel": "connector"
+    },
+    {
+      "id": "muse",
+      "followUp": "copy",
+      "client": "Muse 桌面版",
+      "guide": "muse-setup.md",
+      "sourceScope": "indirect",
+      "sources": [
+        "https://www.meta.com/help/superintelligence/1126304576638594/",
+        "https://www.meta.com/help/superintelligence/1687253048996149/",
+        "https://dev.meta.ai/docs/muse-code/extending"
+      ],
+      "official": "Meta 说明桌面应用可按用户要求处理 Mac 文件。Muse Code 的命令行 hooks 是另一种产品接口。以下文件格式由 X Island 自行定义。",
+      "route": "用户主动开启后，按任务编号与序号观察独立 JSON 报告",
+      "signals": ["running", "waiting", "approval", "completed", "failed"],
+      "decisions": [],
+      "suites": ["MuseIntegrationTests", "SessionCheckpointPipelineTests", "SessionManagerMirrorIsolationTests"],
+      "currentNative": "app_detected",
+      "evidence": "本机 LaunchServices 确认 Muse 16.1（com.meta.endo）。临时文件验证了状态映射、去重、停用、后台排队及历史恢复。人工验收窗口内未收到指定文件。",
+      "limitations": "报告不能证明写入者身份。未验证 Muse 真实写回，无全局任务订阅、对话级跳转、权限决定或答案回传。",
+      "nextCheck": "在 Muse 中确认一项可写本机文件的任务，核对测试报告、后续状态和实际结果。仅识别应用不能证明上报。",
+      "complete": false,
+      "channel": "file_report"
     },
     {
       "id": "opencode",

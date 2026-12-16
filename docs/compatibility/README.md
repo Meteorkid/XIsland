@@ -1,8 +1,8 @@
 # AI 工具接入与兼容性
 
-2.4.1 列出 31 个可用入口，包括 30 个客户端和 1 个 GLM 模型场景。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
+当前源码列出 32 个可用入口，包括 31 款客户端和 1 个 GLM 模型场景。新增的 Muse 桌面版为实验入口，未包含在 2.4.1 正式版中。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
 
-更新日期 2026-12-13。[当前 30 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)及[本轮验证记录](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
+更新日期 2026-12-15。[当前 31 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)及[本轮验证记录](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
 
 ## 2026 年合并、改名与停用
 
@@ -127,6 +127,7 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类配置和事件转换已测。App 2.13.0 实机核对配置后停在登录页，实际加载和上报待验。CLI 与 IDE 分别验收 |
 | [Cursor](cursor-setup.md) | 原生 hooks | 基础已实现 | 2.3.7 与 Cursor CLI 2026.11.05-86047df 已实测工作区信任、项目 hooks 和真实 Ask 活动上报。桌面端另验。Shell/MCP 权限入口只回传拒绝或交回 Cursor 确认 |
 | [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | 国内版与国际版分目录准备 | 基础已实现 | TRAE CN 3.4.25 通过首次启用与会话活动验收，3.4.28 补验真实 `Read` 前后事件和「已接通」状态。2.4.0 支持国际版配置，真实加载待登录。Solo 仍需单独核对。独立 Hooks 只观察。TRAE Work 已并入豆包工作 |
+| [Muse 桌面版](muse-setup.md) | 本机专用文件夹 | 实验性观察 | 本机识别 16.1，隔离报告与去重通过。只显示显式上报的任务，原生写回待验，审批留在 Muse |
 | [豆包工作](doubao-work-setup.md) | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 2.3.7 实测桌面客户端本地 STDIO 连接器与显式 xisland_activity 调用。收到上报后已接入，任务控制留在豆包工作 |
 | [OpenCode](opencode-setup.md) | 专用插件 / 实例 SDK | 基础已实现 | OpenCode 1.19.3 在 macOS 隔离环境实测允许/拒绝和三种问答，用本地模拟模型与临时桥。当前发行版桌面链路和真实供应商待验 |
 | [Factory Droid](droid-setup.md) | 原生 hooks.json / settings | 基础已实现 | 已核对观察事件；没有已核实的 PermissionRequest，前置通知不提供伪造审批 |

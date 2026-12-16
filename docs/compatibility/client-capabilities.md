@@ -1,6 +1,6 @@
 # X Island 客户端能力矩阵
 
-核对日期 2026-12-16。适用平台 macOS。基于 2.4.2 的 30 款客户端。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源，历史停用来源单列在旧基线。
+核对日期 2026-12-16。适用平台 macOS。基于 2.4.2 的当前源码共 31 款客户端，Muse 桌面版为本地新增的实验入口。活动验收沿用原记录。快捷回复为未发布功能。GLM 是模型来源。
 
 ## 如何读这张表
 
@@ -21,6 +21,7 @@
 | [Cursor CLI / IDE](cursor-setup.md) | 原生 hooks · 原生 hooks.json，Shell 与 MCP 保留原生确认 | 拒绝、交回原生 | 复制并打开 | 部分 | 仅版本 |
 | [TRAE CN / 国际版](../integrations/trae-hooks.md) | 原生 hooks · 按发行版分别准备目录，专用观察适配器 | 仅观察 | 复制 | 部分 | 待实测 |
 | [豆包工作](doubao-work-setup.md) | MCP 连接器 · 本地电脑模式，手动导入 STDIO 连接器 | 仅观察 | 复制 | 间接 | 待实测 |
+| [Muse 桌面版](muse-setup.md) | 本机文件上报 · 用户主动开启后，按任务编号与序号观察独立 JSON 报告 | 仅观察 | 复制 | 间接 | 仅识别应用 |
 | [OpenCode](opencode-setup.md) | 插件 · 专用插件，关联实例和请求 ID | 允许、拒绝、问答 | 原会话发送 | 直接 | 待实测 |
 | [Factory Droid](droid-setup.md) | 原生 hooks · 优先 .factory/hooks.json，兼容已有 settings.json | 仅观察 | 复制 | 直接 | 待实测 |
 | [Qoder CLI / Qoder CN CLI](qoder-setup.md) | 原生 hooks · 按已安装发行版合并 settings.json，支持 QODERCN_CONFIG_DIR | 允许、拒绝、拒绝理由、计划审查 | 复制 | 直接 | 待实测 |
@@ -118,6 +119,16 @@ CN 的配置参考列出六类项目事件。国际版同名页面未取得可�
 - **限制**　仅显示调用工具时上报的活动。静默、云电脑、完整任务结束与审批都不由连接器推断。
 - **下一步**　重新导入后显式调用 xisland_activity 并核对唯一标记，闲置期间不应出现完成。
 - **回归**　`DoubaoWorkConnectorConfigurationTests`、`DoubaoWorkMCPTests`
+
+### Muse 桌面版
+
+Meta 说明桌面应用可按用户要求处理 Mac 文件。Muse Code 的命令行 hooks 是另一种产品接口。以下文件格式由 X Island 自行定义。 [www.meta.com](https://www.meta.com/help/superintelligence/1126304576638594/) · [www.meta.com](https://www.meta.com/help/superintelligence/1687253048996149/) · [dev.meta.ai](https://dev.meta.ai/docs/muse-code/extending)
+
+- **信号**　`running`、`waiting`、`approval`、`completed`、`failed`
+- **已有证据**　本机 LaunchServices 确认 Muse 16.1（com.meta.endo）。临时文件验证了状态映射、去重、停用、后台排队及历史恢复。人工验收窗口内未收到指定文件。
+- **限制**　报告不能证明写入者身份。未验证 Muse 真实写回，无全局任务订阅、对话级跳转、权限决定或答案回传。
+- **下一步**　在 Muse 中确认一项可写本机文件的任务，核对测试报告、后续状态和实际结果。仅识别应用不能证明上报。
+- **回归**　`MuseIntegrationTests`、`SessionCheckpointPipelineTests`、`SessionManagerMirrorIsolationTests`
 
 ### OpenCode
 
