@@ -126,6 +126,10 @@ host 发来（查看端渲染）：
   仅本机、绝不发送（「清除配对」一并清掉，下次配对重新生成身份）。
   Ed25519 不可用时 HS256：密钥 = `SHA-256(UTF-8 配对二维码 token)` 原始字节
   （host 创建配对时已知 token、guest 扫码已知；派生密钥存本机，token 本身不落盘）。
+  **非安全上下文降级**：局域网 HTTP 无 WebCrypto `subtle` 时，HS256 派生与签名
+  走 bridge-v2.mjs 内纯 JS SHA-256/HMAC（clean-room 自研零依赖，标准向量已测，
+  与服务端验签互通）；redeem 前先 `probeSigningCapability()` 探测并预派生，
+  探测不过不兑换、不烧一次性令牌。
   `guestToken` 不作派生材料——host 从不见 guestToken（服务端只存哈希）。
 - **外层信封**：DataChannel / 本地 WS 直连发原生 `{v:2,type,kind,id,sessionId,ts,payload}`
   （审批 `type:"approval",kind:"decision",payload:<签名信封>`；注入

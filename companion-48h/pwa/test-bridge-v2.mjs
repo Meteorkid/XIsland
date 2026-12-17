@@ -7,6 +7,7 @@ import {
   generateEd25519Identity, importEd25519Private, b64Encode, b64DecodeToBytes,
   FrameChunkReassembler, parseBinaryFrame, buildFrameAck,
   mixedContentGuard, sameOriginWsUrl, b64urlEncode,
+  sha256Pure, hmacSha256Pure, probeSigningCapability, randomBytes,
 } from './bridge-v2.mjs';
 import {
   canonicalize as approvalCanonicalize, verifyEnvelope, ReplayGuard,
@@ -184,6 +185,57 @@ const payload = { requestId: 'req-1', sessionId: 'sess-9', kind: 'approve' };
   assert.equal(sameOriginWsUrl({ protocol: 'https:', host: 'x.example' }), 'wss://x.example/ws');
   assert.equal(sameOriginWsUrl({ protocol: 'http:', host: '192.168.1.8:8765' }), 'ws://192.168.1.8:8765/ws');
   ok('Mixed Content 防护 + 同源 /ws');
+}
+
+// 纯 JS SHA-256 / HMAC 标准向量（FIPS 180-4 / RFC 4231）
+{
+  const hex = (b) => Buffer.from(b).toString('hex');
+  assert.equal(hex(sha256Pure('')),
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+  assert.equal(hex(sha256Pure('abc')),
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(hex(sha256Pure('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')),
+    '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1');
+  // 多块 + 中文与 Node crypto 对照
+  const long = '中文长文本'.repeat(200);
+  assert.equal(hex(sha256Pure(long)), createHash('sha256').update(long, 'utf8').digest('hex'));
+  // RFC 4231 case 1 / 2 / 6（长密钥先哈希）
+  assert.equal(hex(hmacSha256Pure(new Uint8Array(20).fill(0x0b), 'Hi There')),
+    'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7');
+  assert.equal(hex(hmacSha256Pure(new TextEncoder().encode('Jefe'), 'what do ya want for nothing?')),
+    '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+  assert.equal(hex(hmacSha256Pure(new Uint8Array(131).fill(0xaa),
+    'Test Using Larger Than Block-Size Key - Hash Key First')),
+    '60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54');
+  ok('纯 JS SHA-256/HMAC 标准向量');
+}
+
+// 非安全上下文模拟（subtle:null，局域网 HTTP 真机形态）：
+// 探测 ok 且走 pure-js；HS256 派生/签名与 approval verifyEnvelope 互验；
+// Ed 材料在场也自动落 HS256；kid 退化派生不依赖 WebCrypto
+{
+  const probe = await probeSigningCapability({ subtle: null });
+  assert.deepEqual(probe, { ed25519: false, hs256: 'pure-js', ok: true });
+  const key = createHash('sha256').update(pairingToken, 'utf8').digest();
+  assert.deepEqual(Buffer.from(await deriveHs256KeyBytes(pairingToken, { subtle: null })), key);
+  const { envelope } = await signDecisionEnvelope(payload, {
+    pairingToken, deviceFingerprint, subtle: null,
+    ed25519PrivatePkcs8: new Uint8Array([1, 2, 3]), // 非安全上下文用不了，必须落 HS256
+  });
+  assert.equal(envelope.alg, 'HS256');
+  assert.deepEqual(verifyEnvelope(envelope, {
+    keys: { [envelope.kid]: key }, replayGuard: new ReplayGuard(),
+  }), payload);
+  const tampered = { ...envelope, payload: { ...payload, kind: 'deny' } };
+  assert.throws(() => verifyEnvelope(tampered, { keys: { [envelope.kid]: key } }),
+    (e) => e.code === 'bad_signature');
+  assert.equal((await deriveKid({ secret: pairingToken }, { subtle: null })).length, 16);
+  assert.equal(randomBytes(16).length, 16);
+  // 安全上下文探测：HS256 走 webcrypto 且与纯 JS 交叉一致
+  const probeSecure = await probeSigningCapability();
+  assert.equal(probeSecure.ok, true);
+  assert.equal(probeSecure.hs256, 'webcrypto');
+  ok('非安全上下文（subtle:null）探测 + 纯 JS HS256 与 approval 互验');
 }
 
 assert.equal(b64urlEncode(new Uint8Array([251, 255])), '-_8');

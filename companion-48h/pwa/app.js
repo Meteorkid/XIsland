@@ -7,6 +7,7 @@
    连接进度只报阶段与路径类型，绝不显示 IP / 端口 / candidate 原文。 */
 import {
   signDecisionEnvelope, generateEd25519Identity, deriveHs256KeyBytes,
+  probeSigningCapability, randomBytes,
   b64Encode, b64urlEncode, b64DecodeToBytes,
   FrameChunkReassembler, parseBinaryFrame,
   buildFrameAck, mixedContentGuard, MIXED_CONTENT_HINT, sameOriginWsUrl,
@@ -323,13 +324,16 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
   // guestToken 不作派生材料：host 从不见 guestToken（服务端只存哈希）。
   const identity = S.signingAlg === 'EdDSA' ? await loadSigningIdentity() : null;
   // 私钥必须是配对时注册公钥对应的那把（存量或本次 redeem 注册的），
-  // 新生成的身份没注册过，签了 host 也验不过——直接提示重新配对
+  // 新生成的身份没注册过，签了 host 也验不过——直接提示重新配对。
+  // 非安全上下文（局域网 HTTP）无 WebCrypto：Ed 私钥在手也签不了，
+  // 自动落 HS256（纯 JS，host 侧 HS256 路径始终可用）。
+  const hs256KeyBytes = S.hs256KeyB64url ? b64DecodeToBytes(S.hs256KeyB64url) : undefined;
   const useEd = S.signingAlg === 'EdDSA' && identity
-    && (identity.fromStorage || identity.registered);
-  if (S.signingAlg === 'EdDSA' && !useEd) {
+    && (identity.fromStorage || identity.registered)
+    && Boolean(globalThis.crypto?.subtle);
+  if (S.signingAlg === 'EdDSA' && !useEd && !hs256KeyBytes && !S.token) {
     throw new Error('本机签名私钥丢了，重新扫码配对后再审批');
   }
-  const hs256KeyBytes = S.hs256KeyB64url ? b64DecodeToBytes(S.hs256KeyB64url) : undefined;
   if (!useEd && !hs256KeyBytes && !S.token) {
     throw new Error('没有可用的签名材料，重新扫码配对后再审批');
   }
@@ -414,13 +418,22 @@ async function generateDevicePublicKey(identity) {
     return b64Encode(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)));
   } catch {
     // 非安全上下文拿不到 WebCrypto：退化为不透明设备标识（服务只登记不验真）
-    return b64Encode(crypto.getRandomValues(new Uint8Array(32)));
+    return b64Encode(randomBytes(32));
   }
 }
 async function redeemPairing() {
   const base = (S.server || location.origin).replace(/\/+$/, '');
   const path = S.redeemPath || ('/v1/pairings/' + encodeURIComponent(S.pairingId) + '/redeem');
-  const identity = await loadSigningIdentity();
+  // 先探测签名能力、预派生 HS256 密钥，再兑换一次性令牌：
+  // 局域网 HTTP 非安全上下文无 WebCrypto 时走纯 JS HS256；
+  // 探测不过直接中止，令牌不烧，用户换入口还能再扫同一码。
+  const probe = await probeSigningCapability();
+  if (!probe.ok) {
+    throw new Error('这台手机当前浏览器签不了名（配对码还没用，不用换新码）：换系统浏览器打开本页，或改走 HTTPS 入口再扫');
+  }
+  const hs256KeyB64url = b64urlEncode(await deriveHs256KeyBytes(S.token));
+  // Ed25519 只在探测确认可用时才注册公钥；否则注册了也签不了
+  const identity = probe.ed25519 ? await loadSigningIdentity() : null;
   const devicePublicKey = await generateDevicePublicKey(identity);
   let res;
   try {
@@ -450,18 +463,18 @@ async function redeemPairing() {
   S.deviceFingerprint = (data.device && data.device.fingerprint) || '';
   S.hostFingerprint = (data.host && data.host.fingerprint) || '';
   if (!S.room || !S.guestToken) throw new Error('配对响应不完整，重新扫码试试');
-  // 记录本次配对注册的签名方式：Ed25519 公钥已注册；否则 HS256 由配对 token 派生，
-  // 派生密钥存本机（token 本身一次性兑换后即失效，不落盘）
+  // 记录本次配对注册的签名方式：Ed25519 公钥已注册；否则 HS256。
+  // HS256 派生密钥（redeem 前已预派生）无论哪条路径都存本机：
+  // 之后在非安全上下文重连时 Ed 签不了，还能纯 JS HS256 兜底。
+  // token 本身一次性兑换后即失效，不落盘。
   S.signingAlg = identity ? 'EdDSA' : 'HS256';
   if (identity) identity.registered = true;
-  if (!identity) {
-    S.hs256KeyB64url = b64urlEncode(await deriveHs256KeyBytes(S.token));
-    try {
-      const saved = JSON.parse(localStorage.getItem(LS_SIGNING) || '{}');
-      saved.hs256KeyB64url = S.hs256KeyB64url;
-      localStorage.setItem(LS_SIGNING, JSON.stringify(saved));
-    } catch { /* 存不下则仅本次会话可用 */ }
-  }
+  S.hs256KeyB64url = hs256KeyB64url;
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_SIGNING) || '{}');
+    saved.hs256KeyB64url = S.hs256KeyB64url;
+    localStorage.setItem(LS_SIGNING, JSON.stringify(saved));
+  } catch { /* 存不下则仅本次会话可用 */ }
   if (S.deviceFingerprint) {
     addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
       + '… 与 Mac 上显示的一致再信任这次配对');
@@ -698,7 +711,18 @@ function bindDataChannel(dc) {
 }
 async function makeOffer(iceRestart) {
   if (!S.wsOpen) return;
-  const pc = ensurePeer();
+  // 非安全上下文可能无 RTCPeerConnection：不抛未捕获异常，状态模式兜底
+  if (typeof RTCPeerConnection === 'undefined') {
+    enterDegraded('当前入口不支持 WebRTC 画面通道');
+    return;
+  }
+  let pc;
+  try {
+    pc = ensurePeer();
+  } catch {
+    enterDegraded('当前入口不支持 WebRTC 画面通道');
+    return;
+  }
   try {
     S.makingOffer = true;
     if (!pc.getTransceivers().some((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video')

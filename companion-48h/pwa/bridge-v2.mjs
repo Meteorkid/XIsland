@@ -39,14 +39,150 @@ export function b64DecodeToBytes(s) {
   return out;
 }
 
+/* opts.subtle 显式传 null = 强制模拟非安全上下文（局域网 HTTP 下
+   window.crypto.subtle 为 undefined），走纯 JS 降级；未传则取全局。 */
 function subtleOf(opts) {
-  const subtle = (opts && opts.subtle) || globalThis.crypto?.subtle;
-  if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文？）');
-  return subtle;
+  if (opts && 'subtle' in opts) return opts.subtle || null;
+  return globalThis.crypto?.subtle || null;
+}
+
+/* ---------- 纯 JS SHA-256 / HMAC-SHA256（clean-room，零依赖） ----------
+   按 FIPS 180-4 算法规范自研实现：局域网 HTTP 非安全上下文拿不到
+   WebCrypto subtle 时，HS256 派生与签名仍可完成，与服务端
+   （approval signing.mjs / mac-host CryptoKit）HS256 验签互通。
+   仅作降级：安全上下文仍优先 WebCrypto（Ed25519 / HMAC）。 */
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256Pure(input) {
+  const bytes = typeof input === 'string' ? te.encode(input)
+    : input instanceof Uint8Array ? input : new Uint8Array(input);
+  const bitLenHi = Math.floor(bytes.length / 0x20000000);
+  const bitLenLo = (bytes.length << 3) >>> 0;
+  const paddedLen = (((bytes.length + 9 + 63) >> 6) << 6);
+  const msg = new Uint8Array(paddedLen);
+  msg.set(bytes);
+  msg[bytes.length] = 0x80;
+  const view = new DataView(msg.buffer);
+  view.setUint32(paddedLen - 8, bitLenHi >>> 0);
+  view.setUint32(paddedLen - 4, bitLenLo);
+  let h0 = 0x6a09e667; let h1 = 0xbb67ae85; let h2 = 0x3c6ef372; let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f; let h5 = 0x9b05688c; let h6 = 0x1f83d9ab; let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => ((x >>> n) | (x << (32 - n))) >>> 0;
+  for (let block = 0; block < paddedLen; block += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(block + i * 4);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0; let b = h1; let c = h2; let d = h3;
+    let e = h4; let f = h5; let g = h6; let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((v, i) => outView.setUint32(i * 4, v));
+  return out;
+}
+
+export function hmacSha256Pure(keyBytes, message) {
+  let key = keyBytes instanceof Uint8Array ? keyBytes : new Uint8Array(keyBytes);
+  if (key.length > 64) key = sha256Pure(key);
+  const inner = new Uint8Array(64);
+  const outer = new Uint8Array(64);
+  for (let i = 0; i < 64; i += 1) {
+    const kb = i < key.length ? key[i] : 0;
+    inner[i] = kb ^ 0x36;
+    outer[i] = kb ^ 0x5c;
+  }
+  const msgBytes = typeof message === 'string' ? te.encode(message)
+    : message instanceof Uint8Array ? message : new Uint8Array(message);
+  const innerFull = new Uint8Array(64 + msgBytes.length);
+  innerFull.set(inner); innerFull.set(msgBytes, 64);
+  const innerHash = sha256Pure(innerFull);
+  const outerFull = new Uint8Array(64 + 32);
+  outerFull.set(outer); outerFull.set(innerHash, 64);
+  return sha256Pure(outerFull);
+}
+
+/** 随机字节：优先 crypto.getRandomValues（非安全上下文通常仍可用），
+    实在没有才退 Math.random——仅用于 nonce / 不透明设备标识，
+    不作密钥材料（HS256 密钥由配对 token 派生）。 */
+export function randomBytes(length) {
+  const out = new Uint8Array(length);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(out);
+    return out;
+  }
+  for (let i = 0; i < length; i += 1) out[i] = Math.floor(Math.random() * 256);
+  return out;
 }
 
 async function sha256Bytes(text, subtle) {
-  return new Uint8Array(await subtle.digest('SHA-256', te.encode(String(text))));
+  if (subtle) {
+    try {
+      return new Uint8Array(await subtle.digest('SHA-256', te.encode(String(text))));
+    } catch { /* subtle 存在但调用失败 → 纯 JS 降级 */ }
+  }
+  return sha256Pure(String(text));
+}
+
+/**
+ * redeem 前探测签名能力（不烧令牌）：真跑一遍 HS256 派生+签名自检，
+ * 并确认 Ed25519 是否可用。返回 {ed25519, hs256:'webcrypto'|'pure-js', ok}。
+ * ok=false 时调用方必须中止 redeem、保留一次性令牌并提示用户，
+ * 绝不能先兑换再发现签不了名。
+ */
+export async function probeSigningCapability(opts = {}) {
+  const subtle = subtleOf(opts);
+  let ed25519 = false;
+  if (subtle) {
+    try {
+      await subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
+      ed25519 = true;
+    } catch { ed25519 = false; }
+  }
+  try {
+    const key = await deriveHs256KeyBytes('xisland-probe', { subtle });
+    let sig = null;
+    let via = 'pure-js';
+    if (subtle) {
+      try {
+        sig = new Uint8Array(await subtle.sign('HMAC',
+          await subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']),
+          te.encode('xisland-probe-message')));
+        via = 'webcrypto';
+      } catch { sig = null; }
+    }
+    if (!sig) sig = hmacSha256Pure(key, 'xisland-probe-message');
+    // 与纯 JS 结果交叉核对：两条路径必须逐字节一致才算可用
+    const expected = hmacSha256Pure(sha256Pure('xisland-probe'), 'xisland-probe-message');
+    const ok = sig.length === 32 && sig.every((b, i) => b === expected[i]);
+    return { ed25519, hs256: via, ok };
+  } catch {
+    return { ed25519, hs256: 'pure-js', ok: false };
+  }
 }
 
 /** HS256 密钥派生（Ed25519 不可用时的兜底）：SHA-256(UTF-8 配对二维码 token)
@@ -84,6 +220,7 @@ export function b64Encode(bytes) {
  */
 export async function generateEd25519Identity(opts = {}) {
   const subtle = subtleOf(opts);
+  if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文），落 HS256 纯 JS 降级');
   const pair = await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
   const publicSpki = new Uint8Array(await subtle.exportKey('spki', pair.publicKey));
   const privatePkcs8 = new Uint8Array(await subtle.exportKey('pkcs8', pair.privateKey));
@@ -92,10 +229,12 @@ export async function generateEd25519Identity(opts = {}) {
 
 export async function importEd25519Private(privatePkcs8, opts = {}) {
   const subtle = subtleOf(opts);
+  if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文），落 HS256 纯 JS 降级');
   return subtle.importKey('pkcs8', privatePkcs8, { name: 'Ed25519' }, false, ['sign']);
 }
 
 async function ed25519Sign(signingInput, { ed25519PrivateKey, ed25519PrivatePkcs8 }, subtle) {
+  if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文）');
   const key = ed25519PrivateKey
     || await importEd25519Private(ed25519PrivatePkcs8, { subtle });
   return new Uint8Array(await subtle.sign({ name: 'Ed25519' }, key, te.encode(signingInput)));
@@ -103,8 +242,13 @@ async function ed25519Sign(signingInput, { ed25519PrivateKey, ed25519PrivatePkcs
 
 async function hs256Sign(signingInput, { hs256KeyBytes, pairingToken }, subtle) {
   const keyBytes = hs256KeyBytes || await deriveHs256KeyBytes(pairingToken, { subtle });
-  const key = await subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return new Uint8Array(await subtle.sign('HMAC', key, te.encode(signingInput)));
+  if (subtle) {
+    try {
+      const key = await subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return new Uint8Array(await subtle.sign('HMAC', key, te.encode(signingInput)));
+    } catch { /* WebCrypto HMAC 失败 → 纯 JS 降级，结果逐字节一致 */ }
+  }
+  return hmacSha256Pure(keyBytes, signingInput);
 }
 
 /**
@@ -119,7 +263,7 @@ async function hs256Sign(signingInput, { hs256KeyBytes, pairingToken }, subtle) 
 export async function signDecisionEnvelope(payload, opts = {}) {
   const {
     deviceFingerprint = '', kid: kidOpt, ttlMs = 5 * 60_000,
-    nowMs = Date.now(), nonce, forceAlg, subtle: subtleOpt,
+    nowMs = Date.now(), nonce, forceAlg,
     ed25519PrivateKey, ed25519PrivatePkcs8, hs256KeyBytes, pairingToken,
   } = opts;
   if (!payload || !payload.requestId || !payload.kind) {
@@ -130,13 +274,13 @@ export async function signDecisionEnvelope(payload, opts = {}) {
   if (!hasEd && !hasHs) {
     throw new TypeError('signDecisionEnvelope: 无签名材料（Ed25519 私钥或 HS256 派生材料）');
   }
-  const subtle = subtleOf({ subtle: subtleOpt });
+  const subtle = subtleOf(opts); // null = 非安全上下文，HS256 走纯 JS
   const cleanPayload = {};
   for (const [k, v] of Object.entries(payload)) if (v !== undefined) cleanPayload[k] = v;
   const kid = kidOpt || await deriveKid(
     { deviceFingerprint, secret: pairingToken || '' }, { subtle });
   const iat = Math.floor(nowMs / 1000);
-  const nonceValue = nonce || b64urlEncode(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  const nonceValue = nonce || b64urlEncode(randomBytes(16));
   const base = {
     v: 1, kid, iat, exp: iat + Math.ceil(ttlMs / 1000), nonce: nonceValue, payload: cleanPayload,
   };
