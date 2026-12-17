@@ -104,13 +104,25 @@ final class HostCore {
                                        to: sink)
                         return
                     }
-                    try await self.engine.start(window: window,
-                                                maxWidth: message.maxWidth,
-                                                fps: message.fps)
+                    // Publish the capture session id BEFORE starting the
+                    // stream: SCStream can deliver its first frame before
+                    // engine.start() returns, and a frame emitted with a
+                    // stale/nil sessionId violates the v2 contract (frames
+                    // carry the capture session verbatim; acks bind to it).
                     let sessionId = message.sessionId ?? UUID().uuidString
                     self.lock.lock()
                     self.captureSessionId = sessionId
                     self.lock.unlock()
+                    do {
+                        try await self.engine.start(window: window,
+                                                    maxWidth: message.maxWidth,
+                                                    fps: message.fps)
+                    } catch {
+                        self.lock.lock()
+                        if self.captureSessionId == sessionId { self.captureSessionId = nil }
+                        self.lock.unlock()
+                        throw error
+                    }
                     let settings = self.engine.currentSettings
                     self.broadcastText(["type": "captureStarted",
                                         "windowID": Int(windowID),

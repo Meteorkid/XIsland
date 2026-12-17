@@ -528,8 +528,24 @@ extension SignalingClient {
         }
     }
 
+    /// Room relay envelopes add transport-only hop fields: `from`,
+    /// `replayed`, and an ISO-8601 *string* `ts` (signaling/server.mjs
+    /// stamps `ts: iso(now())`). None are control fields, but
+    /// ClientMessage.ts is numeric epoch ms, so a relayed string ts makes
+    /// JSONDecoder reject the whole control ("bad_control"). Strip the hop
+    /// fields before decoding; a numeric guest-supplied ts is kept.
+    static func sanitizedRelayedControl(_ object: [String: Any]) -> [String: Any] {
+        var out = object
+        out.removeValue(forKey: "from")
+        out.removeValue(forKey: "replayed")
+        if out["ts"] != nil, !(out["ts"] is NSNumber) {
+            out.removeValue(forKey: "ts")
+        }
+        return out
+    }
+
     private func forwardControl(_ object: [String: Any], sessionId: String?) {
-        var object = object
+        var object = Self.sanitizedRelayedControl(object)
         if object["sessionId"] == nil, let sessionId = sessionId {
             object["sessionId"] = sessionId
         }

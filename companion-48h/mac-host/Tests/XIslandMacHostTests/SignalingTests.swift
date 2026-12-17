@@ -76,6 +76,39 @@ final class SignalingTests: XCTestCase {
 
     // MARK: Ack shapes
 
+    // MARK: Relayed guest control
+
+    func testRelayedGuestControlStripsStringTsAndDecodes() throws {
+        // The room relay forwards guest controls with transport hop fields
+        // (from, replayed, ISO-8601 string ts); decoding must not fail.
+        let relayed: [String: Any] = [
+            "type": "control", "from": "guest", "kind": "injectText",
+            "id": "c-1", "v": 2, "sessionId": "sess-1",
+            "ts": "2026-12-17T18:19:47.500Z", "replayed": false,
+            "payload": ["text": "hello", "submit": true, "mode": "paste"],
+        ]
+        let sanitized = SignalingClient.sanitizedRelayedControl(relayed)
+        XCTAssertNil(sanitized["from"])
+        XCTAssertNil(sanitized["replayed"])
+        XCTAssertNil(sanitized["ts"])
+
+        var merged = sanitized
+        merged["type"] = "injectText"
+        let data = try XCTUnwrap(JSONWire.encodeObject(merged))
+        let message = try XCTUnwrap(JSONWire.decodeControlMessage(data))
+        XCTAssertEqual(message.type, "injectText")
+        XCTAssertEqual(message.text, "hello")
+        XCTAssertEqual(message.submit, true)
+        XCTAssertEqual(message.mode, "paste")
+        XCTAssertEqual(message.sessionId, "sess-1")
+
+        // A numeric guest ts (epoch ms) is a real control field and stays.
+        var withNumeric = relayed
+        withNumeric["ts"] = 1_730_000_000_000.0
+        let kept = SignalingClient.sanitizedRelayedControl(withNumeric)
+        XCTAssertEqual((kept["ts"] as? NSNumber)?.doubleValue, 1_730_000_000_000.0)
+    }
+
     func testAckSeqAcceptsV2AndLegacyRejectsDeliveryAck() {
         XCTAssertEqual(SignalingClient.ackSeq(from: ["type": "ack", "seq": 42]), 42)
         XCTAssertEqual(SignalingClient.ackSeq(from: [
