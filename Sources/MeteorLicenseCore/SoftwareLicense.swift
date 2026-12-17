@@ -1,6 +1,13 @@
 import Foundation
 import CryptoKit
 
+/// 客户端强制的授权上限；服务端负责发码与设备名额分配，客户端不放宽。
+public enum SoftwareLicenseLimits {
+    public static let trialDays = 7
+    public static let offlineDays = 7
+    public static let maxDevices = 3
+}
+
 public enum SoftwareLicenseKind: String, Codable, Sendable {
     case trial, monthly, annual, lifetime
 }
@@ -77,7 +84,7 @@ public struct SoftwareLicenseVerifier {
               !payload.licenseId.isEmpty, payload.licenseId.count <= 200,
               payload.issuedAt.isFinite, payload.expiresAt.isFinite,
               payload.issuedAt > 0, payload.expiresAt > payload.issuedAt,
-              payload.expiresAt - payload.issuedAt <= 7 * 86_400 else {
+              payload.expiresAt - payload.issuedAt <= TimeInterval(SoftwareLicenseLimits.offlineDays * 86_400) else {
             throw SoftwareLicenseError.invalidLease
         }
         if payload.kind == .lifetime {
@@ -87,7 +94,7 @@ public struct SoftwareLicenseVerifier {
                   end > payload.issuedAt, payload.expiresAt <= end else {
                 throw SoftwareLicenseError.invalidLease
             }
-            if payload.kind == .trial, end - payload.issuedAt > 14 * 86_400 {
+            if payload.kind == .trial, end - payload.issuedAt > TimeInterval(SoftwareLicenseLimits.trialDays * 86_400) {
                 throw SoftwareLicenseError.invalidLease
             }
         }

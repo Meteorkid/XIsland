@@ -308,7 +308,7 @@ final class SoftwareLicenseControllerTests: XCTestCase {
             "version": 1, "productId": "xisland", "deviceId": String(repeating: "a", count: 64),
             "licenseId": "test-license", "kind": trial ? "trial" : "monthly", "issuedAt": now.timeIntervalSince1970 - 1,
             "expiresAt": now.timeIntervalSince1970 + duration,
-            "entitlementExpiresAt": now.timeIntervalSince1970 + (trial ? 14 * 86_400 - 1 : 30 * 86_400),
+            "entitlementExpiresAt": now.timeIntervalSince1970 + (trial ? 7 * 86_400 - 1 : 30 * 86_400),
         ]
         let body = urlBase64(try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]))
         let signed = "MSL1.\(body)"

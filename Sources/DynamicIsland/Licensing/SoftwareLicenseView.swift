@@ -17,8 +17,8 @@ struct SoftwareLicenseView: View {
                 .font(.title2.bold())
             if controller?.presentationMode == .setup || controller?.presentationMode == .trial {
                 Text(isChinese
-                     ? "完整试用 14 天。可选一个月、一年或永久激活，每份授权最多同时使用 3 台设备。"
-                     : "Try all features for 14 days. Choose 1 month, 1 year, or Lifetime access for up to 3 devices.")
+                     ? "完整试用 7 天。官方构建 ¥12.9 买断永久激活，每份授权最多同时使用 3 台设备，可解绑换机。"
+                     : "Try all features for 7 days. The official build is a ¥12.9 one-time purchase (lifetime) for up to 3 devices; deactivate to move to another device.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -74,7 +74,7 @@ struct SoftwareLicenseView: View {
                 }
                 HStack(spacing: 12) {
                     if controller.isKnownFirstUse {
-                        Button(isChinese ? "开启 14 天试用" : "Start 14-day trial") {
+                        Button(isChinese ? "开启 7 天试用" : "Start 7-day trial") {
                             Task { await controller.requestTrial() }
                         }.disabled(controller.isBusy)
                     }
@@ -149,7 +149,7 @@ struct SoftwareLicenseView: View {
         case .blocked: return isChinese ? "授权暂不可用" : "License access is unavailable"
         case .active(let payload):
             switch payload.kind {
-            case .trial: return isChinese ? "14 天试用中" : "14-day trial active"
+            case .trial: return isChinese ? "7 天试用中" : "7-day trial active"
             case .monthly: return isChinese ? "一个月授权已激活" : "1 month license active"
             case .annual: return isChinese ? "一年授权已激活" : "1 year license active"
             case .lifetime: return isChinese ? "永久授权已激活" : "Lifetime license active"
