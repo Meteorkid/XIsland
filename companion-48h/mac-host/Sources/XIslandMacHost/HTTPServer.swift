@@ -406,7 +406,7 @@ struct HTTPRequest {
             path: path,
             query: query,
             headers: headers,
-            contentLength: Int(headers["content-length"] ?? "0") ?? 0
+            contentLength: max(0, Int(headers["content-length"] ?? "0") ?? 0)
         )
     }
 }

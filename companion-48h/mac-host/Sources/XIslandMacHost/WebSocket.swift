@@ -78,7 +78,7 @@ final class WSFrameParser {
         while let frame = try nextFrame() {
             switch frame.opcode {
             case .ping, .pong, .close:
-                frames.append(frame) // control frames are never fragmented
+                frames.append(WSFrame(opcode: frame.opcode, payload: frame.payload)) // control frames are never fragmented
             case .text, .binary:
                 if frame.fin {
                     frames.append(WSFrame(opcode: frame.opcode, payload: frame.payload))
