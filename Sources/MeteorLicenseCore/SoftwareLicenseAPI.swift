@@ -37,12 +37,12 @@ public struct SoftwareLicenseAPI {
         try await leaseRequest("activate", body: ["productId": productId, "deviceId": deviceId, "deviceName": String(deviceName.prefix(100)), "code": code])
     }
 
-    public func refresh(productId: String, deviceId: String, deviceToken: String) async throws -> SoftwareLicenseResponse {
-        try await leaseRequest("refresh", body: ["productId": productId, "deviceId": deviceId, "deviceToken": deviceToken])
+    public func refresh(productId: String, deviceId: String, deviceName: String, deviceToken: String) async throws -> SoftwareLicenseResponse {
+        try await leaseRequest("refresh", body: ["productId": productId, "deviceId": deviceId, "deviceName": String(deviceName.prefix(100)), "deviceToken": deviceToken])
     }
 
-    public func deactivate(productId: String, deviceId: String, deviceToken: String) async throws {
-        _ = try await request("deactivate", body: ["productId": productId, "deviceId": deviceId, "deviceToken": deviceToken])
+    public func deactivate(productId: String, deviceId: String, deviceName: String, deviceToken: String) async throws {
+        _ = try await request("deactivate", body: ["productId": productId, "deviceId": deviceId, "deviceName": String(deviceName.prefix(100)), "deviceToken": deviceToken])
     }
 
     private func leaseRequest(_ action: String, body: [String: String]) async throws -> SoftwareLicenseResponse {
@@ -75,10 +75,34 @@ public struct SoftwareLicenseAPI {
         guard (200...299).contains(response.statusCode) else {
             struct Failure: Decodable { var code: String?; var error: String?; var message: String? }
             let failure = try? JSONDecoder().decode(Failure.self, from: data)
-            throw SoftwareLicenseError.server(status: response.statusCode,
-                code: failure?.code ?? "request_failed",
-                message: String((failure?.message ?? failure?.error ?? "授权服务暂时不可用，请稍后重试。").prefix(300)))
+            let code = failure?.code ?? "request_failed"
+            throw SoftwareLicenseError.server(status: response.statusCode, code: code,
+                message: Self.chineseMessage(code: code, serverMessage: failure?.message ?? failure?.error))
         }
         return data
+    }
+
+    /// 服务端 message 可能是英文；已知业务码统一映射为中文提示，
+    /// 服务端已给出中文时保留原文，未知英文不直接抛给用户。
+    static func chineseMessage(code: String, serverMessage: String?) -> String {
+        switch code {
+        case "invalid_code", "code_not_found", "license_not_found":
+            return "激活码无效，请核对后重试。"
+        case "device_limit_exceeded", "too_many_devices", "device_limit":
+            return "该激活码已绑定 3 台设备，请先在其他设备解绑后再试。"
+        case "trial_used", "invalid_trial", "trial_expired":
+            return "本机试用已结束，请输入激活码继续使用。"
+        case "expired", "license_expired":
+            return "授权已到期，请输入新的激活码或续费。"
+        case "device_revoked", "revoked", "license_revoked":
+            return "授权已撤销，请重新激活或联系管理员。"
+        case "product_mismatch":
+            return "该激活码不适用于 XIsland，请核对产品后重试。"
+        default:
+            if let serverMessage, serverMessage.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) {
+                return String(serverMessage.prefix(300))
+            }
+            return "授权服务暂时不可用，请稍后重试。"
+        }
     }
 }

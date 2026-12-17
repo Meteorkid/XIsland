@@ -78,13 +78,13 @@ final class SoftwareLicenseTests: XCTestCase {
         let verifier = try SoftwareLicenseVerifier(publicKeyBase64: key.publicKey.rawRepresentation.base64EncodedString())
         XCTAssertThrowsError(try verifier.verify(lease(issuedAt: now, expiresAt: now + 7 * 86_400 + 1), productId: product, deviceId: device))
         XCTAssertThrowsError(try verifier.verify(lease(kind: "monthly", issuedAt: now, expiresAt: now + 100, entitlement: now + 99), productId: product, deviceId: device))
-        XCTAssertThrowsError(try verifier.verify(lease(kind: "trial", issuedAt: now, entitlement: now + 14 * 86_400 + 1), productId: product, deviceId: device))
+        XCTAssertThrowsError(try verifier.verify(lease(kind: "trial", issuedAt: now, entitlement: now + 7 * 86_400 + 1), productId: product, deviceId: device))
     }
 
     func testTrialRequestContractAndExactExpiry() async throws {
         let transport = StubLicenseTransport()
         let now = Date().timeIntervalSince1970
-        try prepare(transport, lease: lease(kind: "trial", issuedAt: now, expiresAt: now + 7 * 86_400, entitlement: now + 14 * 86_400))
+        try prepare(transport, lease: lease(kind: "trial", issuedAt: now, expiresAt: now + 7 * 86_400, entitlement: now + 7 * 86_400))
         let client = session(transport: transport)
         try await client.requestTrial()
         let request = try XCTUnwrap(transport.requests.first)
@@ -106,7 +106,7 @@ final class SoftwareLicenseTests: XCTestCase {
         let client = session(transport: transport)
         try await client.requestTrial()
         client.checkAccess(now: Date(timeIntervalSince1970: now + 1))
-        XCTAssertTrue(client.state.allowsAccess, "进入第14天一秒后仍应可用")
+        XCTAssertTrue(client.state.allowsAccess, "进入试用期后一秒仍应可用")
         client.checkAccess(now: Date(timeIntervalSince1970: end - 0.01))
         XCTAssertTrue(client.state.allowsAccess)
         client.checkAccess(now: Date(timeIntervalSince1970: end))

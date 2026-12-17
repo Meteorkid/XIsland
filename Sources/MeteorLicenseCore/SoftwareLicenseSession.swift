@@ -128,7 +128,7 @@ public final class SoftwareLicenseSession {
         try beginRequest()
         defer { isBusy = false }
         do {
-            try accept(await api.refresh(productId: productId, deviceId: deviceId, deviceToken: token))
+            try accept(await api.refresh(productId: productId, deviceId: deviceId, deviceName: deviceName, deviceToken: token))
             Self.logger.info("Existing device authorization refreshed successfully.")
         } catch {
             handleCredentialFailure(error)
@@ -141,7 +141,7 @@ public final class SoftwareLicenseSession {
         try beginRequest()
         defer { isBusy = false }
         do {
-            try await api.deactivate(productId: productId, deviceId: deviceId, deviceToken: token)
+            try await api.deactivate(productId: productId, deviceId: deviceId, deviceName: deviceName, deviceToken: token)
             record.lease = nil
             record.deviceToken = nil
             record.serverBlocked = true

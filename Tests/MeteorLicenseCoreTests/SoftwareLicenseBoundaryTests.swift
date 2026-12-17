@@ -139,7 +139,7 @@ final class SoftwareLicenseBoundaryTests: XCTestCase {
         let task = Task { try await client.requestTrial() }
         await gate.waitUntilRequested()
         task.cancel()
-        await gate.complete(data: try fixture.responseData(kind: "trial", duration: 60, entitlement: fixture.now + 14 * 86_400))
+        await gate.complete(data: try fixture.responseData(kind: "trial", duration: 60, entitlement: fixture.now + 7 * 86_400))
         do { try await task.value; XCTFail("Expected cancellation") } catch {}
         XCTAssertFalse(client.state.allowsAccess)
         XCTAssertNil(try fixture.savedObject()["deviceToken"])
@@ -219,7 +219,7 @@ final class SoftwareLicenseBoundaryTests: XCTestCase {
         XCTAssertFalse(client.state.allowsAccess)
         XCTAssertNotNil(client.lastError)
         fixture.transport.failure = nil
-        try fixture.respondWithLease(kind: "trial", duration: 60, entitlement: fixture.now + 14 * 86_400)
+        try fixture.respondWithLease(kind: "trial", duration: 60, entitlement: fixture.now + 7 * 86_400)
         await client.start()
         XCTAssertTrue(client.state.allowsAccess)
         XCTAssertEqual(fixture.transport.requests.map { $0.url?.lastPathComponent }, ["trial", "trial"])

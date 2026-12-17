@@ -348,6 +348,8 @@ This project is **licensed by content type** — different parts carry different
 
 **In one line: the code is readable, the brand and visuals are not transferable.**
 
+The official build offers a **7-day trial** and is a **¥12.9 one-time purchase** (lifetime license): enter the activation code inside the app, one code binds up to **3 devices** and can be deactivated to move to another device, and the signed offline lease lasts up to 7 days. When the trial or license expires the app locks its main features but keeps local data and the activation entry available. What the ¥12.9 pays for is activation of the official build plus support; it does not grant source-code, redistribution or commercial-use rights beyond the layered license above, and upstream MIT material remains MIT.
+
 Full terms: [`LICENSE`](LICENSE) · Asset terms: [`Assets/LICENSE`](Assets/LICENSE) · Brand policy: [`TRADEMARK.md`](TRADEMARK.md)
 
 Commercial licensing, custom development, infringement reports: meteor@stu.gpnu.edu.cn
