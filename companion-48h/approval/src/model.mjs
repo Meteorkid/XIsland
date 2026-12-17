@@ -174,8 +174,10 @@ export function toCompanionCommand(request, decision) {
 
 /** Proposed protocol-v2 command: modify becomes a first-class kind. */
 export function toCompanionCommandV2(request, decision) {
+  // v2 always carries requestId: decisions route to the exact request the
+  // user saw, never to whatever happens to be pending in the session.
   if (decision.kind === 'modify') return { kind: 'modify', sessionId: request.sessionId, requestId: request.id, params: decision.params };
-  return toCompanionCommand(request, decision);
+  return { ...toCompanionCommand(request, decision), requestId: request.id };
 }
 
 /** In-memory registry: dedupes ids/codes, resolves chat short codes, enforces one-shot. */

@@ -177,6 +177,25 @@ func runServer(config: HostConfig) -> Int32 {
     }
 
     let core = HostCore(config: config)
+    // Agent-session receipt sink: one JSON line per terminal receipt on
+    // stdout (and XISLAND_APPROVAL_RECEIPTS file when set), so a local
+    // agent wrapper can tail/poll the outcome without a server.
+    core.onApprovalReceipt = { request in
+        var object = request.wireObject()
+        object["type"] = "approval-receipt"
+        guard let data = JSONWire.encodeObject(object),
+              let line = String(data: data, encoding: .utf8) else { return }
+        printLine(line)
+        if let path = ProcessInfo.processInfo.environment["XISLAND_APPROVAL_RECEIPTS"],
+           !path.isEmpty {
+            let handle = FileHandle(forWritingAtPath: path)
+                ?? { FileManager.default.createFile(atPath: path, contents: nil)
+                     return FileHandle(forWritingAtPath: path) }()
+            handle?.seekToEndOfFile()
+            handle?.write(Data((line + "\n").utf8))
+            try? handle?.close()
+        }
+    }
     let server = HTTPServer(core: core)
     do {
         try server.start()

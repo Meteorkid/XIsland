@@ -14,6 +14,10 @@ import Network
 ///   GET  /api/windows      window list            (token)
 ///   GET  /api/permissions  permission status      (token)
 ///   POST /api/inject       {text, submit, mode, pid} (token)
+///   POST /api/approval-request  agent submits approval (token) -> 202
+///   GET  /api/approval-requests pending list (token)
+///   GET  /api/approval-requests/<id>  status + receipt, agent polls (token)
+///   POST /api/approval-requests/<id>/cancel (token)
 ///   WS   /ws?token=...     control + frame stream (token)
 ///
 /// Token sources: `Authorization: Bearer <t>`, `X-Host-Token: <t>`, or
@@ -233,7 +237,61 @@ final class ClientSession: ClientSink {
                                                             "message": error.description])
                 }
             }
+        case ("POST", "/api/approval-request"):
+            guard requireAuth(request) else { return }
+            guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                respondJSON(status: 400, object: ["error": "badRequest",
+                                                  "message": "JSON approval request body is required"])
+                return
+            }
+            var params: [String: String] = [:]
+            if let raw = object["params"] as? [String: Any] {
+                for (key, value) in raw { params[key] = "\(value)" }
+            }
+            do {
+                let submitted = try core.submitApprovalRequest(
+                    id: object["id"] as? String ?? object["requestId"] as? String,
+                    sessionId: object["sessionId"] as? String,
+                    agent: object["agent"] as? String,
+                    title: object["title"] as? String,
+                    category: object["category"] as? String,
+                    risk: object["risk"] as? String,
+                    action: object["action"] as? String,
+                    params: params,
+                    ttlMs: (object["ttlMs"] as? NSNumber)?.doubleValue)
+                respondJSON(status: 202, object: ["ok": true,
+                                                  "request": submitted.wireObject()])
+            } catch let error as ApprovalRouter.SubmitError {
+                respondJSON(status: 400, object: ["error": error.code,
+                                                  "message": error.description])
+            } catch {
+                respondJSON(status: 500, object: ["error": "approvalSubmitFailed",
+                                                  "message": String(describing: error)])
+            }
+        case ("GET", "/api/approval-requests"):
+            guard requireAuth(request) else { return }
+            respondJSON(status: 200, object: [
+                "requests": core.approvalRouter.pending().map { $0.wireObject() },
+            ])
         default:
+            if request.path.hasPrefix("/api/approval-requests/") {
+                guard requireAuth(request) else { return }
+                let rest = String(request.path.dropFirst("/api/approval-requests/".count))
+                let parts = rest.split(separator: "/").map(String.init)
+                if request.method == "GET", parts.count == 1,
+                   let found = core.approvalRouter.request(id: parts[0]) {
+                    respondJSON(status: 200, object: ["request": found.wireObject()])
+                } else if request.method == "POST", parts.count == 2,
+                          parts[1] == "cancel",
+                          let cancelled = core.cancelApprovalRequest(id: parts[0]) {
+                    respondJSON(status: 200, object: ["ok": true,
+                                                      "request": cancelled.wireObject()])
+                } else {
+                    respondJSON(status: 404, object: ["error": "approvalUnknownRequest",
+                                                      "path": request.path])
+                }
+                return
+            }
             if (request.method == "GET" || request.method == "HEAD"),
                let pwaDirectory = server?.config.pwaDirectory,
                !request.path.hasPrefix("/api/") {

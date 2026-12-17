@@ -1,0 +1,108 @@
+import Foundation
+
+/// Stage-3 bridge between the main app's real approval interception and
+/// the companion mac-host (companion-48h): when a PendingPermission is
+/// enqueued, forward it to mac-host `POST /api/approval-request` so the
+/// phone sees a structured approval card; poll the receipt and route the
+/// signed phone decision back through the exact requestID.
+///
+/// Default OFF: enabled only when XISLAND_COMPANION_APPROVAL_TOKEN is set
+/// (URL via XISLAND_COMPANION_APPROVAL_URL, default loopback mac-host).
+/// No new listening surface; outbound loopback/LAN only. Failures are
+/// silent by design: the island card remains the source of truth and a
+/// dead mac-host must never block or auto-decide a permission.
+@MainActor
+final class CompanionApprovalAdapter {
+    static let shared = CompanionApprovalAdapter()
+
+    private let baseURL: URL?
+    private let token: String?
+    private var inFlight: Set<UUID> = []
+
+    var isEnabled: Bool { baseURL != nil && token != nil }
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+        let rawURL = environment["XISLAND_COMPANION_APPROVAL_URL"]
+            ?? "http://127.0.0.1:48765"
+        baseURL = URL(string: rawURL)
+        let rawToken = environment["XISLAND_COMPANION_APPROVAL_TOKEN"]
+        token = (rawToken?.isEmpty == false) ? rawToken : nil
+    }
+
+    /// Forward one enqueued permission. `onDecision(kind, text)` runs on
+    /// the main actor with the phone's terminal decision and returns
+    /// whether it was applied (requestID-exact routing is the caller's).
+    func forward(sessionId: String, request: PendingPermission,
+                 onDecision: @escaping @MainActor (String, String?) -> Bool) {
+        guard isEnabled, !inFlight.contains(request.id) else { return }
+        inFlight.insert(request.id)
+        let ttlMs = max(1_000, min(290_000,
+                                   request.expiresAt.timeIntervalSinceNow * 1000))
+        let body: [String: Any] = [
+            "id": request.id.uuidString,
+            "sessionId": sessionId,
+            "agent": request.requestingAgent.rawValue,
+            "title": request.tool,
+            "category": "approval",
+            "risk": request.canApprove ? "medium" : "high",
+            "action": request.description,
+            "params": [
+                "tool": request.tool,
+                "filePath": request.filePath ?? "",
+                "canApprove": request.canApprove ? "true" : "false",
+            ],
+            "ttlMs": ttlMs,
+        ]
+        Task { [weak self] in
+            guard let self = self else { return }
+            defer { self.inFlight.remove(request.id) }
+            guard await self.post(path: "/api/approval-request", body: body) != nil
+            else { return }
+            let deadline = Date().addingTimeInterval(ttlMs / 1000)
+            while Date() < deadline {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let receipt = await self.get(
+                    path: "/api/approval-requests/\(request.id.uuidString)"),
+                      let inner = receipt["request"] as? [String: Any],
+                      let status = inner["status"] as? String else { continue }
+                if status == "pending" { continue }
+                if let kind = inner["decision"] as? String {
+                    _ = onDecision(kind, inner["decisionText"] as? String)
+                }
+                return
+            }
+        }
+    }
+
+    /// Withdraw the phone card when the island decided first.
+    func cancel(requestID: UUID) {
+        guard isEnabled else { return }
+        Task { _ = await post(path: "/api/approval-requests/\(requestID.uuidString)/cancel",
+                              body: [:]) }
+    }
+
+    private func post(path: String, body: [String: Any]) async -> [String: Any]? {
+        await request(method: "POST", path: path, body: body)
+    }
+
+    private func get(path: String) async -> [String: Any]? {
+        await request(method: "GET", path: path, body: nil)
+    }
+
+    private func request(method: String, path: String,
+                         body: [String: Any]?) async -> [String: Any]? {
+        guard let baseURL = baseURL, let token = token else { return nil }
+        var urlRequest = URLRequest(url: baseURL.appendingPathComponent(path))
+        urlRequest.httpMethod = method
+        urlRequest.timeoutInterval = 5
+        urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body = body {
+            urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            urlRequest.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: urlRequest),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}

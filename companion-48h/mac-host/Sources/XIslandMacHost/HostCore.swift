@@ -27,6 +27,18 @@ final class HostCore {
     /// and answer/modify text (when present) is injected like injectText.
     var onApprovalDecision: ((VerifiedApprovalDecision) -> Void)?
 
+    /// Stage-3 closed loop: agent-submitted approval requests, one-shot
+    /// decisions, receipts. See ApprovalRouter.
+    let approvalRouter = ApprovalRouter()
+    /// Fired with the terminal receipt for every routed request; the
+    /// agent-session adapter (main.swift) logs / forwards it.
+    var onApprovalReceipt: ((ApprovalRouter.Request) -> Void)? {
+        didSet { approvalRouter.onReceipt = onApprovalReceipt }
+    }
+    private var captureStartedAt: Date?
+    private var firstFrameAt: Date?
+    private var frameBytesWindow: [Int] = []
+
     private final class WeakSink {
         weak var value: ClientSink?
         init(_ value: ClientSink) { self.value = value }
@@ -48,7 +60,49 @@ final class HostCore {
         sinks[ObjectIdentifier(sink)] = WeakSink(sink)
         lock.unlock()
         sendHello(to: sink)
+        // A phone that (re)connects must see requests submitted while it
+        // was away; replay everything still pending.
+        replayPendingApprovals(to: sink)
     }
+
+    func replayPendingApprovals(to sink: ClientSink) {
+        for request in approvalRouter.pending() {
+            send(Self.approvalRequestObject(request), to: sink)
+        }
+    }
+
+    static func approvalRequestObject(_ request: ApprovalRouter.Request) -> [String: Any] {
+        var object = request.wireObject()
+        object["type"] = "approval-request"
+        object["kind"] = "approval-request"
+        return object
+    }
+
+    /// Agent entry point (POST /api/approval-request): register the
+    /// request and push it to every connected phone sink. The signaling
+    /// bridge sink re-wraps it for the room guest, so local and remote
+    /// phones see the same request.
+    func submitApprovalRequest(id: String?, sessionId: String?, agent: String?,
+                               title: String?, category: String?, risk: String?,
+                               action: String?, params: [String: String],
+                               ttlMs: Double?) throws -> ApprovalRouter.Request {
+        let request = try approvalRouter.submit(
+            id: id, sessionId: sessionId, agent: agent, title: title,
+            category: category, risk: risk, action: action,
+            params: params, ttlMs: ttlMs)
+        broadcastText(Self.approvalRequestObject(request))
+        return request
+    }
+
+    @discardableResult
+    func cancelApprovalRequest(id: String) -> ApprovalRouter.Request? {
+        guard let request = approvalRouter.cancel(requestId: id) else { return nil }
+        broadcastText(["type": "approval-resolved", "kind": "approval-cancel",
+                       "requestId": request.id, "sessionId": request.sessionId,
+                       "status": request.status])
+        return request
+    }
+
 
     func unregister(_ sink: ClientSink) {
         lock.lock()
@@ -112,6 +166,9 @@ final class HostCore {
                     let sessionId = message.sessionId ?? UUID().uuidString
                     self.lock.lock()
                     self.captureSessionId = sessionId
+                    self.captureStartedAt = Date()
+                    self.firstFrameAt = nil
+                    self.frameBytesWindow = []
                     self.lock.unlock()
                     do {
                         try await self.engine.start(window: window,
@@ -194,6 +251,25 @@ final class HostCore {
     /// approval-result (and injected, when text was carried) on the same
     /// channel it decided on.
     func applyApprovalDecision(_ decision: VerifiedApprovalDecision, from sink: ClientSink) {
+        // Closed loop gate: a decision only executes against a request
+        // this host actually issued, once, in its own session, unexpired.
+        let decisionText = (decision.payload["text"] as? String)
+            ?? ((decision.payload["params"] as? [String: Any])?["text"] as? String)
+        do {
+            _ = try approvalRouter.decide(requestId: decision.requestId,
+                                          sessionId: decision.sessionId,
+                                          kind: decision.kind,
+                                          text: decisionText)
+        } catch let error as ApprovalRouter.DecideError {
+            send(["type": "approval-result", "requestId": decision.requestId,
+                  "sessionId": decision.sessionId, "decision": decision.kind,
+                  "ok": false, "code": error.code,
+                  "message": error.description], to: sink)
+            return
+        } catch {
+            sendError(code: "approval_failed", message: String(describing: error), to: sink)
+            return
+        }
         onApprovalDecision?(decision)
         let text = (decision.payload["text"] as? String)
             ?? ((decision.payload["params"] as? [String: Any])?["text"] as? String)
@@ -254,6 +330,8 @@ final class HostCore {
             "tsMs": frame.timestampMs,
             "quality": frame.quality,
             "fps": frame.fps,
+            "bytes": frame.jpeg.count,
+            "heartbeat": frame.isHeartbeat,
         ]
         if let sessionId = currentCaptureSessionId() {
             header["sessionId"] = sessionId
@@ -261,6 +339,9 @@ final class HostCore {
         guard let packed = FrameEnvelope.pack(header: header, jpeg: frame.jpeg) else { return }
 
         lock.lock()
+        if firstFrameAt == nil { firstFrameAt = Date() }
+        frameBytesWindow.append(frame.jpeg.count)
+        if frameBytesWindow.count > 30 { frameBytesWindow.removeFirst() }
         frameSentAt[frame.seq] = Date()
         if frameSentAt.count > 64 {
             // Keep only the newest entries; acks for older frames are useless.
@@ -276,11 +357,23 @@ final class HostCore {
         for target in targets { target.sendBinary(packed) }
         if sendStats {
             let settings = engine.currentSettings
+            lock.lock()
+            let window = frameBytesWindow
+            let firstFrameMs = (captureStartedAt != nil && firstFrameAt != nil)
+                ? firstFrameAt!.timeIntervalSince(captureStartedAt!) * 1000 : nil
+            lock.unlock()
+            let avgBytes = window.isEmpty ? 0 : window.reduce(0, +) / window.count
             var stats: [String: Any] = ["type": "stats",
                                         "fps": settings.fps,
                                         "quality": settings.quality,
                                         "scale": settings.scale,
-                                        "seq": Int(frame.seq)]
+                                        "seq": Int(frame.seq),
+                                        "avgFrameBytes": avgBytes,
+                                        "estBitrateKbps": Double(avgBytes) * settings.fps * 8 / 1000,
+                                        "heartbeat": frame.isHeartbeat]
+            if let firstFrameMs = firstFrameMs {
+                stats["firstFrameLatencyMs"] = firstFrameMs
+            }
             if let sessionId = currentCaptureSessionId() {
                 stats["sessionId"] = sessionId
             }

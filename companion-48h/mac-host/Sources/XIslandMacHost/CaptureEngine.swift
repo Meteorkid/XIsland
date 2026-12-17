@@ -17,6 +17,9 @@ struct CapturedFrame {
     var quality: Double
     var fps: Double
     var timestampMs: Double
+    /// True when this is a re-sent last frame (static window heartbeat),
+    /// not fresh capture. Clients show "static" instead of "frozen".
+    var isHeartbeat: Bool = false
 }
 
 /// ScreenCaptureKit single-window capture -> JPEG, latest-frame-wins.
@@ -45,6 +48,12 @@ final class CaptureEngine: NSObject {
     private var lastRTTMs: Double?
     private var appliedFPS: Double = 0
     private var appliedScale: Double = 0
+    private var lastFrame: CapturedFrame?
+    private var lastFrameAt: Date?
+    private var heartbeatTimer: DispatchSourceTimer?
+    /// Static windows emit almost no SCStream frames; re-send the last
+    /// frame at this cadence so phones can tell static from dead.
+    var heartbeatInterval: TimeInterval = 2.0
 
     private(set) var isRunning = false
 
@@ -79,10 +88,54 @@ final class CaptureEngine: NSObject {
             isRunning = true
             appliedFPS = controller.settings.fps
             appliedScale = controller.settings.scale
+            lastFrame = nil
+            lastFrameAt = nil
         }
+        startHeartbeat()
+    }
+
+    private func startHeartbeat() {
+        heartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: encodeQueue)
+        timer.schedule(deadline: .now() + heartbeatInterval,
+                       repeating: heartbeatInterval)
+        timer.setEventHandler { [weak self] in self?.emitHeartbeatIfStale() }
+        timer.resume()
+        heartbeatTimer = timer
+    }
+
+    /// Pure decision, unit-tested: heartbeat only while running, after a
+    /// real frame exists, and once the last frame is stale.
+    static func shouldHeartbeat(isRunning: Bool, hasFrame: Bool,
+                                lastFrameAge: TimeInterval?,
+                                interval: TimeInterval) -> Bool {
+        guard isRunning, hasFrame, let age = lastFrameAge else { return false }
+        return age >= interval
+    }
+
+    private func emitHeartbeatIfStale() {
+        stateLock.lock()
+        let age = lastFrameAt.map { Date().timeIntervalSince($0) }
+        guard Self.shouldHeartbeat(isRunning: isRunning,
+                                   hasFrame: lastFrame != nil,
+                                   lastFrameAge: age,
+                                   interval: heartbeatInterval),
+              var frame = lastFrame else {
+            stateLock.unlock()
+            return
+        }
+        seq += 1
+        frame.seq = seq
+        frame.isHeartbeat = true
+        frame.timestampMs = Date().timeIntervalSince1970 * 1000
+        lastFrameAt = Date()
+        stateLock.unlock()
+        onFrame?(frame)
     }
 
     func stop() async {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         let old = stateLock.withLock { () -> SCStream? in
             let old = stream
             stream = nil
@@ -197,11 +250,13 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
             capturedSinceReport = 0
             droppedSinceReport = 0
         }
-        let changed = controller.observe(encodeMs: encodeMs, rttMs: lastRTTMs, droppedRatio: droppedRatio)
+        let changed = controller.observe(encodeMs: encodeMs, rttMs: lastRTTMs,
+                                         droppedRatio: droppedRatio,
+                                         frameBytes: jpeg?.count ?? 0)
         stateLock.unlock()
 
         if let jpeg = jpeg {
-            onFrame?(CapturedFrame(
+            let frame = CapturedFrame(
                 windowID: currentWindowID,
                 seq: frameSeq,
                 width: CVPixelBufferGetWidth(pixelBuffer),
@@ -210,7 +265,12 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
                 quality: quality,
                 fps: fps,
                 timestampMs: Date().timeIntervalSince1970 * 1000
-            ))
+            )
+            stateLock.lock()
+            lastFrame = frame
+            lastFrameAt = Date()
+            stateLock.unlock()
+            onFrame?(frame)
         }
         if changed { reconfigureIfNeeded() }
     }

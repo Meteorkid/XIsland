@@ -1012,6 +1012,20 @@ function handleAppMessage(msg) {
     showFrameData(msg.payload && typeof msg.payload === 'object'
       ? Object.assign({}, msg.payload, { id: msg.id, sessionId: msg.sessionId })
       : msg);
+  } else if (kind === 'stats') {
+    // 画面通道自适应回执：帧率/码率/首帧延迟/静帧心跳，如实显示
+    const bits = [];
+    if (typeof msg.fps === 'number') bits.push(Math.round(msg.fps) + ' fps');
+    if (typeof msg.estBitrateKbps === 'number') {
+      bits.push(msg.estBitrateKbps >= 1000
+        ? (msg.estBitrateKbps / 1000).toFixed(1) + ' Mbps'
+        : Math.round(msg.estBitrateKbps) + ' kbps');
+    }
+    if (typeof msg.firstFrameLatencyMs === 'number') {
+      bits.push('首帧 ' + Math.round(msg.firstFrameLatencyMs) + 'ms');
+    }
+    if (msg.heartbeat) bits.push('静帧心跳');
+    if (bits.length) setPill('live', '已连接 · ' + bits.join(' · '));
   } else if (kind === 'hello' || kind === 'host-info') {
     if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
     S.peerPresent = true;

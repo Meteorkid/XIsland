@@ -9,9 +9,9 @@
 | 目录 | 职责 | 验证 |
 | --- | --- | --- |
 | `signaling/` | 扫码配对、SDP/ICE 房间转发、状态降级排队 | 自测 21/21 |
-| `mac-host/` | ScreenCaptureKit 窗口捕获、JPEG 自适应、本地 HTTP/WS、文字注入 | 语法自检过，待 Mac 构建 |
+| `mac-host/` | ScreenCaptureKit 窗口捕获、JPEG 自适应+静帧心跳、本地 HTTP/WS、文字注入、approval-request 发起闭环 | 语法自检过，待 Mac 构建 |
 | `pwa/` | 手机查看端：配对、WebRTC 接收、审批大按钮、降级状态模式 | 静态服务 200、逻辑测试过 |
-| `approval/` | 结构化审批、Ed25519 签名、微信桥推送、分类静音 | 自测 21/21 |
+| `approval/` | 结构化审批、Ed25519 签名、微信桥推送、分类静音、agent-bridge 发起闭环 | 自测见验收报告 |
 | `tests-lab/` | 丢包/乱序/断线/打洞失败模拟与压测 | 25/25，信令 42,000/42,000 |
 
 ## 快速演示

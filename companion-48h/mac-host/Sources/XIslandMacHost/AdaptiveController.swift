@@ -39,21 +39,30 @@ struct AdaptiveController {
     ///   encoder or socket was still busy (0...1), windowed by the caller.
     /// Returns true when `settings` changed and the stream should reconfigure.
     @discardableResult
-    mutating func observe(encodeMs: Double, rttMs: Double?, droppedRatio: Double) -> Bool {
+    /// Target ceiling for one JPEG frame on the WS/chunk channel. Above
+    /// this, chunk count and airtime grow faster than perceived quality.
+    var frameBytesCeiling = 140_000
+
+    mutating func observe(encodeMs: Double, rttMs: Double?, droppedRatio: Double,
+                          frameBytes: Int = 0) -> Bool {
         samplesSinceChange += 1
         let frameBudgetMs = 1000.0 / settings.fps
         let encodeHeavy = encodeMs > frameBudgetMs * 0.7
         let networkHeavy = (rttMs ?? 0) > 350
         let dropping = droppedRatio > 0.25
+        // Oversized frames: quality first (cheapest bytes), scale is
+        // reserved for encode-bound pressure in stepDown.
+        let bytesHeavy = frameBytes > frameBytesCeiling
 
-        if encodeHeavy || networkHeavy || dropping {
+        if encodeHeavy || networkHeavy || dropping || bytesHeavy {
             goodStreak = 0
             guard samplesSinceChange >= cooldownSamples else { return false }
-            return stepDown(encodeHeavy: encodeHeavy)
+            return stepDown(encodeHeavy: encodeHeavy && !bytesHeavy)
         }
 
         // Comfortable headroom: recover slowly, one notch at a time.
-        if encodeMs < frameBudgetMs * 0.3 && (rttMs ?? 0) < 120 && droppedRatio < 0.05 {
+        if encodeMs < frameBudgetMs * 0.3 && (rttMs ?? 0) < 120 && droppedRatio < 0.05
+            && frameBytes < frameBytesCeiling / 2 {
             goodStreak += 1
             guard goodStreak >= cooldownSamples * 3, samplesSinceChange >= cooldownSamples else {
                 return false

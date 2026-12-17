@@ -303,7 +303,7 @@ extension SignalingClient {
             Self.log("in room as host; guest \(peerPresent ? "present" : "not present yet")")
             registerDevice(from: object)
             fetchPairingStatus()
-            if peerPresent { core.sendHello(to: self) }
+            if peerPresent { core.sendHello(to: self); core.replayPendingApprovals(to: self) }
             return
         case "peer-joined":
             peerPresent = true
@@ -311,6 +311,7 @@ extension SignalingClient {
             registerDevice(from: object)
             fetchPairingStatus()
             core.sendHello(to: self)
+            core.replayPendingApprovals(to: self)
             return
         case "peer-left":
             peerPresent = false
@@ -636,7 +637,7 @@ extension SignalingClient: ClientSink {
             switch legacyKind {
             case "windows", "injected":
                 type = "control"; kind = legacyKind
-            case "approval-result", "approval-request":
+            case "approval-result", "approval-request", "approval-resolved":
                 type = "status"; kind = legacyKind
             case "error":
                 type = "status"; kind = "notice"

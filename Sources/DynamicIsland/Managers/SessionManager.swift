@@ -1604,6 +1604,7 @@ final class SessionManager {
             if !duplicateReminder {
                 recordTaskAttention(TaskAttentionEvent(sessionID: session.id, kind: .permission,
                     requestID: session.pendingPermission?.id, nativeRequestID: message.nativeRequestId))
+                forwardToCompanionApproval(session: session, request: request)
             }
         } else if duplicateReminder || session.pendingPermissionQueue.count >= Self.maxQueuedPermissions {
             // 重复事件和队列上限都不能再占一个阻塞 hook；关闭新连接，让客户端走自己的兜底。
@@ -1613,12 +1614,38 @@ final class SessionManager {
             session.pendingPermissionQueue.append(request)
             recordTaskAttention(TaskAttentionEvent(sessionID: session.id, kind: .permission,
                 requestID: request.id, nativeRequestID: message.nativeRequestId))
+            forwardToCompanionApproval(session: session, request: request)
             AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
         }
         if message.type == .permissionRequest,
            [message.tool, message.permDescription, message.nativeRequestId].compactMap({ $0 })
             .contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             reportIntegrationActivity(message, session: session)
+        }
+    }
+
+    /// Stage-3 companion bridge (default off, env-gated): mirror the
+    /// enqueued permission to mac-host so the phone can decide; the
+    /// signed decision routes back by exact requestID. Island UI and
+    /// native prompts remain authoritative; a dead mac-host is silent.
+    private func forwardToCompanionApproval(session: AgentSession,
+                                            request: PendingPermission) {
+        CompanionApprovalAdapter.shared.forward(
+            sessionId: session.id, request: request
+        ) { [weak self, weak session] kind, text in
+            guard let self = self, let session = session else { return false }
+            switch kind {
+            case "approve":
+                guard request.canApprove else { return false }
+                return self.approvePermission(session: session, requestID: request.id)
+            case "deny":
+                self.denyPermission(session: session, requestID: request.id,
+                                    message: text)
+                return true
+            default:
+                // modify/answer are not permission decisions; never guess.
+                return false
+            }
         }
     }
 
