@@ -13,7 +13,7 @@ enum WebSocketCodec {
 
     static func acceptKey(for clientKey: String) -> String {
         let digest = Insecure.SHA1.hash(data: Data((clientKey + guid).utf8))
-        return Data(digest).base64EncodedString()
+        return digest.withUnsafeBytes { Data($0).base64EncodedString() }
     }
 
     enum Opcode: UInt8 {
@@ -142,23 +142,42 @@ final class WSFrameParser {
 
 /// Binary frame envelope for captured JPEGs (server -> client):
 ///   bytes 0-1  "XI" magic
-///   byte  2    version (1)
+///   byte  2    version (2; bridge-protocol-v2 §二)
 ///   bytes 3-4  JSON header length, UInt16 big-endian
-///   then       JSON header {windowID, seq, width, height, tsMs, quality, fps}
+///   then       JSON header with the unified v2 fields
+///              {v:2, type:"frame", kind:"jpeg", id, sessionId, seq,
+///               windowID, width, height, ts, quality, fps}
+///              (tsMs is kept as a legacy mirror of ts)
 ///   then       JPEG bytes
 /// One self-describing message keeps metadata and pixels in sync; the PWA
 /// slices the JPEG into a Blob for an <img>/canvas without base64 overhead.
+/// Readers must accept version 1 headers too (no v/type/kind/id/ts).
 enum FrameEnvelope {
+    static let version: UInt8 = 2
+
     static func pack(header: [String: Any], jpeg: Data) -> Data? {
         guard let headerData = JSONWire.encodeObject(header),
               headerData.count <= 0xFFFF else { return nil }
         var out = Data()
         out.reserveCapacity(5 + headerData.count + jpeg.count)
-        out.append(contentsOf: [0x58, 0x49, 0x01]) // "XI", v1
+        out.append(contentsOf: [0x58, 0x49, version]) // "XI", v2
         out.append(UInt8((headerData.count >> 8) & 0xFF))
         out.append(UInt8(headerData.count & 0xFF))
         out.append(headerData)
         out.append(jpeg)
         return out
+    }
+
+    /// Split a packed frame back into header + JPEG. Used by the signaling
+    /// bridge to re-chunk frames as frame-chunk messages; accepts v1 and v2.
+    static func unpack(_ data: Data) -> (header: [String: Any], jpeg: Data)? {
+        guard data.count >= 5, data[0] == 0x58, data[1] == 0x49,
+              data[2] == 1 || data[2] == 2 else { return nil }
+        let headerLength = Int(data[3]) << 8 | Int(data[4])
+        guard data.count >= 5 + headerLength else { return nil }
+        let headerData = data.subdata(in: 5..<(5 + headerLength))
+        guard let header = (try? JSONSerialization.jsonObject(with: headerData))
+                as? [String: Any] else { return nil }
+        return (header, data.subdata(in: (5 + headerLength)..<data.count))
     }
 }

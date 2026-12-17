@@ -1,0 +1,813 @@
+import Foundation
+
+/// Signaling bridge (bridge-protocol-v2 §四): joins the pairing room on
+/// the signaling service as host and ferries the three message classes
+/// between the guest PWA and HostCore:
+///
+///   guest -> host   control (listWindows/startCapture/stopCapture/
+///                   injectText/…), signed approval decisions, frame acks
+///   host -> guest   window list / status / approval receipts (text sink),
+///                   captured frames re-chunked as frame-chunk (binary sink)
+///
+/// Room convention (signaling/server.mjs): WS /v1/rooms/<roomId>/ws with
+/// `Authorization: Bearer <hostToken>`; the service answers `welcome`,
+/// relays `peer-joined`/`peer-left`, acks deliveries, and closes with
+/// 4001 (replaced) / 4002 (session expired) / 4003 (pairing cancelled).
+///
+/// Wire shape is the unified v2 envelope. The currently deployed room
+/// service only relays {type:"signal"|"status", kind:<whitelist>} and
+/// rejects v2 types with invalid_message/invalid_kind; when that happens
+/// this client switches to wrapping the same v2 envelope as the payload
+/// of a whitelisted outer message (frame-chunk rides signal/renegotiate,
+/// the only channel whose 64KB cap fits a chunk) and resends the rejected
+/// message once. Once the service whitelists v2 kinds, no wrapping occurs.
+final class SignalingClient: NSObject {
+    /// Raw JPEG bytes per chunk: base64 of 32KB is ~43.7KB, so the whole
+    /// JSON message stays under the 48KB single-chunk budget and the
+    /// room service's 64KB WebSocket cap.
+    static let chunkRawBytes = 32 * 1024
+    static let maxChunkMessageBytes = 48 * 1024
+    /// Degraded-channel frame pacing: the room service rate-limits to
+    /// 600 messages/minute/connection, so signaling frames are a
+    /// latest-frame-wins trickle, not the 15fps local stream.
+    static let minFrameInterval: TimeInterval = 0.4
+
+    private let config: HostConfig
+    private let core: HostCore
+    private let approvalVerifier: ApprovalDecisionVerifier?
+    /// Pairing-bound keys: HS256 derived from the QR token at startup;
+    /// the Ed25519 device key is registered here once pairing status /
+    /// welcome reveals it.
+    private let pairingKeyProvider: PairingApprovalKeyProvider?
+    private let queue = DispatchQueue(label: "xisland.machost.signaling")
+    private var session: URLSession?
+    private var task: URLSessionWebSocketTask?
+    private var generation = 0
+    private var disconnectHandledGeneration = -1
+    private var stopped = false
+    private var fatal = false
+    private var connected = false
+    private var peerPresent = false
+    private var reconnectAttempt = 0
+    private var legacyWrap = false
+    private var webrtcNoticeSent = false
+    private var lastFrameSentAt: Date?
+    private var pendingChunkSends = 0
+    private var recentOutbound: [String: [String: Any]] = [:]
+    private var recentOutboundOrder: [String] = []
+
+    init(config: HostConfig, core: HostCore,
+         approvalVerifier: ApprovalDecisionVerifier?,
+         pairingKeyProvider: PairingApprovalKeyProvider? = nil) {
+        self.config = config
+        self.core = core
+        self.approvalVerifier = approvalVerifier
+        self.pairingKeyProvider = pairingKeyProvider
+        super.init()
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            guard self.config.signalingEnabled else {
+                Self.log("signaling not configured; bridge disabled")
+                return
+            }
+            self.core.register(self)
+            self.connect()
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.stopped = true
+            self.generation += 1
+            self.task?.cancel(with: .goingAway, reason: nil)
+            self.task = nil
+            self.session?.invalidateAndCancel()
+            self.session = nil
+            self.connected = false
+            self.peerPresent = false
+            self.core.unregister(self)
+        }
+    }
+
+    private func connect() {
+        guard !stopped, !fatal else { return }
+        guard let base = config.signalingURL, let roomID = config.roomID,
+              let hostToken = config.hostToken,
+              let url = Self.roomURL(base: base, roomID: roomID) else {
+            Self.log("invalid signaling configuration; bridge disabled")
+            fatal = true
+            return
+        }
+        generation += 1
+        let gen = generation
+        var request = URLRequest(url: url)
+        // Header auth (the service also accepts ?token= for browsers);
+        // keeping the token out of the URL keeps it out of logs.
+        request.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 15
+
+        let delegateQueue = OperationQueue()
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.underlyingQueue = queue
+        let session = URLSession(configuration: .default,
+                                 delegate: self, delegateQueue: delegateQueue)
+        self.session = session
+        let task = session.webSocketTask(with: request)
+        self.task = task
+        connected = false
+        peerPresent = false
+        webrtcNoticeSent = false
+        Self.log("joining signaling room \(roomID) at \(url.scheme ?? "?")://\(url.host ?? "?")")
+        task.resume()
+        receiveLoop(task: task, generation: gen)
+        schedulePing(task: task, generation: gen)
+    }
+
+    private func receiveLoop(task: URLSessionWebSocketTask, generation gen: Int) {
+        task.receive { [weak self] result in
+            guard let self = self else { return }
+            self.queue.async {
+                guard gen == self.generation, !self.stopped else { return }
+                switch result {
+                case .success(let message):
+                    switch message {
+                    case .string(let text):
+                        self.handleIncoming(Data(text.utf8))
+                    case .data(let data):
+                        self.handleIncoming(data)
+                    @unknown default:
+                        break
+                    }
+                    self.receiveLoop(task: task, generation: gen)
+                case .failure(let error):
+                    self.handleDisconnect(generation: gen,
+                                          reason: "receive failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func schedulePing(task: URLSessionWebSocketTask, generation gen: Int) {
+        queue.asyncAfter(deadline: .now() + 25) { [weak self] in
+            guard let self = self, gen == self.generation, !self.stopped,
+                  self.task === task else { return }
+            task.sendPing { [weak self] error in
+                guard let self = self, let error = error else { return }
+                self.queue.async {
+                    self.handleDisconnect(generation: gen,
+                                          reason: "ping failed: \(error.localizedDescription)")
+                }
+            }
+            self.schedulePing(task: task, generation: gen)
+        }
+    }
+
+    /// Idempotent per connection generation: receive failure, ping
+    /// failure and the delegate close callback can all fire for one drop.
+    private func handleDisconnect(generation gen: Int, reason: String) {
+        guard gen == generation, disconnectHandledGeneration != gen else { return }
+        disconnectHandledGeneration = gen
+        connected = false
+        peerPresent = false
+        pendingChunkSends = 0
+        task = nil
+        session?.invalidateAndCancel()
+        session = nil
+        if stopped || fatal {
+            Self.log("signaling disconnected (\(reason)); not reconnecting")
+            return
+        }
+        let delay = min(30.0, pow(2.0, Double(reconnectAttempt)))
+            + Double.random(in: 0...0.5)
+        reconnectAttempt += 1
+        Self.log("signaling disconnected (\(reason)); reconnecting in \(String(format: "%.1f", delay))s")
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, !self.stopped, !self.fatal,
+                  gen == self.generation else { return }
+            self.connect()
+        }
+    }
+
+    // MARK: Room URL
+
+    /// Normalize --signaling into the room WebSocket URL: http->ws,
+    /// https->wss, and append /v1/rooms/<room>/ws unless the operator
+    /// already pasted a full room path.
+    static func roomURL(base: String, roomID: String) -> URL? {
+        guard var components = URLComponents(string: base),
+              let scheme = components.scheme?.lowercased(),
+              components.host != nil else { return nil }
+        switch scheme {
+        case "http": components.scheme = "ws"
+        case "https": components.scheme = "wss"
+        case "ws", "wss": break
+        default: return nil
+        }
+        let path = components.percentEncodedPath
+        if !path.contains("/v1/rooms/") {
+            let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
+            let room = roomID.addingPercentEncoding(
+                withAllowedCharacters: CharacterSet.urlPathAllowed
+                    .subtracting(CharacterSet(charactersIn: "/"))) ?? roomID
+            components.percentEncodedPath = trimmed + "/v1/rooms/" + room + "/ws"
+        }
+        components.query = nil
+        return components.url
+    }
+
+    static func log(_ message: String) {
+        FileHandle.standardError.write(Data("[signaling] \(message)\n".utf8))
+    }
+}
+
+// MARK: - URLSessionWebSocketDelegate
+
+extension SignalingClient: URLSessionWebSocketDelegate {
+    func urlSession(_ session: URLSession,
+                    webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol protocol: String?) {
+        queue.async { [weak self] in
+            guard let self = self, self.task === webSocketTask else { return }
+            self.connected = true
+            Self.log("signaling socket open; waiting for welcome")
+        }
+    }
+
+    func urlSession(_ session: URLSession,
+                    webSocketTask: URLSessionWebSocketTask,
+                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+                    reason: Data?) {
+        queue.async { [weak self] in
+            guard let self = self, self.task === webSocketTask else { return }
+            let code = closeCode.rawValue
+            // 4001 replaced by a newer host connection (reconnecting
+            // would fight it), 4002 session expired, 4003 pairing
+            // cancelled: all need a fresh pairing, not a retry loop.
+            if code == 4001 || code == 4002 || code == 4003 {
+                self.fatal = true
+            }
+            self.handleDisconnect(generation: self.generation,
+                                  reason: "closed with code \(code)")
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        queue.async { [weak self] in
+            guard let self = self, self.task === task else { return }
+            if let http = task.response as? HTTPURLResponse,
+               [401, 404, 410].contains(http.statusCode) {
+                // Bad host token / unknown room / expired session:
+                // retrying with the same credentials cannot succeed.
+                self.fatal = true
+                self.handleDisconnect(generation: self.generation,
+                                      reason: "upgrade rejected HTTP \(http.statusCode)")
+                return
+            }
+            if let error = error {
+                self.handleDisconnect(generation: self.generation,
+                                      reason: "task failed: \(error.localizedDescription)")
+            }
+        }
+    }
+}
+
+// MARK: - Inbound routing (guest -> host)
+
+extension SignalingClient {
+    private func handleIncoming(_ data: Data) {
+        guard let object = (try? JSONSerialization.jsonObject(with: data))
+                as? [String: Any] else {
+            Self.log("dropping non-JSON signaling message")
+            return
+        }
+        route(object)
+    }
+
+    private func route(_ object: [String: Any]) {
+        let type = object["type"] as? String ?? ""
+        let kind = object["kind"] as? String ?? ""
+        let payload = object["payload"] as? [String: Any]
+
+        switch type {
+        case "welcome":
+            connected = true
+            reconnectAttempt = 0
+            peerPresent = (object["peerPresent"] as? Bool) ?? false
+            Self.log("in room as host; guest \(peerPresent ? "present" : "not present yet")")
+            registerDevice(from: object)
+            fetchPairingStatus()
+            if peerPresent { core.sendHello(to: self) }
+            return
+        case "peer-joined":
+            peerPresent = true
+            Self.log("guest joined the room")
+            registerDevice(from: object)
+            fetchPairingStatus()
+            core.sendHello(to: self)
+            return
+        case "peer-left":
+            peerPresent = false
+            Self.log("guest left the room")
+            return
+        case "pong":
+            return
+        case "error":
+            handleServerError(object)
+            return
+        case "ack":
+            // Frame ack (v2 or legacy) drives RTT adaptation; the room
+            // service's delivery ack {delivered,queued,id} has no seq
+            // and is not a frame ack.
+            if let seq = Self.ackSeq(from: object) {
+                core.handle(ClientMessage(type: "ack", seq: seq), from: self)
+            }
+            return
+        case "signal":
+            if let payload = payload, (payload["v"] as? NSNumber)?.intValue == 2 {
+                route(payload) // wrapped v2 envelope
+            } else {
+                noteWebRTCUnsupported(kind: kind)
+            }
+            return
+        case "status":
+            if let payload = payload {
+                if (payload["v"] as? NSNumber)?.intValue == 2 {
+                    route(payload)
+                } else if kind == "approval-result" {
+                    handleApprovalPayload(payload,
+                                          outerSessionId: object["sessionId"] as? String)
+                } else {
+                    routeAppMessage(payload)
+                }
+            }
+            return
+        case "control":
+            // Fields live in payload normally, but the PWA room-degraded
+            // form puts them on the envelope itself; merge both.
+            var fields = object
+            if let payload = payload {
+                for (key, value) in payload { fields[key] = value }
+            }
+            handleControl(kind: kind, payload: fields,
+                          sessionId: object["sessionId"] as? String)
+            return
+        case "approval":
+            if let payload = payload {
+                handleApprovalPayload(payload,
+                                      outerSessionId: object["sessionId"] as? String)
+            } else {
+                sendError(code: "approval_malformed",
+                          message: "approval message needs a signed-envelope payload",
+                          sessionId: object["sessionId"] as? String)
+            }
+            return
+        default:
+            // Legacy direct shapes: {type:"listWindows",…},
+            // {type:"approval-decision",…}, app messages {kind:"text",…}.
+            if type == "approval-decision" || kind == "approval-decision" {
+                handleApprovalPayload(object,
+                                      outerSessionId: object["sessionId"] as? String)
+            } else if !kind.isEmpty, type.isEmpty || type == kind {
+                routeAppMessage(object)
+            } else if let data = JSONWire.encodeObject(object),
+                      let message = JSONWire.decodeControlMessage(data) {
+                core.handle(message, from: self)
+            } else {
+                sendError(code: "unknown_message",
+                          message: "unrecognized signaling message type: \(type)",
+                          sessionId: object["sessionId"] as? String)
+            }
+        }
+    }
+
+    /// Frame-ack seq from either shape; nil for delivery acks.
+    static func ackSeq(from object: [String: Any]) -> UInt64? {
+        if object["delivered"] != nil || object["queued"] != nil { return nil }
+        if let seq = (object["seq"] as? NSNumber)?.uint64Value { return seq }
+        if let payload = object["payload"] as? [String: Any],
+           let seq = (payload["seq"] as? NSNumber)?.uint64Value { return seq }
+        return nil
+    }
+
+    private func handleServerError(_ object: [String: Any]) {
+        let code = object["code"] as? String ?? "unknown"
+        let message = object["message"] as? String ?? ""
+        switch code {
+        case "invalid_message", "invalid_kind":
+            // Deployed room service does not whitelist v2 yet: wrap from
+            // now on and resend the rejected message once, wrapped.
+            if !legacyWrap {
+                legacyWrap = true
+                Self.log("room service rejected v2 envelope (\(code)); switching to wrapped transport")
+            }
+            if let id = object["id"] as? String,
+               let envelope = recentOutbound[id] {
+                sendEnvelope(envelope, alreadyWrappedRetry: true)
+            }
+        case "peer_offline":
+            peerPresent = false
+            Self.log("guest offline; dropping outbound until peer-joined")
+        case "rate_limited":
+            Self.log("room service rate limit hit; frame trickle will slow via pacing")
+        default:
+            Self.log("room service error \(code): \(message)")
+        }
+    }
+
+    /// Register device public key / fingerprint when a message carries
+    /// them (welcome may grow a device field; pairing status has it now).
+    private func registerDevice(from object: [String: Any]) {
+        guard let provider = pairingKeyProvider,
+              let device = object["device"] as? [String: Any] else { return }
+        let registered = provider.registerDevice(
+            publicKey: device["publicKey"] as? String,
+            fingerprint: device["fingerprint"] as? String)
+        Self.log(registered
+            ? "device Ed25519 public key registered for approval verification"
+            : "device public key present but not parseable as Ed25519 (HS256 path still available)")
+    }
+
+    /// GET /v1/pairings/<id> with the host token: the redeemed device's
+    /// publicKey + fingerprint live there. Best-effort and idempotent;
+    /// failure only means Ed25519 decisions cannot verify yet.
+    private func fetchPairingStatus() {
+        guard pairingKeyProvider != nil,
+              let base = config.signalingURL,
+              let pairingID = config.pairingID,
+              let hostToken = config.hostToken,
+              let url = Self.pairingStatusURL(base: base, pairingID: pairingID)
+        else { return }
+        var request = URLRequest(url: url)
+        request.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            guard let self = self else { return }
+            if let error = error {
+                Self.log("pairing status fetch failed: \(error.localizedDescription)")
+                return
+            }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let data = data,
+                  let object = (try? JSONSerialization.jsonObject(with: data))
+                    as? [String: Any] else {
+                Self.log("pairing status fetch returned no usable device info")
+                return
+            }
+            self.queue.async { self.registerDevice(from: object) }
+        }.resume()
+    }
+
+    /// http(s) counterpart of roomURL for the pairing-status endpoint.
+    static func pairingStatusURL(base: String, pairingID: String) -> URL? {
+        guard var components = URLComponents(string: base),
+              let scheme = components.scheme?.lowercased(),
+              components.host != nil else { return nil }
+        switch scheme {
+        case "ws": components.scheme = "http"
+        case "wss": components.scheme = "https"
+        case "http", "https": break
+        default: return nil
+        }
+        var path = components.percentEncodedPath
+        if let roomRange = path.range(of: "/v1/rooms/") {
+            path = String(path[..<roomRange.lowerBound])
+        }
+        if path.hasSuffix("/") { path = String(path.dropLast()) }
+        let id = pairingID.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet.urlPathAllowed
+                .subtracting(CharacterSet(charactersIn: "/"))) ?? pairingID
+        components.percentEncodedPath = path + "/v1/pairings/" + id
+        components.query = nil
+        return components.url
+    }
+
+    private func noteWebRTCUnsupported(kind: String) {
+        Self.log("ignoring WebRTC signaling kind \(kind): host serves frames, not media")
+        guard !webrtcNoticeSent else { return }
+        webrtcNoticeSent = true
+        sendEnvelope(Self.envelope(type: "status", kind: "notice",
+                                   sessionId: core.currentCaptureSessionId(),
+                                   payload: ["kind": "webrtc-unsupported",
+                                             "message": "host streams frame-chunk, not WebRTC media"]))
+    }
+
+    /// Guest control kinds from bridge-protocol-v2 §四 plus the PWA's
+    /// app-level kinds. Unknown kinds get an error, never silent drops.
+    private func handleControl(kind: String, payload: [String: Any],
+                               sessionId: String?) {
+        switch kind {
+        case "hello", "request-status":
+            core.sendHello(to: self)
+            core.handle(ClientMessage(type: "listWindows", sessionId: sessionId),
+                        from: self)
+        case "request-snapshot", "request-media":
+            core.sendHello(to: self)
+            core.handle(ClientMessage(type: "listWindows", sessionId: sessionId),
+                        from: self)
+        case "text":
+            var merged = payload
+            merged["type"] = "injectText"
+            if merged["submit"] == nil { merged["submit"] = true }
+            forwardControl(merged, sessionId: sessionId)
+        case "listWindows", "startCapture", "stopCapture", "setQuality",
+             "injectText", "permissions", "ping":
+            var merged = payload
+            merged["type"] = kind
+            forwardControl(merged, sessionId: sessionId)
+        default:
+            sendError(code: "unknown_control",
+                      message: "unknown control kind: \(kind)",
+                      sessionId: sessionId)
+        }
+    }
+
+    private func forwardControl(_ object: [String: Any], sessionId: String?) {
+        var object = object
+        if object["sessionId"] == nil, let sessionId = sessionId {
+            object["sessionId"] = sessionId
+        }
+        guard let data = JSONWire.encodeObject(object),
+              let message = JSONWire.decodeControlMessage(data) else {
+            sendError(code: "bad_control", message: "control payload is not decodable",
+                      sessionId: sessionId)
+            return
+        }
+        core.handle(message, from: self)
+    }
+
+    /// Legacy app messages ({kind:"hello"|"text"|…}) from the current PWA
+    /// status channel, and approval decisions smuggled the same way.
+    private func routeAppMessage(_ object: [String: Any]) {
+        let kind = (object["kind"] as? String) ?? (object["type"] as? String) ?? ""
+        if kind == "approval-decision" {
+            handleApprovalPayload(object,
+                                  outerSessionId: object["sessionId"] as? String)
+            return
+        }
+        handleControl(kind: kind, payload: object,
+                      sessionId: object["sessionId"] as? String)
+    }
+
+    /// Approval decisions must arrive as a signed envelope, either as the
+    /// payload itself or under payload.envelope. Unsigned decisions
+    /// (the pre-v2 PWA shape) are rejected, never executed.
+    private func handleApprovalPayload(_ payload: [String: Any],
+                                       outerSessionId: String?) {
+        let envelope = (payload["envelope"] as? [String: Any])
+            ?? (payload["decisionEnvelope"] as? [String: Any])
+            ?? payload
+        guard envelope["sig"] is String, envelope["alg"] is String else {
+            sendError(code: "approval_unsigned",
+                      message: "approval decision must carry a signed envelope",
+                      sessionId: outerSessionId
+                          ?? (payload["sessionId"] as? String))
+            return
+        }
+        guard let verifier = approvalVerifier else {
+            sendError(code: "approval_unverifiable",
+                      message: "no approval verification key configured on host",
+                      sessionId: outerSessionId)
+            return
+        }
+        switch verifier.verify(envelope: envelope,
+                               expectedSessionId: outerSessionId) {
+        case .success(let decision):
+            Self.log("verified approval decision \(decision.kind) for request \(decision.requestId)")
+            core.applyApprovalDecision(decision, from: self)
+        case .failure(let error):
+            Self.log("rejected approval decision: \(error.description)")
+            let inner = envelope["payload"] as? [String: Any]
+            sendError(code: error.code, message: error.description,
+                      sessionId: outerSessionId
+                          ?? (inner?["sessionId"] as? String),
+                      requestId: inner?["requestId"] as? String)
+        }
+    }
+}
+
+// MARK: - Outbound (host -> guest), ClientSink
+
+extension SignalingClient: ClientSink {
+    /// HostCore text output (dual-shape v2 object) re-wrapped into the
+    /// strict v2 envelope for the room channel.
+    func sendText(_ data: Data) {
+        queue.async { [weak self] in
+            guard let self = self, self.connected, self.peerPresent else { return }
+            guard let object = (try? JSONSerialization.jsonObject(with: data))
+                    as? [String: Any] else { return }
+            let legacyKind = (object["kind"] as? String)
+                ?? (object["type"] as? String) ?? "notice"
+            var payload = (object["payload"] as? [String: Any]) ?? object
+            // Payload mirrors kind/type/sessionId: receivers route on
+            // payload.kind, and the relay may strip top-level fields.
+            payload["kind"] = legacyKind
+            payload["type"] = legacyKind
+            if payload["sessionId"] == nil, let sessionId = object["sessionId"] {
+                payload["sessionId"] = sessionId
+            }
+            // Primary shapes stay inside the room service whitelist
+            // (signal/status/control/ack/frame kinds); the v2 fields
+            // ride on the envelope and in the payload mirrors.
+            let type: String
+            let kind: String
+            switch legacyKind {
+            case "windows", "injected":
+                type = "control"; kind = legacyKind
+            case "approval-result", "approval-request":
+                type = "status"; kind = legacyKind
+            case "error":
+                type = "status"; kind = "notice"
+            default:
+                type = "status"; kind = "state"
+            }
+            self.sendEnvelope(Self.envelope(
+                type: type, kind: kind,
+                id: object["id"] as? String,
+                sessionId: object["sessionId"] as? String,
+                payload: payload))
+        }
+    }
+
+    /// Captured frame -> frame-chunk messages, latest-frame-wins with
+    /// pacing (see minFrameInterval). Frames are dropped, never queued,
+    /// while the guest is absent or a previous frame is still sending.
+    func sendBinary(_ data: Data) {
+        queue.async { [weak self] in
+            guard let self = self, self.connected, self.peerPresent,
+                  self.pendingChunkSends == 0 else { return }
+            let now = Date()
+            if let last = self.lastFrameSentAt,
+               now.timeIntervalSince(last) < Self.minFrameInterval { return }
+            guard let (header, jpeg) = FrameEnvelope.unpack(data) else { return }
+            let chunks = Self.frameChunkEnvelopes(header: header, jpeg: jpeg)
+            guard !chunks.isEmpty else { return }
+            self.lastFrameSentAt = now
+            for chunk in chunks {
+                self.pendingChunkSends += 1
+                self.sendEnvelope(chunk) { [weak self] in
+                    self?.queue.async { self?.pendingChunkSends -= 1 }
+                }
+            }
+        }
+    }
+
+    /// Split one JPEG into v2 frame-chunk envelopes. Each message's
+    /// base64 payload is <= 48KB (see chunkRawBytes); the guest
+    /// reassembles by (seq, index, count) and discards on timeout.
+    static func frameChunkEnvelopes(header: [String: Any],
+                                    jpeg: Data) -> [[String: Any]] {
+        guard !jpeg.isEmpty else { return [] }
+        let seq = (header["seq"] as? NSNumber)?.uint64Value ?? 0
+        let sessionId = header["sessionId"] as? String
+        let ts = (header["ts"] as? NSNumber)?.doubleValue
+            ?? (header["tsMs"] as? NSNumber)?.doubleValue
+            ?? Date().timeIntervalSince1970 * 1000
+        let count = (jpeg.count + chunkRawBytes - 1) / chunkRawBytes
+        var envelopes: [[String: Any]] = []
+        envelopes.reserveCapacity(count)
+        for index in 0..<count {
+            let start = index * chunkRawBytes
+            let end = min(start + chunkRawBytes, jpeg.count)
+            let slice = jpeg.subdata(in: start..<end)
+            var payload: [String: Any] = [
+                "seq": Int(seq),
+                "index": index,
+                "count": count,
+                "data": slice.base64EncodedString(),
+                "mime": "image/jpeg",
+            ]
+            for key in ["windowID", "width", "height", "quality", "fps"] {
+                if let value = header[key] { payload[key] = value }
+            }
+            if let sessionId = sessionId { payload["sessionId"] = sessionId }
+            var envelope = Self.envelope(
+                type: "frame", kind: "frame-chunk",
+                id: "frame-\(seq)-\(index)",
+                sessionId: sessionId, payload: payload)
+            envelope["seq"] = Int(seq)
+            envelope["ts"] = ts
+            envelopes.append(envelope)
+        }
+        return envelopes
+    }
+
+    static func envelope(type: String, kind: String, id: String? = nil,
+                         sessionId: String? = nil,
+                         payload: [String: Any]) -> [String: Any] {
+        var envelope: [String: Any] = [
+            "v": 2,
+            "type": type,
+            "kind": kind,
+            "id": id ?? UUID().uuidString,
+            "ts": Date().timeIntervalSince1970 * 1000,
+            "payload": payload,
+        ]
+        if let sessionId = sessionId { envelope["sessionId"] = sessionId }
+        return envelope
+    }
+
+    private func sendError(code: String, message: String,
+                           sessionId: String?, requestId: String? = nil) {
+        // The room service has no "error" type whitelist entry, so the
+        // v2 error envelope rides as a status/notice payload with
+        // code/message mirrored at payload level for simple readers.
+        var payload: [String: Any] = [
+            "v": 2, "type": "error", "kind": "error",
+            "code": code, "message": message,
+            "payload": ["code": code, "message": message],
+        ]
+        if let requestId = requestId { payload["requestId"] = requestId }
+        if let sessionId = sessionId { payload["sessionId"] = sessionId }
+        sendEnvelope(Self.envelope(type: "status", kind: "notice",
+                                   sessionId: sessionId, payload: payload))
+    }
+
+    /// Send one v2 envelope, wrapping it for the deployed room service
+    /// when legacyWrap is on. Non-frame envelopes are cached briefly so
+    /// an invalid_message rejection can resend the exact message wrapped.
+    private func sendEnvelope(_ envelope: [String: Any],
+                              alreadyWrappedRetry: Bool = false,
+                              completion: (() -> Void)? = nil) {
+        guard connected, let task = task else { completion?(); return }
+        let isFrame = (envelope["type"] as? String) == "frame"
+        if !isFrame, let id = envelope["id"] as? String {
+            if recentOutbound[id] == nil { recentOutboundOrder.append(id) }
+            recentOutbound[id] = envelope
+            while recentOutboundOrder.count > 32 {
+                recentOutbound.removeValue(forKey: recentOutboundOrder.removeFirst())
+            }
+        }
+        let wire = (legacyWrap || alreadyWrappedRetry)
+            ? Self.wrapForLegacyRoomService(envelope) : envelope
+        guard let data = JSONWire.encodeObject(wire),
+              let text = String(data: data, encoding: .utf8) else {
+            completion?()
+            return
+        }
+        if isFrame, data.count > Self.maxChunkMessageBytes {
+            Self.log("dropping oversized frame-chunk (\(data.count) bytes)")
+            completion?()
+            return
+        }
+        task.send(.string(text)) { [weak self] error in
+            if let error = error {
+                Self.log("signaling send failed: \(error.localizedDescription)")
+                self?.queue.async {
+                    guard let self = self else { return }
+                    self.handleDisconnect(generation: self.generation,
+                                          reason: "send failed")
+                }
+            }
+            completion?()
+        }
+    }
+
+    /// Map a v2 envelope onto an older room service's whitelisted outer
+    /// shape (fallback only; current service accepts the primary forms).
+    /// The payload carries the routing fields itself, so receivers that
+    /// only see the payload still route correctly.
+    static func wrapForLegacyRoomService(_ envelope: [String: Any]) -> [String: Any] {
+        let type = envelope["type"] as? String ?? "status"
+        let kind = envelope["kind"] as? String ?? "notice"
+        var payload = (envelope["payload"] as? [String: Any]) ?? [:]
+        if payload["kind"] == nil { payload["kind"] = kind }
+        if payload["sessionId"] == nil, let sessionId = envelope["sessionId"] {
+            payload["sessionId"] = sessionId
+        }
+        let outerType: String
+        let outerKind: String
+        switch (type, kind) {
+        case ("frame", _):
+            outerType = "status"; outerKind = "frame-chunk"
+        case ("approval", "approval-request"):
+            outerType = "status"; outerKind = "approval-request"
+        case ("approval", _):
+            outerType = "status"; outerKind = "approval-result"
+        case ("control", "windows"), ("control", "injected"):
+            outerType = "control"; outerKind = kind
+        case ("status", "progress"):
+            outerType = "status"; outerKind = "progress"
+        case ("status", "state"):
+            outerType = "status"; outerKind = "state"
+        default:
+            outerType = "status"; outerKind = "notice"
+        }
+        var wrapped: [String: Any] = [
+            "v": 2,
+            "type": outerType,
+            "kind": outerKind,
+            "payload": payload,
+        ]
+        if let id = envelope["id"] as? String { wrapped["id"] = id }
+        if let sessionId = envelope["sessionId"] { wrapped["sessionId"] = sessionId }
+        if let seq = envelope["seq"] { wrapped["seq"] = seq }
+        return wrapped
+    }
+}

@@ -11,6 +11,8 @@
 | `index.html` | 单页结构：画面舞台、审批、状态、文字、配对 |
 | `styles.css` | Liquid Glass 深色主题（毛玻璃、镜面高光、安全区、减动效/减透明适配） |
 | `app.js` | 配对解析、扫码、WebRTC、帧流降级、审批、状态模式、演示模式 |
+| `bridge-v2.mjs` | Bridge Protocol v2 纯逻辑：签名信封、frame-chunk 重组、二进制帧解析、统一 ack、Mixed Content 防护（无 DOM，Node 可测） |
+| `test-bridge-v2.mjs` | 上述逻辑自测，含与 `../approval/src/signing.mjs` 的签名互验 |
 | `manifest.webmanifest` | PWA 安装信息（standalone、192/512/maskable 图标） |
 | `sw.js` | 离线外壳缓存（不缓存令牌 URL 与任何业务数据） |
 | `icons/` | `icon.svg` + 192 / 512 / maskable PNG |
@@ -38,7 +40,7 @@ Mac 端二维码是 signaling 约定的 JSON，查看端扫码后自动兑换：
 ```
 
 流程：`POST {server}{redeemPath}`，body `{token, deviceName, devicePublicKey}`
-（查看端用 WebCrypto 生成 ECDH P-256 公钥登记）→ 拿到 `{roomId, guestToken, wsPath, host, device}`
+（查看端生成 Ed25519 密钥对，公钥 SPKI 以 `devicePublicKey` 登记供 host 验审批签名；Ed25519 不可用时登记 ECDH P-256 公钥、签名落 HS256）→ 拿到 `{roomId, guestToken, wsPath, host, device}`
 → 连 `WS {server→wss}{wsPath}?token={guestToken}`。本机指纹会显示在消息区，
 **与 Mac 上核对一致再信任这次配对**。一次性令牌兑换后即失效；
 勾选「记住配对」时只存 `guestToken`（24 小时会话）以便重连，过期（关闭码 4002）会提示重新扫码。
@@ -60,7 +62,7 @@ https://<host>/pwa/#pairingId=…&token=…&server=https://<信令服务>
 {"type":"signal","kind":"sdp-answer","id":"…","payload":{"type":"answer","sdp":"…"}}
 {"type":"signal","kind":"sdp-offer","id":"…","payload":{"type":"offer","sdp":"…"}}
 {"type":"signal","kind":"ice-candidate","id":"…","payload":{/* RTCIceCandidateInit */}}
-{"type":"status","kind":"approval-result","id":"…","payload":{"requestId":"r1","decision":"approved"}}
+{"type":"status","kind":"approval-result","id":"…","payload":{"requestId":"r1","sessionId":"s1","kind":"approve","decision":"approved","envelope":{/* 签名信封，见 v2 一节 */}}}
 {"type":"status","kind":"notice","id":"…","payload":{"kind":"text","text":"…"}}
 {"type":"ping","id":"…"}
 ```
@@ -92,8 +94,8 @@ DataChannel 上是同一套 JSON（`kind` 与 `type` 互为镜像）；走信令
 | `hello` | `role:"viewer"`, `caps:[…]` | 进房间 / DataChannel 打开时 |
 | `request-status` | — | 请求状态列表 |
 | `request-media` / `request-snapshot` | — | 重试画面 / 要一帧快照 |
-| `approval-decision` | `id`, `decision:"approve"\|"deny"` | 审批决定 |
-| `text` | `id`, `text` | 文字输入 |
+| 审批决定（v2） | 签名信封，见下节 | 批准 / 拒绝 / 改参数 / 回答 |
+| 注入（v2） | `control/injectText` + `sessionId`，见下节 | 文字输入 |
 
 host 发来（查看端渲染）：
 
@@ -106,8 +108,45 @@ host 发来（查看端渲染）：
 | `frame` | `data`（base64 或 data URL）, `mime`, `seq` | 帧流降级显示（乱序旧帧自动丢弃） |
 | `hello` | `name` | 顶部状态胶囊显示 Mac 名称 |
 
-另外，DataChannel 上的**二进制消息**约定为一张 JPEG 帧，直接进帧流显示。
+另外，DataChannel / 本地 WS 上的**二进制消息**为 XI 头 + JPEG 帧（裸 JPEG 兼容），显示后统一 ack，见下节。
 `state` 取值：`running / waiting / approval / completed / failed / idle`（常见别名自动归一）。
+
+## Bridge Protocol v2（第二阶段）
+
+约定全文见 `../docs/bridge-protocol-v2.md`，PWA 侧实现要点：
+
+- **审批签名**：审批项的 `requestId`/`sessionId` 原样保留；决定发签名信封
+  `{v:1,alg,kid,iat,exp,nonce,payload:{requestId,sessionId,kind,params?,text?},sig}`，
+  `kind ∈ approve|deny|modify|answer`（带 `params` 的审批卡可改参数批准，带
+  `answerable/prompt` 的可文字回答），`sig` 覆盖 canonical JSON（排序键、无空白，
+  与 `approval/src/signing.mjs` 一致，可被其 `verifyEnvelope` 直接验），
+  `kid = deviceFingerprint` 前 16 位。
+  优先 Ed25519：PWA 本机生成密钥对，公钥（SPKI DER、标准 base64）经 redeem 的
+  `devicePublicKey` 注册，host 从配对状态取公钥验签；私钥 PKCS8 存 localStorage
+  仅本机、绝不发送（「清除配对」一并清掉，下次配对重新生成身份）。
+  Ed25519 不可用时 HS256：密钥 = `SHA-256(UTF-8 配对二维码 token)` 原始字节
+  （host 创建配对时已知 token、guest 扫码已知；派生密钥存本机，token 本身不落盘）。
+  `guestToken` 不作派生材料——host 从不见 guestToken（服务端只存哈希）。
+- **外层信封**：DataChannel / 本地 WS 直连发原生 `{v:2,type,kind,id,sessionId,ts,payload}`
+  （审批 `type:"approval",kind:"decision",payload:<签名信封>`；注入
+  `type:"control",kind:"injectText",payload:{text,sessionId}`）。
+  经 signaling 房间降级时服务端只放行 `status` 且转发剥顶层字段，故包成
+  `{type:"status",kind:"approval-result"|"notice",payload:{…}}`，
+  `sessionId`/签名信封都在 payload 内，host 解包即得。
+- **帧**：本地 WS 与 DataChannel 二进制帧按 `XI` magic + version 2 + UInt16BE 头长
+  + JSON 头 + JPEG 解析（裸 JPEG 兼容旧 host）；信令降级 `frame-chunk`
+  （`payload={seq,index,count,data:base64}`，兼容整帧 base64 切串与逐片 base64 两种切法）
+  按 `seq`（+`sessionId`）重组，3 秒未收齐整帧丢弃，乱序旧帧丢弃。
+  帧显示（img load）后统一 ack `{v:2,type:"ack",kind:"frame",id,sessionId,seq,ts}`
+  （房间降级时整包进 `notice` payload）；解码失败/旧帧不 ack。
+- **注入**：文字输入发 `control/injectText` 并带 `sessionId`（最近活跃会话，
+  由状态/审批/hello 上报更新；审批决定永远用审批项自己的 `sessionId`）。
+- **Mixed Content**：页面 HTTPS 时禁止 `ws://`/`http://` 局域网直连（loopback 除外），
+  连接前拦截并提示改用 mac-host 同源入口或 `wss://` 信令；同源模式默认连
+  `location.host` 的 `/ws`（协议随页面）。
+
+自测：`node test-bridge-v2.mjs`（canonicalize 一致性、HS256/Ed25519 与 approval
+互验、chunk 重组/超时、二进制帧、ack 形状、Mixed Content）。
 
 ## 降级规则
 

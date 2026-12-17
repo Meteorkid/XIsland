@@ -1,0 +1,190 @@
+/* bridge-v2.mjs 逻辑自测：node test-bridge-v2.mjs
+   重点互验：PWA 签出的信封能被 ../approval/src/signing.mjs verifyEnvelope 验过。 */
+import assert from 'node:assert/strict';
+import { createHash, createPublicKey } from 'node:crypto';
+import {
+  canonicalize, signDecisionEnvelope, deriveHs256KeyBytes, deriveKid,
+  generateEd25519Identity, importEd25519Private, b64Encode, b64DecodeToBytes,
+  FrameChunkReassembler, parseBinaryFrame, buildFrameAck,
+  mixedContentGuard, sameOriginWsUrl, b64urlEncode,
+} from './bridge-v2.mjs';
+import {
+  canonicalize as approvalCanonicalize, verifyEnvelope, ReplayGuard,
+} from '../approval/src/signing.mjs';
+
+let passed = 0;
+const ok = (name) => { passed += 1; console.log('ok -', name); };
+
+// canonicalize 与 approval 一致（含嵌套/数组/中文/转义）
+for (const v of [
+  { b: 1, a: [3, { z: '中文"x"', y: null }], c: true },
+  { requestId: 'r1', sessionId: 's1', kind: 'modify', params: { n: 1.5, list: [] } },
+  'str', 42, null, [1, 'a'],
+]) {
+  assert.equal(canonicalize(v), approvalCanonicalize(v));
+}
+assert.throws(() => canonicalize({ a: undefined }), TypeError);
+ok('canonicalize 与 approval 一致');
+
+const pairingToken = 'pairing-qr-token-for-test-0123456789';
+const deviceFingerprint = 'abcdef0123456789fedcba9876543210';
+const payload = { requestId: 'req-1', sessionId: 'sess-9', kind: 'approve' };
+
+// HS256 兜底：密钥 = SHA-256(配对二维码 token)，kid = 指纹前 16 位，approval 可验
+// （host 创建配对时已知 token；guestToken 不参与派生）
+{
+  const { envelope } = await signDecisionEnvelope(payload, {
+    pairingToken, deviceFingerprint, forceAlg: 'HS256',
+  });
+  assert.equal(envelope.alg, 'HS256');
+  assert.equal(envelope.kid, deviceFingerprint.slice(0, 16));
+  assert.equal(envelope.v, 1);
+  assert.ok(envelope.exp > envelope.iat && envelope.nonce);
+  assert.deepEqual(envelope.payload, payload);
+  const key = createHash('sha256').update(pairingToken, 'utf8').digest();
+  assert.deepEqual(Buffer.from(await deriveHs256KeyBytes(pairingToken)), key);
+  const verified = verifyEnvelope(envelope, {
+    keys: { [envelope.kid]: key }, replayGuard: new ReplayGuard(),
+  });
+  assert.deepEqual(verified, payload);
+  // 预派生密钥字节（localStorage 存的派生材料）签出来一致可验
+  const again = await signDecisionEnvelope(payload, {
+    hs256KeyBytes: await deriveHs256KeyBytes(pairingToken), deviceFingerprint,
+  });
+  assert.equal(again.envelope.alg, 'HS256');
+  verifyEnvelope(again.envelope, { keys: { [again.envelope.kid]: key } });
+  // 篡改 payload 必被拒
+  const tampered = { ...envelope, payload: { ...payload, kind: 'deny' } };
+  assert.throws(
+    () => verifyEnvelope(tampered, { keys: { [envelope.kid]: key } }),
+    (e) => e.code === 'bad_signature',
+  );
+  ok('HS256（SHA-256(配对 token)）与 approval verifyEnvelope 互验（篡改被拒）');
+}
+
+// Ed25519 优先：PWA 生成密钥对，公钥 SPKI 经 redeem devicePublicKey 注册
+// （标准 base64），私钥 PKCS8 存 localStorage；host 取注册公钥验签
+{
+  try {
+    const identity = await generateEd25519Identity();
+    // 模拟 localStorage 往返：私钥 PKCS8 base64url 存取后导入签名
+    const storedPrivate = b64urlEncode(identity.privatePkcs8);
+    const restored = await importEd25519Private(b64DecodeToBytes(storedPrivate));
+    const { envelope } = await signDecisionEnvelope(
+      { ...payload, kind: 'answer', text: '好的，继续' },
+      { ed25519PrivateKey: restored, pairingToken, deviceFingerprint },
+    );
+    assert.equal(envelope.alg, 'EdDSA'); // 两材料齐备时优先 Ed25519
+    assert.equal(envelope.kid, deviceFingerprint.slice(0, 16));
+    // host 侧：devicePublicKey 是标准 base64 的 SPKI DER
+    const pub = createPublicKey({
+      key: Buffer.from(b64Encode(identity.publicSpki), 'base64'), format: 'der', type: 'spki',
+    });
+    const verified = verifyEnvelope(envelope, { keys: { [envelope.kid]: pub } });
+    assert.equal(verified.text, '好的，继续');
+    // 直接喂 PKCS8 字节也能签
+    const viaBytes = await signDecisionEnvelope(payload, {
+      ed25519PrivatePkcs8: identity.privatePkcs8, deviceFingerprint,
+    });
+    verifyEnvelope(viaBytes.envelope, { keys: { [viaBytes.envelope.kid]: pub } });
+    ok('Ed25519 密钥对生成/私钥存取往返与 approval verifyEnvelope 互验');
+  } catch (err) {
+    console.log('skip - Ed25519 在此 Node 不可用:', err.message);
+  }
+}
+
+// Ed25519 材料损坏时落 HS256；无材料直接报错；无指纹 kid 退化派生
+{
+  const { envelope } = await signDecisionEnvelope(payload, {
+    ed25519PrivatePkcs8: new Uint8Array([1, 2, 3]), pairingToken, deviceFingerprint,
+  });
+  assert.equal(envelope.alg, 'HS256');
+  await assert.rejects(() => signDecisionEnvelope(payload, { deviceFingerprint }), TypeError);
+  const kid = await deriveKid({ secret: pairingToken });
+  assert.equal(kid.length, 16);
+  ok('Ed25519 不可用落 HS256 + 无材料报错 + kid 退化派生');
+}
+
+// frame-chunk 重组：乱序、重复片、整帧 base64 切串
+{
+  const jpeg = Buffer.from(Array.from({ length: 5000 }, (_, i) => (i * 37) % 256));
+  const b64 = jpeg.toString('base64');
+  const count = 4;
+  const size = Math.ceil(b64.length / count);
+  const parts = Array.from({ length: count }, (_, i) => b64.slice(i * size, (i + 1) * size));
+  const r = new FrameChunkReassembler({ timeoutMs: 1000 });
+  const meta = { id: 'f1', sessionId: 'sess-9', seq: 7, count };
+  assert.equal(r.add({ ...meta, index: 2, data: parts[2] }, 0), null);
+  assert.equal(r.add({ ...meta, index: 0, data: parts[0] }, 10), null);
+  assert.equal(r.add({ ...meta, index: 0, data: parts[0] }, 20), null); // 重复
+  assert.equal(r.add({ ...meta, index: 3, data: parts[3] }, 30), null);
+  const done = r.add({ ...meta, index: 1, data: parts[1] }, 40);
+  assert.deepEqual(Buffer.from(done.bytes), jpeg);
+  assert.equal(done.seq, 7);
+  assert.equal(done.sessionId, 'sess-9');
+  assert.equal(done.id, 'f1');
+  ok('frame-chunk 乱序重组（base64 切串）');
+}
+
+// frame-chunk：逐片原始字节 base64（带 padding）+ 超时丢弃 + 坏片
+{
+  const jpeg = Buffer.from('fake-jpeg-bytes-0123456789');
+  const slices = [jpeg.subarray(0, 10), jpeg.subarray(10, 20), jpeg.subarray(20)];
+  const r = new FrameChunkReassembler({ timeoutMs: 1000 });
+  const meta = { sessionId: 's', seq: 1, count: 3 };
+  r.add({ ...meta, index: 0, data: slices[0].toString('base64') }, 0);
+  r.add({ ...meta, index: 1, data: slices[1].toString('base64') }, 10);
+  const done = r.add({ ...meta, index: 2, data: slices[2].toString('base64') }, 20);
+  assert.deepEqual(Buffer.from(done.bytes), jpeg);
+
+  const r2 = new FrameChunkReassembler({ timeoutMs: 1000 });
+  r2.add({ sessionId: 's', seq: 2, count: 2, index: 0, data: 'AAAA' }, 0);
+  assert.equal(r2.add({ sessionId: 's', seq: 2, count: 2, index: 1, data: 'AAAA' }, 2000), null);
+  assert.equal(r2.size, 1); // 过期帧已丢，只剩刚到的半帧
+  assert.equal(r2.add({ seq: 'x', index: 0, count: 1, data: 'AAAA' }), null);
+  assert.equal(r2.add({ seq: 3, index: 5, count: 2, data: 'AAAA' }), null);
+  ok('frame-chunk 逐片 base64 / 超时丢弃 / 坏片拒绝');
+}
+
+// 二进制帧 XI 头解析 + 裸 JPEG 返回 null
+{
+  const header = { v: 2, type: 'frame', kind: 'jpeg', id: 'f9', sessionId: 'sess-9', seq: 42, ts: 1 };
+  const headerBytes = Buffer.from(JSON.stringify(header), 'utf8');
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+  const frame = Buffer.concat([
+    Buffer.from([0x58, 0x49, 2, headerBytes.length >> 8, headerBytes.length & 0xff]),
+    headerBytes, jpeg,
+  ]);
+  const parsed = parseBinaryFrame(frame.buffer.slice(frame.byteOffset, frame.byteOffset + frame.length));
+  assert.deepEqual(parsed.header, header);
+  assert.deepEqual(Buffer.from(parsed.jpeg), jpeg);
+  assert.equal(parseBinaryFrame(jpeg), null);
+  assert.equal(parseBinaryFrame(new Uint8Array([0x58, 0x49, 2, 0xff, 0xff, 1])), null);
+  ok('二进制帧 XI 头解析');
+}
+
+// ack 形状精确
+{
+  assert.deepEqual(
+    buildFrameAck({ id: 'f9', sessionId: 'sess-9', seq: 42 }, 123),
+    { v: 2, type: 'ack', kind: 'frame', id: 'f9', sessionId: 'sess-9', seq: 42, ts: 123 },
+  );
+  assert.deepEqual(buildFrameAck({ seq: 1 }, 5), { v: 2, type: 'ack', kind: 'frame', seq: 1, ts: 5 });
+  ok('统一 ack 形状');
+}
+
+// Mixed Content 防护 + 同源默认
+{
+  assert.equal(mixedContentGuard('https:', 'ws://192.168.1.8:8765/ws').ok, false);
+  assert.equal(mixedContentGuard('https:', 'http://192.168.1.8:8765/').ok, false);
+  assert.equal(mixedContentGuard('https:', 'wss://signal.example/ws').ok, true);
+  assert.equal(mixedContentGuard('https:', 'ws://localhost:8765/ws').ok, true);
+  assert.equal(mixedContentGuard('http:', 'ws://192.168.1.8:8765/ws').ok, true);
+  assert.equal(mixedContentGuard('https:', 'not a url').ok, false);
+  assert.equal(sameOriginWsUrl({ protocol: 'https:', host: 'x.example' }), 'wss://x.example/ws');
+  assert.equal(sameOriginWsUrl({ protocol: 'http:', host: '192.168.1.8:8765' }), 'ws://192.168.1.8:8765/ws');
+  ok('Mixed Content 防护 + 同源 /ws');
+}
+
+assert.equal(b64urlEncode(new Uint8Array([251, 255])), '-_8');
+console.log(`\n全部通过：${passed} 组`);

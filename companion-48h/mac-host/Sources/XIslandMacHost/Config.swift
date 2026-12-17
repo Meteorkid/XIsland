@@ -12,6 +12,26 @@ struct HostConfig {
     var maxWidth: Int = 1440
     var initialFPS: Double = 15
     var jpegQuality: Double = 0.62
+    /// Signaling bridge (bridge-protocol-v2 §四). All three must be set
+    /// together: base URL of the signaling service, pairing room id, and
+    /// the host token issued when the pairing was created.
+    var signalingURL: String? = nil
+    var roomID: String? = nil
+    var hostToken: String? = nil
+    /// Pairing id, used to fetch pairing status (device public key +
+    /// fingerprint) for approval verification. Optional but recommended.
+    var pairingID: String? = nil
+    /// One-time pairing QR token the host created. Only used to derive
+    /// the HS256 approval key (SHA-256 raw bytes); never printed or sent.
+    /// Prefer the XISLAND_PAIRING_TOKEN env var over argv in production.
+    var pairingToken: String? = nil
+    /// Directory holding the built PWA; when set, HTTPServer serves it
+    /// same-origin at / (bridge-protocol-v2 §五) instead of the smoke page.
+    var pwaDirectory: String? = nil
+
+    var signalingEnabled: Bool {
+        signalingURL != nil && roomID != nil && hostToken != nil
+    }
 
     var isLoopback: Bool {
         bindAddress == "127.0.0.1" || bindAddress == "::1" || bindAddress == "localhost"
@@ -33,6 +53,15 @@ struct HostConfig {
       --max-width <px>  cap captured frame width (default 1440)
       --fps <n>         initial capture frame rate, 2...30 (default 15)
       --quality <0..1>  initial JPEG quality (default 0.62)
+      --signaling <url> signaling service base URL, ws/wss/http/https
+                        (requires --room and --host-token)
+      --room <id>       pairing room id from the signaling service
+      --host-token <t>  host token for the room (never printed back)
+      --pairing-id <id> pairing id; enables fetching the device public
+                        key for Ed25519 approval verification
+      --pairing-token <t> pairing QR token; derives the HS256 approval
+                        key (or set XISLAND_PAIRING_TOKEN instead)
+      --pwa-dir <path>  serve the PWA in this directory same-origin at /
       --help            show this help
     """
 
@@ -85,10 +114,44 @@ struct HostConfig {
             case "--quality":
                 guard let v = nextValue(), let n = Double(v) else { return .error("--quality needs a number") }
                 config.jpegQuality = min(0.9, max(0.2, n))
+            case "--signaling":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--signaling needs a URL") }
+                config.signalingURL = v
+            case "--room":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--room needs a room id") }
+                config.roomID = v
+            case "--host-token":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--host-token needs a value") }
+                config.hostToken = v
+            case "--pairing-id":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--pairing-id needs a value") }
+                config.pairingID = v
+            case "--pairing-token":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--pairing-token needs a value") }
+                config.pairingToken = v
+            case "--pwa-dir":
+                guard let v = nextValue(), !v.isEmpty else { return .error("--pwa-dir needs a path") }
+                config.pwaDirectory = (v as NSString).expandingTildeInPath
             default:
                 return .error("unknown argument: \(arg)")
             }
             i += 1
+        }
+        let signalingParts = [config.signalingURL, config.roomID, config.hostToken]
+            .filter { $0 != nil }.count
+        if signalingParts != 0 && signalingParts != 3 {
+            return .error("--signaling, --room and --host-token must be given together")
+        }
+        if signalingParts == 0 && (config.pairingID != nil || config.pairingToken != nil) {
+            return .error("--pairing-id/--pairing-token require --signaling, --room and --host-token")
+        }
+        if let raw = config.signalingURL {
+            guard let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  ["ws", "wss", "http", "https"].contains(scheme),
+                  url.host != nil else {
+                return .error("--signaling must be a ws/wss/http/https URL with a host")
+            }
         }
         if !config.isLoopback && config.token == nil {
             config.token = HostConfig.generateToken()
@@ -136,6 +199,12 @@ struct PermissionStatus: Codable, Equatable {
 /// Unknown fields are ignored so the PWA can evolve independently.
 struct ClientMessage: Decodable {
     var type: String
+    // Bridge protocol v2 envelope fields (all optional: legacy
+    // {type:"listWindows"} messages keep decoding unchanged).
+    var v: Int?
+    var kind: String?
+    var id: String?
+    var sessionId: String?
     var windowID: UInt32?
     var maxWidth: Int?
     var fps: Double?
@@ -161,5 +230,29 @@ enum JSONWire {
 
     static func decodeClientMessage(_ data: Data) -> ClientMessage? {
         try? JSONDecoder().decode(ClientMessage.self, from: data)
+    }
+
+    /// Decode a control message in either shape:
+    ///   legacy  {"type":"startCapture","windowID":42}
+    ///   v2      {"v":2,"type":"control","kind":"startCapture",
+    ///            "id":"…","sessionId":"…","payload":{"windowID":42}}
+    ///   v2 ack  {"v":2,"type":"ack","kind":"frame","seq":42} (seq may also
+    ///            live in payload)
+    /// Payload fields are merged under top-level fields (top level wins),
+    /// and a v2 control kind becomes the message type HostCore switches on.
+    static func decodeControlMessage(_ data: Data) -> ClientMessage? {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return decodeClientMessage(data) }
+        var merged: [String: Any] = [:]
+        if let payload = object["payload"] as? [String: Any] {
+            for (key, value) in payload { merged[key] = value }
+        }
+        for (key, value) in object where key != "payload" { merged[key] = value }
+        if (merged["type"] as? String) == "control",
+           let kind = merged["kind"] as? String, !kind.isEmpty {
+            merged["type"] = kind
+        }
+        guard let normalized = encodeObject(merged) else { return nil }
+        return decodeClientMessage(normalized)
     }
 }

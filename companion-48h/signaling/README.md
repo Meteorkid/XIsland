@@ -1,12 +1,13 @@
 # XIsland Companion 信令服务（signaling）
 
-零依赖 Node.js（≥18）服务，clean-room 实现。只做三件事：
+零依赖 Node.js（≥18）服务，clean-room 实现。只做四件事：
 
 1. **扫码配对**：一次性令牌 + 设备公钥登记；
 2. **房间 WebSocket 信令**：在 host（Mac）与 guest（手机/PWA）之间转发 SDP / ICE；
-3. **状态降级通道**：WebRTC 未建连或断开时，经同一条 WebSocket 转发审批、进度等小消息，对端离线时短暂排队。
+3. **状态降级通道**：WebRTC 未建连或断开时，经同一条 WebSocket 转发审批、进度等小消息，对端离线时短暂排队；
+4. **桥接降级转发（协议 v2）**：无直连/DataChannel 时转发 `frame-chunk` 帧片（JPEG base64 切片）与 `control` 控制（窗口列表/采集/文字注入）及帧 `ack`。三者只实时转发、**不排队**——过期帧无用、过期 `injectText` 更不能在重连后补发执行。
 
-不传输媒体、不解密业务载荷、不落盘：所有状态在内存中，进程重启即全部失效（配对与房间需重建），这是刻意设计而非缺陷。
+不解密业务载荷（帧片为不透明 base64）、不落盘：所有状态在内存中，进程重启即全部失效（配对与房间需重建），这是刻意设计而非缺陷。
 
 ## 运行与自测
 
@@ -94,7 +95,7 @@ Mac (host)                    信令服务                     手机 (guest)
 | --- | --- | --- |
 | `welcome` | `roomId, role, peerPresent, sessionExpiresAt` | 连接成功后第一条 |
 | `peer-joined` / `peer-left` | `role` | 对端上下线 |
-| `signal` / `status` | `from, kind, payload, id?, ts, replayed?` | 对端转发来的消息；`replayed:true` 表示离线排队补发 |
+| `signal` / `status` / `control` / `ack` / `frame` | `from, kind, payload, id?, v?, sessionId?, seq?, ts, replayed?` | 对端转发来的消息；`replayed:true` 表示离线排队补发；v2 信封的 `v/sessionId/seq` 原样透传，`sessionId` 不剥离不改写 |
 | `ack` | `id?, delivered, queued` | 你发的消息已投递，或已排队（仅 status） |
 | `error` | `code, message, id?` | 如 `peer_offline`、`invalid_kind`、`payload_too_large`、`rate_limited` |
 | `pong` | `id?, ts` | 回应应用层 `ping` |
@@ -109,15 +110,23 @@ Mac (host)                    信令服务                     手机 (guest)
 // kind 还可为 ice-restart / renegotiate
 
 // 状态降级通道（小消息；对端离线时排队，10 分钟内、每角色最多 50 条，上线补发）
-{"type":"status","kind":"approval-request","id":"appr-1","payload":{"requestId":"r1","title":"允许执行？"}}
-{"type":"status","kind":"approval-result","payload":{"requestId":"r1","decision":"approved"}}
+{"type":"status","kind":"approval-request","id":"appr-1","sessionId":"sess-1","payload":{"requestId":"r1","sessionId":"sess-1","title":"允许执行？"}}
+{"type":"status","kind":"approval-result","sessionId":"sess-1","payload":{"v":1,"alg":"HS256","kid":"…","payload":{"requestId":"r1","sessionId":"sess-1","kind":"approve"},"sig":"…"}}
 {"type":"status","kind":"progress","payload":{"percent":42}}
 // kind 还可为 state / notice
+
+// 桥接降级转发（协议 v2，显式白名单，不再借 notice 兜底；只实时转发不排队）
+{"v":2,"type":"status","kind":"frame-chunk","sessionId":"sess-1","payload":{"seq":42,"index":0,"count":3,"data":"<base64 切片，≤48KB>"}}
+{"v":2,"type":"status","kind":"control","sessionId":"sess-1","payload":{"action":"injectText","text":"继续","submit":true}}
+{"v":2,"type":"status","kind":"control","payload":{"action":"injected","ok":true}}
+// v2 信封形式等价接受：type:"control" kind:listWindows/startCapture/stopCapture/injectText/injected/windows
+// type:"ack" kind:"frame"（seq 在信封层）/ type:"frame" kind:"frame-chunk"
+{"v":2,"type":"ack","kind":"frame","sessionId":"sess-1","seq":42}
 
 {"type":"ping","id":"p1"}
 ```
 
-约束：消息须为 JSON 对象，`payload` 须为对象；`id` 可选（≤64 字符），在 `ack` / `error` 与转发消息中原样带回，便于对账。单帧上限 64 KB，`status` 的 `payload` 上限 8 KB。只接受文本帧；二进制帧以 `1003` 关闭，未掩码的客户端帧以 `1002` 关闭（RFC 6455）。
+约束：消息须为 JSON 对象，`payload` 须为对象（`ack` 可省略 payload、`seq` 放信封层）；`id` 可选（≤64 字符），在 `ack` / `error` 与转发消息中原样带回，便于对账。`payload` 上限：`frame-chunk` 64 KB，其余 `status`/`control`/`ack` 保持 8 KB；整条 WS 消息上限 96 KB（须容纳 64 KB 帧片 payload + 信封开销，否则合法帧片会被分帧层以 `1009` 先关掉）。只接受文本帧；二进制帧以 `1003` 关闭，未掩码的客户端帧以 `1002` 关闭（RFC 6455）。
 
 审批语义提醒：`ack delivered:true` 只表示对端套接字收到了，**不等于用户批准**；批准与否只看对端回的 `approval-result`。排队补发的审批请求可能已过期，业务层应带 `requestId` 与截止时间并在收到时校验。
 
@@ -131,7 +140,10 @@ Mac (host)                    信令服务                     手机 (guest)
 | 创建配对 | 20 / 分钟 |
 | 兑换令牌 | 30 / 分钟 |
 | WS 连接 | 60 / 分钟 |
-| WS 消息 | 600 / 分钟 / 连接 |
+| WS 消息（一般） | 600 / 分钟 / 房间+角色 |
+| WS `frame-chunk` | 1800 / 分钟 / 房间+角色（独立桶） |
+
+帧片单独计数：5 fps × 3 片/帧已达 900/分钟，混在一般桶（600/分钟）里既误杀画面、又会饿死排在后面的审批/控制消息；独立桶 1800/分钟 = 30 片/秒（约 10 fps × 3 片），同时把失控 host 的最坏带宽 bound 在自己房间内约 30 × 64 KB/s。一般消息超限行为不变。
 
 超限返回 `429 {error:{code:"rate_limited"}}` + `Retry-After` 头（WS 消息超限回 `error` 帧，不断开）。配对令牌默认 5 分钟过期，房间/会话默认 24 小时过期；过期配对保留墓碑 10 分钟，使迟到兑换得到明确的 `410/409` 而非 `404`。
 

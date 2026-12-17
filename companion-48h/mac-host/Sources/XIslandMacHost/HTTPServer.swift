@@ -4,8 +4,12 @@ import Network
 /// Single-port HTTP + WebSocket server on Network.framework.
 ///
 /// Routes:
-///   GET  /                 embedded smoke-test page (no auth; page itself
-///                          still needs the token to open the WebSocket)
+///   GET  /                 PWA index when --pwa-dir is set (same-origin
+///                          hosting, bridge-protocol-v2 §五), otherwise the
+///                          embedded smoke-test page (no auth either way;
+///                          the page still needs the token for /ws)
+///   GET  /<asset>          PWA static files from --pwa-dir (no auth,
+///                          path-traversal guarded)
 ///   GET  /health           liveness + permission status (no auth, no data)
 ///   GET  /api/windows      window list            (token)
 ///   GET  /api/permissions  permission status      (token)
@@ -18,7 +22,7 @@ import Network
 /// this to the internet; use Tailscale / a TLS reverse proxy for remote.
 final class HTTPServer {
     private let core: HostCore
-    private let config: HostConfig
+    fileprivate let config: HostConfig
     private let queue = DispatchQueue(label: "xisland.machost.server", qos: .userInitiated)
     private var listener: NWListener?
     private var sessions: [ObjectIdentifier: ClientSession] = [:]
@@ -178,9 +182,15 @@ final class ClientSession: ClientSink {
         switch (request.method, request.path) {
         case ("OPTIONS", _):
             respond(status: 204, contentType: "text/plain", body: Data())
-        case ("GET", "/"):
-            respond(status: 200, contentType: "text/html; charset=utf-8",
-                    body: Data(EmbeddedPage.html.utf8))
+        case ("GET", "/"), ("HEAD", "/"):
+            if let pwaDirectory = server?.config.pwaDirectory {
+                serveStaticFile(root: pwaDirectory, requestPath: "/index.html",
+                                headOnly: request.method == "HEAD")
+            } else {
+                respond(status: 200, contentType: "text/html; charset=utf-8",
+                        body: Data(EmbeddedPage.html.utf8),
+                        headOnly: request.method == "HEAD")
+            }
         case ("GET", "/health"):
             respondJSON(status: 200, object: [
                 "ok": true, "version": 1, "permissions": core.permissionObject(),
@@ -224,8 +234,41 @@ final class ClientSession: ClientSink {
                 }
             }
         default:
-            respondJSON(status: 404, object: ["error": "notFound", "path": request.path])
+            if (request.method == "GET" || request.method == "HEAD"),
+               let pwaDirectory = server?.config.pwaDirectory,
+               !request.path.hasPrefix("/api/") {
+                serveStaticFile(root: pwaDirectory, requestPath: request.path,
+                                headOnly: request.method == "HEAD")
+            } else {
+                respondJSON(status: 404, object: ["error": "notFound", "path": request.path])
+            }
         }
+    }
+
+    /// Same-origin PWA hosting. The page and its assets are public (the
+    /// WebSocket/API token is still the gate), but the filesystem is not:
+    /// percent-decoding happens before component checks, ".." and hidden
+    /// components are rejected, and the symlink-resolved target must stay
+    /// under the symlink-resolved root.
+    private func serveStaticFile(root: String, requestPath: String, headOnly: Bool) {
+        guard let resolved = StaticFiles.resolve(root: root, requestPath: requestPath) else {
+            respondJSON(status: 404, object: ["error": "notFound", "path": requestPath])
+            return
+        }
+        guard let data = try? Data(contentsOf: resolved) else {
+            respondJSON(status: 404, object: ["error": "notFound", "path": requestPath])
+            return
+        }
+        let name = resolved.lastPathComponent
+        // index.html and the service worker must revalidate so PWA
+        // updates land; hashed/long-lived assets can cache briefly.
+        let cache = (name == "index.html" || name == "sw.js")
+            ? "no-cache" : "public, max-age=3600"
+        respond(status: 200,
+                contentType: StaticFiles.mimeType(forPathExtension: resolved.pathExtension),
+                body: data,
+                extraHeaders: ["Cache-Control": cache],
+                headOnly: headOnly)
     }
 
     private func requireAuth(_ request: HTTPRequest) -> Bool {
@@ -266,7 +309,7 @@ final class ClientSession: ClientSink {
             for frame in try parser.feed(data) {
                 switch frame.opcode {
                 case .text:
-                    if let message = JSONWire.decodeClientMessage(frame.payload) {
+                    if let message = JSONWire.decodeControlMessage(frame.payload) {
                         core.handle(message, from: self)
                     } else {
                         sendText(JSONWire.encodeObject(
@@ -323,7 +366,9 @@ final class ClientSession: ClientSink {
                 body: JSONWire.encodeObject(object) ?? Data("{}".utf8))
     }
 
-    private func respond(status: Int, contentType: String, body: Data) {
+    private func respond(status: Int, contentType: String, body: Data,
+                         extraHeaders: [String: String] = [:],
+                         headOnly: Bool = false) {
         let reason: String
         switch status {
         case 200: reason = "OK"
@@ -340,9 +385,12 @@ final class ClientSession: ClientSink {
         head += "Access-Control-Allow-Origin: *\r\n"
         head += "Access-Control-Allow-Headers: Authorization, Content-Type, X-Host-Token\r\n"
         head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        for (key, value) in extraHeaders.sorted(by: { $0.key < $1.key }) {
+            head += "\(key): \(value)\r\n"
+        }
         head += "Connection: close\r\n\r\n"
         var payload = Data(head.utf8)
-        payload.append(body)
+        if !headOnly { payload.append(body) }
         connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
             self?.close()
         })
@@ -408,5 +456,80 @@ struct HTTPRequest {
             headers: headers,
             contentLength: Int(headers["content-length"] ?? "0") ?? 0
         )
+    }
+}
+
+// MARK: - Static PWA files
+
+enum StaticFiles {
+    /// Resolve a request path to a regular file under `root`, or nil when
+    /// the path escapes the root, names a hidden file, or does not exist.
+    /// A directory resolves to its index.html.
+    static func resolve(root: String, requestPath: String) -> URL? {
+        guard let decoded = requestPath.removingPercentEncoding,
+              !decoded.contains("\0") else { return nil }
+        var components: [String] = []
+        for component in decoded.split(separator: "/") {
+            let part = String(component)
+            if part == "." { continue }
+            // ".." (traversal), dotfiles (.env, .git) and backslash
+            // separators never reach the filesystem.
+            if part == ".." || part.hasPrefix(".") || part.contains("\\") {
+                return nil
+            }
+            components.append(part)
+        }
+        if components.isEmpty { components = ["index.html"] }
+
+        let rootURL = URL(fileURLWithPath: root, isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL
+        var target = rootURL
+        for component in components {
+            target.appendPathComponent(component)
+        }
+        target = target.resolvingSymlinksInPath().standardizedFileURL
+        guard target.path == rootURL.path
+                || target.path.hasPrefix(rootURL.path + "/") else { return nil }
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target.path,
+                                             isDirectory: &isDirectory) else {
+            return nil
+        }
+        if isDirectory.boolValue {
+            target.appendPathComponent("index.html")
+            target = target.resolvingSymlinksInPath().standardizedFileURL
+            guard target.path.hasPrefix(rootURL.path + "/") else { return nil }
+            guard FileManager.default.fileExists(atPath: target.path) else { return nil }
+        }
+        // Refuse absurdly large files; PWA assets are small by design.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: target.path)
+        if let size = (attributes?[.size] as? NSNumber)?.intValue,
+           size > 16 * 1024 * 1024 {
+            return nil
+        }
+        return target
+    }
+
+    static func mimeType(forPathExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "js", "mjs": return "text/javascript; charset=utf-8"
+        case "json", "map": return "application/json; charset=utf-8"
+        case "webmanifest": return "application/manifest+json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "ico": return "image/x-icon"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        case "ttf": return "font/ttf"
+        case "txt": return "text/plain; charset=utf-8"
+        case "wasm": return "application/wasm"
+        default: return "application/octet-stream"
+        }
     }
 }

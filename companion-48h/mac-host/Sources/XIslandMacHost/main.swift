@@ -56,7 +56,76 @@ func runWindowsCommand() -> Int32 {
     return exitCode
 }
 
+/// Approval verification keys, in priority order:
+///   1. Pairing-derived (production): HS256 key = SHA-256(pairing QR
+///      token) raw bytes, token from --pairing-token or
+///      XISLAND_PAIRING_TOKEN; Ed25519 device public key fetched from
+///      pairing status (--pairing-id) / welcome at runtime.
+///   2. Env-provisioned static keys (dev / fallback), never printed:
+///      XISLAND_APPROVAL_HMAC_KEY   HS256 secret; raw UTF-8, or prefixed
+///                                  "hex:" / "base64url:" for binary keys
+///      XISLAND_APPROVAL_KID        kid for it (default "default")
+///      XISLAND_APPROVAL_ED25519_PUBLIC_KEY  base64url raw 32-byte key
+///      XISLAND_APPROVAL_ED25519_KID         kid for it (default: HS256 kid)
+/// No key at all means approval decisions are rejected as
+/// unverifiable, never executed.
+func staticApprovalKeysFromEnvironment() -> StaticApprovalKeyProvider? {
+    let env = ProcessInfo.processInfo.environment
+    var keys: [String: ApprovalKey] = [:]
+    let kid = env["XISLAND_APPROVAL_KID"] ?? "default"
+    if let raw = env["XISLAND_APPROVAL_HMAC_KEY"], !raw.isEmpty {
+        let secret: Data?
+        if raw.hasPrefix("hex:") {
+            secret = Data(hexString: String(raw.dropFirst(4)))
+        } else if raw.hasPrefix("base64url:") {
+            secret = ApprovalDecisionVerifier.base64URLDecode(String(raw.dropFirst(10)))
+        } else {
+            secret = Data(raw.utf8)
+        }
+        if let secret = secret, !secret.isEmpty {
+            keys[kid] = .hmac(secret)
+        } else {
+            FileHandle.standardError.write(Data(
+                "warning: XISLAND_APPROVAL_HMAC_KEY is not decodable; ignoring\n".utf8))
+        }
+    }
+    if let raw = env["XISLAND_APPROVAL_ED25519_PUBLIC_KEY"], !raw.isEmpty,
+       let publicKey = ApprovalDecisionVerifier.base64URLDecode(raw),
+       publicKey.count == 32 {
+        keys[env["XISLAND_APPROVAL_ED25519_KID"] ?? kid] = .ed25519(publicKey)
+    }
+    guard !keys.isEmpty else { return nil }
+    return StaticApprovalKeyProvider(keysByKid: keys)
+}
+
+extension Data {
+    init?(hexString: String) {
+        let hex = hexString.trimmingCharacters(in: .whitespaces)
+        guard hex.count % 2 == 0 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(hex.count / 2)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self.init(bytes)
+    }
+}
+
 func runServer(config: HostConfig) -> Int32 {
+    if let pwaDirectory = config.pwaDirectory {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: pwaDirectory,
+                                                    isDirectory: &isDirectory)
+        guard exists, isDirectory.boolValue else {
+            FileHandle.standardError.write(Data(
+                "error: --pwa-dir is not a directory: \(pwaDirectory)\n".utf8))
+            return 64
+        }
+    }
     let status = Permissions.status()
     printLine("XIslandMacHost — companion Mac host")
     for line in Permissions.guidanceLines(status) { printLine(line) }
@@ -84,7 +153,39 @@ func runServer(config: HostConfig) -> Int32 {
         url += "?token=\(token)"
         printLine("Pairing token: \(token)")
     }
-    printLine("Smoke test page: \(url)")
+    if config.pwaDirectory != nil {
+        printLine("PWA (same-origin): \(url)")
+    } else {
+        printLine("Smoke test page: \(url)")
+    }
+
+    // Signaling bridge: retained for the process lifetime. The host
+    // token is never printed; room id and service host are enough to
+    // correlate logs.
+    var signalingClient: SignalingClient?
+    if config.signalingEnabled {
+        let pairingToken = config.pairingToken
+            ?? ProcessInfo.processInfo.environment["XISLAND_PAIRING_TOKEN"]
+        let pairingKeys = PairingApprovalKeyProvider(pairingToken: pairingToken)
+        var providers: [ApprovalKeyProvider] = [pairingKeys]
+        if let staticKeys = staticApprovalKeysFromEnvironment() {
+            providers.append(staticKeys)
+        }
+        if !pairingKeys.hasHS256Key && providers.count == 1
+            && config.pairingID == nil {
+            printLine("Approval decisions: no pairing token / pairing id / "
+                      + "env key configured; decisions will be rejected")
+        }
+        let verifier = ApprovalDecisionVerifier(
+            keyProvider: CompositeApprovalKeyProvider(providers: providers))
+        let client = SignalingClient(config: config, core: core,
+                                     approvalVerifier: verifier,
+                                     pairingKeyProvider: pairingKeys)
+        client.start()
+        signalingClient = client
+        printLine("Signaling bridge: joining room \(config.roomID ?? "?")")
+    }
+    _ = signalingClient // retained until RunLoop exits
     if !config.isLoopback {
         printLine("LAN mode: plain HTTP, token-gated. Do NOT port-forward to the internet.")
     }

@@ -27,6 +27,8 @@ swift run XIslandMacHost --lan         # 局域网模式，打印配对 token �
 | `WebSocket.swift` | RFC 6455 服务端帧编解码、握手、JPEG 二进制信封（clean-room 手写） |
 | `HTTPServer.swift` | 单端口 HTTP + WebSocket 服务（Network.framework `NWListener`） |
 | `HostCore.swift` | 传输 / 捕获 / 注入的胶水层，多客户端共享一条捕获流 |
+| `SignalingClient.swift` | 信令桥：以 host 身份加入配对房间，转发 control / 审批决定 / ack 与窗口列表 / 状态 / frame-chunk，断线退避重连 |
+| `ApprovalVerifier.swift` | 审批签名信封验签：canonical JSON + HS256（CryptoKit HMAC）/ Ed25519（Curve25519），exp / nonce 防重放，配对派生密钥 |
 | `TextInjector.swift` | 文字注入：粘贴模式（剪贴板 + Cmd+V）与打字模式（Unicode 按键事件） |
 | `EmbeddedPage.swift` | 内置冒烟页（非正式 PWA，仅零构建验证 Mac 侧） |
 | `Packaging/` | 打包 `.app` 用的 `Info.plist` 与 entitlements 样本 |
@@ -66,6 +68,21 @@ XIslandMacHost windows          以 JSON 列出可捕获窗口后退出
 --max-width <px>  捕获帧宽度上限（默认 1440）
 --fps <n>         初始帧率 2...30（默认 15）
 --quality <0..1>  初始 JPEG 质量（默认 0.62）
+--signaling <url> 信令服务地址 ws/wss/http/https（须与 --room/--host-token 同给）
+--room <id>       配对房间 id
+--host-token <t>  房间 host token（不回显、不进日志）
+--pairing-id <id> 配对 id；用于拉配对状态取设备 Ed25519 公钥
+--pairing-token <t> 配对二维码 token；派生 HS256 审批密钥（也可用环境变量 XISLAND_PAIRING_TOKEN，避免进 argv）
+--pwa-dir <path>  同源托管该目录的 PWA（/ 返回 index.html）
+```
+
+信令桥 + 同源 PWA 示例（远程走 wss 信令，局域网走同源页面）：
+
+```bash
+XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
+  --pwa-dir ../pwa \
+  --signaling wss://signal.example.com --room <roomId> \
+  --host-token <hostToken> --pairing-id <pairingId>
 ```
 
 安全默认：只绑回环；一旦绑非回环地址就强制 token。服务是明文 HTTP（局域网冲刺取舍），**不要做端口映射到公网**；远程访问请走 Tailscale 或 TLS 反向代理。
@@ -107,15 +124,46 @@ XIslandMacHost windows          以 JSON 列出可捕获窗口后退出
 
 多客户端共享一条捕获流：后发 `startCapture` 的客户端会切换所有人看的窗口（last writer wins）。伴侣场景是一个手机看一个窗口，这是刻意取舍。
 
+### 统一信封 v2（bridge-protocol-v2）
+
+新发送一律带 v2 字段 `{v:2, type, kind, id, sessionId?, ts, payload}`；本地 WebSocket 为兼容旧读者保留顶层旧字段（`type:"windows"` 等）与 `payload` 镜像，信令通道则用严格枚举 `type: signal|status|frame|ack|approval|control|error`。读取兼容旧形：`{"type":"ack","seq":42}` 与 v2 ack（seq 在顶层或 payload）都认，`{"v":2,"type":"control","kind":"startCapture","payload":{…}}` 与旧 `{"type":"startCapture",…}` 等价。
+
+### 信令桥（SignalingClient）
+
+以 host token 加入房间：`WS <signaling>/v1/rooms/<roomId>/ws`，`Authorization: Bearer <hostToken>`（token 不进 URL/日志）。处理 `welcome` / `peer-joined` / `peer-left`、投递 ack、服务 error；close 4001（被新连接取代）/4002（会话过期）/4003（配对取消）与升级 401/404/410 不重试，其余断线指数退避 1→30s + jitter 重连，25s WS ping 保活。
+
+- guest → host：`control`（listWindows/startCapture/stopCapture/injectText/setQuality/permissions/ping，及 PWA 的 hello/request-status/request-snapshot/text）、审批决定、帧 ack，转 `HostCore`。
+- host → guest：窗口列表/状态/审批回执经 v2 信封转发；捕获帧拆 `frame-chunk`（`payload={seq,index,count,data:base64,…}`，单片原始 32KB、base64 后整消息 ≤48KB），最新帧优先、400ms 节流（房间服务 600 条/分钟限速），guest 不在场直接丢帧不排队。
+- SDP/ICE 仅预留：host 不做 WebRTC 媒体，收到回 `webrtc-unsupported` notice（每连接一次）。
+- 出站形状与房间服务白名单对齐：帧 `frame/frame-chunk`、窗口/注入回执 `control/windows|injected`、审批 `status/approval-result`、其余状态 `status/state`、错误以 `status/notice` 承载 v2 error 信封（服务无 error type）；payload 内镜像 kind/type/sessionId，防 relay 剥顶层字段。旧版服务若以 `invalid_message/invalid_kind` 拒绝，自动切换白名单外层封装并按 id 重发被拒消息一次。
+
+### 审批决定验签
+
+决定必须带签名信封 `{v:1, alg, kid, iat, exp, nonce, payload:{requestId, sessionId, kind}, sig}`，签名覆盖 canonical JSON（排序键、无空白，与 `approval/src/signing.mjs` 一致，已用其生成的向量单测）。校验顺序：结构 → 外层 sessionId 与 payload.sessionId 一致 → kid/alg → exp/iat（60s skew）→ 验签 → nonce 单次使用。任一步失败回 v2 `error`（`approval_*` code）且**不执行**；未签名决定直接拒（`approval_unsigned`）。
+
+密钥来源：
+
+- **HS256**：`SHA-256(配对二维码 token)` 原始字节。host 创建配对时已知 token（`--pairing-token` / `XISLAND_PAIRING_TOKEN`），guest 从扫码 token 派生同一密钥。不是 guestToken。
+- **Ed25519**：redeem 时注册的 `devicePublicKey`，host 从配对状态 `GET /v1/pairings/<pairingId>`（host token 鉴权）或 welcome 的 device 字段取，`kid` = device fingerprint 前 16 位（指纹已知后强制校验）。公钥接受 raw 32 字节 base64url 与 SPKI DER（44 字节固定前缀剥离，base64/base64url/PEM）；PWA 现行代码注册的是 SPKI base64url，**端到端验签仍待 Mac 验证**。
+- env 静态密钥（`XISLAND_APPROVAL_HMAC_KEY` 等）仅作开发兜底，优先级低于配对派生。无任何密钥时决定回 `approval_unverifiable` 拒绝执行。
+
+验签通过后进 `HostCore.applyApprovalDecision`：回调 `onApprovalDecision` 钩子（agent 会话路由接这里），回 `approval-result` 回执；answer/modify 带 `text` 时同时注入并回 `injected`。
+
+### PWA 同源托管（--pwa-dir）
+
+`GET /` 返回 `<pwa-dir>/index.html`，其余路径按静态文件服务（正确 MIME：html/css/js/json/webmanifest/svg/png/woff2 等；`index.html`/`sw.js` 给 `no-cache`，其余 `max-age=3600`；支持 HEAD）。防穿越：percent-decode 后逐段拒绝 `..`/隐藏文件/反斜杠，symlink 解析后必须仍在根目录内，单文件上限 16MB。页面与资产不鉴权（与冒烟页一致），`/api/*` 与 `/ws` 的 token 仍是门禁。这样手机打开 `http://<Mac局域网IP>:<port>/` 时页面、WS 帧流、注入全同源，无 Mixed Content。
+
 ### 帧流（二进制帧）
 
 每帧一个 WebSocket binary 消息，自描述信封，避免元数据与像素错位、避免 base64 膨胀：
 
 ```text
 byte 0-1   "XI" 魔数
-byte 2     版本 = 1
+byte 2     版本 = 2
 byte 3-4   JSON 头长度，UInt16 大端
-其后       JSON 头 {windowID, seq, width, height, tsMs, quality, fps}
+其后       JSON 头 {v:2, type:"frame", kind:"jpeg", id, sessionId, seq,
+                    windowID, width, height, ts, quality, fps}
+                    （tsMs 为 ts 的旧字段镜像；sessionId 随 startCapture 轮换）
 其后       JPEG 字节
 ```
 
@@ -175,3 +223,11 @@ open XIslandMacHost.app --args --lan
 7. **鉴权**：无 token / 错 token 访问 `/api/windows` 与 `/ws` 均 401；回环模式无 token 可用；`--lan` 未给 token 时自动生成并打印。
 8. **长稳**：连续推流 10 分钟无崩溃、无明显内存增长；手机断开重连后可重新 `listWindows`/`startCapture`。
 9. **打包**（若走 .app）：按上文打包签名后 TCC 授权记在 XIslandMacHost 名下，重启后仍有效。
+
+### 第二阶段（信令桥 / v2 / PWA 托管）追加清单
+
+10. **构建与单测**：`swift build && swift test` 全绿，重点看新增 `SignalingTests`（房间 URL、frame-chunk 重组与 ≤48KB、ack 双形、canonical JSON 与 signing.mjs 向量、配对 token 派生 HS256 向量、SPKI/raw 公钥解析、静态文件防穿越）与 `ProtocolTests` 的 v2 control 解码。留意 `URLSessionWebSocketDelegate` 签名、`HMAC.isValidAuthenticationCode`、`Curve25519.Signing` 在当前工具链的可用性。
+11. **PWA 同源托管**：`--lan --pwa-dir ../pwa` 启动，手机打开 `http://<Mac局域网IP>:8765/?token=<redacted> 页面、manifest、sw.js、图标均 200 且 MIME 正确；`curl --path-as-is http://127.0.0.1:8765/../Package.swift` 与 `/%2e%2e/`、/.env 均 404；无 `--pwa-dir` 时 `/` 仍是冒烟页。
+12. **信令桥联调**：起本地 signaling 服务，建配对后用 `--signaling http://127.0.0.1:8787 --room … --host-token … --pairing-id …`（`XISLAND_PAIRING_TOKEN` 注入二维码 token）启动 host，日志出现 join → welcome；guest 进房间后收到 hello，`control listWindows/startCapture` 能拿到窗口列表与 frame-chunk 帧流并重组显示，ack 回传后自适应 RTT 有反应；guest 离开后 host 不再发帧、重连后恢复；杀掉信令服务看退避重连日志，恢复后自动回房间；错 host-token 时升级 401 且不无限重试。
+13. **审批验签**：guest 用 `SHA-256(二维码 token)` 派生密钥签 HS256 决定，host 回 `approval-result`；改 payload 一字、过期、重放同一 nonce、sessionId 不符、未签名决定，五种都回 `approval_*` error 且不执行（不注入）。Ed25519 路径：确认 PWA 注册的 `devicePublicKey` 实际格式（SPKI base64 还是 raw base64url），host 日志出现「device Ed25519 public key registered」，EdDSA 决定验签通过；若格式不符，把实际样本回填到 `rawEd25519PublicKey` 并补单测向量。
+14. **v2 兼容**：旧冒烟页仍能选窗口看帧发文字（帧头已升 v2、旧字段镜像保留）；旧形 ack 与 v2 ack 都能驱动 RTT；信令服务未白名单 v2 时日志出现 wrapped transport 切换且功能不中断。

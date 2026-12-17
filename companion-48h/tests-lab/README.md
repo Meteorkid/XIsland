@@ -10,7 +10,7 @@
 
 ```bash
 cd companion-48h/tests-lab
-npm test              # 25 项模拟测试（node:test）
+npm test              # 35 项测试（node:test，含端到端桥接模拟）
 npm run stress        # 信令压测 + 状态通道压测
 npm run stress:signaling -- --rooms 1000 --ice 20 --churn 5000
 npm run stress:state -- --channels 20 --messages 500 --loss 0.2 --jitter 100
@@ -38,7 +38,7 @@ node scripts/stress-state.mjs --json > results/stress-state.json
 核心语义分工：**审批事件走可靠通道（恰好一次、有序、断线排队）；
 会话状态走快照同步（latest-wins、离线只留最新一份）**，两者不混用。
 
-## 测试矩阵（test/，25 项）
+## 测试矩阵（test/，35 项）
 
 - `impairment.test.mjs`（11 项）：干净链路 1000 条零重传；双向丢包 10%/30%；
   0–200ms 抖动乱序；400ms×2 高延迟零误重传；延迟尖峰超 RTO 重传去重；
@@ -50,6 +50,13 @@ node scripts/stress-state.mjs --json > results/stress-state.json
 - `state-signaling.test.mjs`（8 项）：快照防回滚、版本跳跃计数、
   100 次离线更新合并为 1；信令转发、跨房零泄漏、错误分类、
   重加入幂等、广播范围。
+- `e2e-bridge.test.mjs`（1 父测试 + 9 子步）：真实起 `signaling/` 服务，
+  模拟 host（建配对、进房间、发审批请求、发 frame-chunk、验 HS256 签名
+  决定含重放拒绝、收 inject 回 injected 回执）与模拟 guest/PWA（redeem、
+  进房间、收帧重组校验 JPEG 魔数、发 ack、发带 sessionId 的签名决定、
+  发 injectText），全链路逐步断言；另钉 payload 上限（帧片 64KB / 其余
+  8KB）。这是本实验室唯一走真实 socket 的用例；TCC 授权与真手机扫码仍在
+  人工清单，不在此冒充完成。
 
 ## 压测脚本（scripts/）
 
@@ -94,6 +101,7 @@ node scripts/stress-state.mjs --json > results/stress-state.json
 - 这是**语义模型**，不是生产传输实现；线协议、加密、鉴权不在范围内。
 - NAT 只建模为「直连成功/超时/失败」的结果分布，不模拟真实打洞报文；
   真实 NAT 类型矩阵须真机验收。
-- 载荷为小消息；大载荷分片/背压未建模。
+- 语义模型载荷为小消息；大载荷分片只在 `e2e-bridge` 走真实信令验证
+  重组正确性，背压/自适应质量未建模。
 - 新增场景：在 `test/` 加用例并固定种子；改模型语义必须同步更新
   验收清单对应行。

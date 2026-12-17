@@ -334,6 +334,56 @@ try {
     assert.equal(progress.payload.percent, 42);
   });
 
+  await check("frame-chunk >8KB payload forwards (64KB cap), sessionId preserved", async () => {
+    const data = "A".repeat(48 * 1024); // protocol slice ceiling, >> 8KB status cap
+    host.send({
+      v: 2, type: "status", kind: "frame-chunk", id: "chunk-1", sessionId: "sess-1",
+      payload: { seq: 7, index: 0, count: 1, data },
+    });
+    const chunk = await guest.waitFor((m) => m.kind === "frame-chunk" && m.id === "chunk-1", "frame-chunk");
+    assert.equal(chunk.from, "host");
+    assert.equal(chunk.v, 2);
+    assert.equal(chunk.sessionId, "sess-1");
+    assert.equal(chunk.payload.data.length, 48 * 1024);
+    const ack = await host.waitFor((m) => m.type === "ack" && m.id === "chunk-1", "chunk ack");
+    assert.equal(ack.delivered, true);
+  });
+
+  await check("control + ack forward in status-kind and v2 envelope forms", async () => {
+    guest.send({
+      v: 2, type: "status", kind: "control", id: "ctl-1", sessionId: "sess-1",
+      payload: { action: "injectText", text: "hello", submit: true },
+    });
+    const ctl = await host.waitFor((m) => m.kind === "control" && m.id === "ctl-1", "control injectText");
+    assert.equal(ctl.payload.action, "injectText");
+    assert.equal(ctl.sessionId, "sess-1");
+
+    guest.send({ v: 2, type: "control", kind: "listWindows", id: "ctl-2", payload: {} });
+    const ctl2 = await host.waitFor((m) => m.type === "control" && m.id === "ctl-2", "v2 control");
+    assert.equal(ctl2.kind, "listWindows");
+
+    guest.send({ v: 2, type: "ack", kind: "frame", id: "ack-7", sessionId: "sess-1", seq: 7 });
+    const ack = await host.waitFor((m) => m.type === "ack" && m.kind === "frame", "frame ack");
+    assert.equal(ack.seq, 7);
+    assert.equal(ack.sessionId, "sess-1");
+  });
+
+  await check("frame-chunk payload over 64KB and control over 8KB are rejected", async () => {
+    host.send({
+      type: "status", kind: "frame-chunk", id: "chunk-big",
+      payload: { seq: 8, index: 0, count: 1, data: "B".repeat(70 * 1024) },
+    });
+    const err = await host.waitFor((m) => m.type === "error" && m.id === "chunk-big", "chunk oversize");
+    assert.equal(err.code, "payload_too_large");
+
+    guest.send({
+      type: "status", kind: "control", id: "ctl-big",
+      payload: { action: "injectText", text: "x".repeat(9000) },
+    });
+    const err2 = await guest.waitFor((m) => m.type === "error" && m.id === "ctl-big", "control oversize");
+    assert.equal(err2.code, "payload_too_large");
+  });
+
   await check("invalid kind and oversize status payload are rejected, socket stays open", async () => {
     guest.send({ type: "signal", kind: "teleport", id: "bad-1", payload: {} });
     const err = await guest.waitFor((m) => m.type === "error" && m.id === "bad-1", "invalid kind");
@@ -437,6 +487,91 @@ try {
   });
 } finally {
   await limited.close();
+}
+
+// --- frame-chunk rate bucket + live-only semantics ---------------------------
+
+const framed = createSignalingServer({
+  heartbeatMs: 60_000,
+  sweepMs: 60_000,
+  rateLimits: {
+    wsMessage: { limit: 5, windowMs: 60_000 },
+    wsFrameChunk: { limit: 50, windowMs: 60_000 },
+  },
+});
+const frameAddr = await framed.listen(0);
+const frameBase = `http://127.0.0.1:${frameAddr.port}`;
+try {
+  const created = await httpJson(frameBase, "POST", "/v1/pairings", {
+    body: { hostPublicKey: HOST_KEY },
+  });
+  const fHost = await connectWs(
+    frameAddr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${created.json.hostToken}`,
+  );
+  await fHost.waitFor((m) => m.type === "welcome", "frame host welcome");
+
+  await check("frame-chunk to offline peer errors peer_offline (never queued)", async () => {
+    fHost.send({
+      type: "status", kind: "frame-chunk", id: "chunk-offline",
+      payload: { seq: 1, index: 0, count: 1, data: "AAAA" },
+    });
+    const err = await fHost.waitFor(
+      (m) => m.type === "error" && m.id === "chunk-offline",
+      "chunk peer_offline",
+    );
+    assert.equal(err.code, "peer_offline");
+    fHost.send({
+      type: "status", kind: "control", id: "ctl-offline",
+      payload: { action: "injectText", text: "stale" },
+    });
+    const err2 = await fHost.waitFor(
+      (m) => m.type === "error" && m.id === "ctl-offline",
+      "control peer_offline",
+    );
+    assert.equal(err2.code, "peer_offline");
+  });
+
+  const redeemed2 = await httpJson(
+    frameBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+    { body: { token: created.json.token, devicePublicKey: DEVICE_KEY } },
+  );
+  const fGuest = await connectWs(
+    frameAddr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${redeemed2.json.guestToken}`,
+  );
+  await fGuest.waitFor((m) => m.type === "welcome", "frame guest welcome");
+
+  await check("frame chunks draw their own bucket, general bucket still enforced", async () => {
+    // 20 chunks >> wsMessage limit of 5: all must deliver.
+    for (let i = 0; i < 20; i++) {
+      fHost.send({
+        type: "status", kind: "frame-chunk", id: `fc-${i}`,
+        payload: { seq: i, index: 0, count: 1, data: "AAAA" },
+      });
+    }
+    await fGuest.waitFor((m) => m.kind === "frame-chunk" && m.id === "fc-19", "20th chunk");
+    assert.equal(
+      fGuest.messages.filter((m) => m.kind === "frame-chunk").length, 20,
+      "no chunk may be rate-limited by the general bucket",
+    );
+    // General traffic from the same connection is still capped at 5/min:
+    // 2 were spent above (offline chunk is frame-bucket; offline control +
+    // these progress messages are general), so a rate_limited must appear.
+    for (let i = 0; i < 8; i++) {
+      fHost.send({ type: "status", kind: "progress", id: `gp-${i}`, payload: { percent: i } });
+    }
+    const err = await fHost.waitFor(
+      (m) => m.type === "error" && m.code === "rate_limited",
+      "general rate_limited",
+    );
+    assert.ok(err.id.startsWith("gp-"));
+  });
+
+  fHost.close();
+  fGuest.close();
+} finally {
+  await framed.close();
 }
 
 console.log(`\nselftest passed: ${passed} checks`);

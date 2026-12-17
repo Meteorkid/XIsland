@@ -5,7 +5,12 @@
 //   2. Room WebSocket signaling: SDP / ICE forwarding between host and guest.
 //   3. Degraded status channel: small approval / progress messages over the
 //      same socket, queued briefly when the peer is offline.
-// The service never sees media, never decrypts payloads, and keeps all state
+//   4. Bridge fallback (protocol v2): frame-chunk relay (JPEG slices when no
+//      direct/DataChannel path exists) and control relay (window list /
+//      capture / text injection). Frame chunks and control are never queued:
+//      a stale frame is useless and a stale injectText must not fire later.
+// The service never decrypts payloads (frame data stays opaque base64), and
+// keeps all state
 // in memory. Restarting it invalidates pairings and rooms by design.
 
 import http from "node:http";
@@ -28,14 +33,51 @@ const STATUS_KINDS = new Set([
   "progress",
   "state",
   "notice",
+  // Protocol v2 bridge fallback. These used to ride the "notice" catch-all;
+  // they are explicit whitelist entries now so payload limits, rate limits
+  // and queueing can differ per kind instead of by payload sniffing.
+  "frame-chunk", // host -> guest JPEG slice: payload {seq,index,count,data}
+  "control", // guest -> host commands / host -> guest receipts, payload {action,...}
+  "ack", // guest -> host frame ack, payload {seq}
+]);
+
+// v2 envelope types accepted alongside the legacy status-kind form:
+// {v:2,type:"control",kind:"injectText",...} and
+// {v:2,type:"ack",kind:"frame",seq,...} forward exactly like their
+// {type:"status",kind:"control"|"ack"} equivalents.
+const CONTROL_KINDS = new Set([
+  "listWindows",
+  "startCapture",
+  "stopCapture",
+  "injectText",
+  "injected", // host receipt for injectText
+  "windows", // host reply to listWindows
+  "window-list",
+  "control",
+]);
+const ACK_KINDS = new Set(["frame", "control", "approval"]);
+const FRAME_KINDS = new Set(["frame-chunk"]);
+
+// Only these status kinds survive a peer reconnect via the offline queue.
+// frame-chunk / control / ack are live-only (see header note).
+const QUEUEABLE_STATUS_KINDS = new Set([
+  "approval-request",
+  "approval-result",
+  "progress",
+  "state",
+  "notice",
 ]);
 
 const DEFAULTS = {
   pairingTtlMs: 5 * 60_000, // QR token lifetime
   sessionTtlMs: 24 * 60 * 60_000, // room / session-token lifetime
   maxBodyBytes: 16 * 1024,
-  maxWsPayloadBytes: 64 * 1024, // SDP offers fit comfortably
-  maxStatusPayloadBytes: 8 * 1024, // status channel is for small messages
+  // Whole-message cap. Must exceed the frame-chunk payload cap plus envelope
+  // overhead, otherwise a legal 64 KB chunk payload would be closed (1009)
+  // by the framing layer before the payload check ever runs.
+  maxWsPayloadBytes: 96 * 1024,
+  maxStatusPayloadBytes: 8 * 1024, // status/control/ack stay small
+  maxFrameChunkPayloadBytes: 64 * 1024, // frame-chunk payload only (protocol: data slice <= 48 KB)
   statusQueueMax: 50,
   statusQueueTtlMs: 10 * 60_000,
   maxConnections: 1000,
@@ -49,8 +91,14 @@ const DEFAULTS = {
     createPairing: { limit: 20, windowMs: 60_000 },
     redeem: { limit: 30, windowMs: 60_000 },
     wsConnect: { limit: 60, windowMs: 60_000 },
-    // per WebSocket connection
+    // per WebSocket connection (room + role)
     wsMessage: { limit: 600, windowMs: 60_000 },
+    // Frame chunks get their own bucket: at even 5 fps x 3 chunks/frame a
+    // shared 600/min bucket (10/s) would throttle the picture and, worse,
+    // starve approval/control messages queued behind chunk counting.
+    // 1800/min = 30 chunks/s (e.g. 10 fps x 3) while still bounding a
+    // runaway host to ~30 x 64 KB/s worst case inside its own room.
+    wsFrameChunk: { limit: 1800, windowMs: 60_000 },
   },
 };
 
@@ -554,14 +602,12 @@ export function createSignalingServer(options = {}) {
   }
 
   function handleWsMessage(room, role, conn, text) {
-    const limit = limiter.check(
-      `wsMessage:${room.id}:${role}`,
-      config.rateLimits.wsMessage,
-    );
     let msg;
     try {
       msg = JSON.parse(text);
     } catch {
+      // Unparseable floods still count against the general bucket.
+      limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
       conn.sendJson({ type: "error", code: "invalid_json", message: "message must be JSON" });
       return;
     }
@@ -569,27 +615,51 @@ export function createSignalingServer(options = {}) {
     const fail = (code, message) =>
       conn.sendJson({ type: "error", code, message, ...(id ? { id } : {}) });
 
+    // Rate-limit after parsing so frame chunks draw from their own bucket
+    // and can neither be throttled by, nor starve, approval/control traffic.
+    const isFrameChunk =
+      isPlainObject(msg) &&
+      msg.kind === "frame-chunk" &&
+      (msg.type === "status" || msg.type === "frame");
+    const limit = isFrameChunk
+      ? limiter.check(`wsFrameChunk:${room.id}:${role}`, config.rateLimits.wsFrameChunk)
+      : limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
     if (!limit.ok) return fail("rate_limited", "too many messages");
     if (!isPlainObject(msg)) return fail("invalid_message", "message must be a JSON object");
     if (msg.type === "ping") {
       conn.sendJson({ type: "pong", ts: iso(now()), ...(id ? { id } : {}) });
       return;
     }
-    if (msg.type !== "signal" && msg.type !== "status") {
-      return fail("invalid_message", 'type must be "signal", "status" or "ping"');
+    const kindsByType = {
+      signal: SIGNAL_KINDS,
+      status: STATUS_KINDS,
+      control: CONTROL_KINDS,
+      ack: ACK_KINDS,
+      frame: FRAME_KINDS,
+    };
+    const kinds = kindsByType[msg.type];
+    if (!kinds) {
+      return fail(
+        "invalid_message",
+        'type must be "signal", "status", "control", "ack", "frame" or "ping"',
+      );
     }
-    const kinds = msg.type === "signal" ? SIGNAL_KINDS : STATUS_KINDS;
     if (!kinds.has(msg.kind)) {
       return fail("invalid_kind", `kind must be one of: ${[...kinds].join(", ")}`);
     }
+    // ack may carry seq at envelope level with no payload (protocol v2);
+    // every other forwarded type must carry a payload object.
+    if (msg.payload === undefined && msg.type === "ack") msg.payload = {};
     if (!isPlainObject(msg.payload)) {
       return fail("invalid_message", "payload must be a JSON object");
     }
-    if (
-      msg.type === "status" &&
-      Buffer.byteLength(JSON.stringify(msg.payload), "utf8") > config.maxStatusPayloadBytes
-    ) {
-      return fail("payload_too_large", `status payload exceeds ${config.maxStatusPayloadBytes} bytes`);
+    if (msg.type !== "signal") {
+      const payloadLimit = isFrameChunk
+        ? config.maxFrameChunkPayloadBytes
+        : config.maxStatusPayloadBytes;
+      if (Buffer.byteLength(JSON.stringify(msg.payload), "utf8") > payloadLimit) {
+        return fail("payload_too_large", `${msg.kind} payload exceeds ${payloadLimit} bytes`);
+      }
     }
 
     room.lastActivityAt = now();
@@ -600,6 +670,14 @@ export function createSignalingServer(options = {}) {
       kind: msg.kind,
       payload: msg.payload,
       ...(id ? { id } : {}),
+      // Protocol v2 envelope fields ride through untouched: sessionId binds
+      // approvals/acks to one agent session and must never be stripped or
+      // rewritten by the relay.
+      ...(Number.isInteger(msg.v) ? { v: msg.v } : {}),
+      ...(typeof msg.sessionId === "string" && msg.sessionId.length <= 128
+        ? { sessionId: msg.sessionId }
+        : {}),
+      ...(Number.isInteger(msg.seq) ? { seq: msg.seq } : {}),
       ts: iso(now()),
     };
     const peer = room.peers[peerRole];
@@ -608,10 +686,11 @@ export function createSignalingServer(options = {}) {
       conn.sendJson({ type: "ack", delivered: true, queued: false, ...(id ? { id } : {}) });
       return;
     }
-    if (msg.type === "status") {
+    if (msg.type === "status" && QUEUEABLE_STATUS_KINDS.has(msg.kind)) {
       // Degraded channel: hold small approval/progress messages briefly so
-      // they survive a peer reconnect. SDP/ICE are never queued — stale
-      // signaling is worse than a clear peer_offline error.
+      // they survive a peer reconnect. SDP/ICE, frame chunks, control and
+      // acks are never queued — stale signaling/frames/injections are
+      // worse than a clear peer_offline error.
       const queue = room.queues[peerRole];
       queue.push({ envelope, queuedAt: now() });
       while (queue.length > config.statusQueueMax) queue.shift();

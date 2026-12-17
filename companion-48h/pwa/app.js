@@ -1,9 +1,16 @@
-'use strict';
 /* XIsland 手机查看端（PWA）— clean-room 单页实现。
-   信令约定见 README.md：WebSocket 房间转发 SDP / ICE，
+   Bridge Protocol v2（../docs/bridge-protocol-v2.md）：审批决定签名信封、
+   frame-chunk 重组 + 统一 ack、注入带 sessionId、Mixed Content 防护，
+   纯逻辑在 bridge-v2.mjs。信令约定见 README.md：WebSocket 房间转发 SDP / ICE，
    应用消息（状态 / 审批 / 文字 / 帧）优先走 DataChannel，
    打不通时降级走信令通道的 app 信封（状态模式）。
    连接进度只报阶段与路径类型，绝不显示 IP / 端口 / candidate 原文。 */
+import {
+  signDecisionEnvelope, generateEd25519Identity, deriveHs256KeyBytes,
+  b64Encode, b64urlEncode, b64DecodeToBytes,
+  FrameChunkReassembler, parseBinaryFrame,
+  buildFrameAck, mixedContentGuard, MIXED_CONTENT_HINT, sameOriginWsUrl,
+} from './bridge-v2.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -24,6 +31,8 @@ const els = {
 };
 
 const LS_KEY = 'xisland-pwa-pairing-v1';
+// 签名身份仅存本机：Ed25519 私钥 PKCS8 / HS256 派生密钥，绝不发送
+const LS_SIGNING = 'xisland-pwa-signing-v1';
 const PATH_LABELS = {
   host: '直连（局域网）',
   srflx: 'NAT 穿透',
@@ -46,6 +55,8 @@ const S = {
   pairingId: '', server: '', redeemPath: '', guestToken: '', wsPath: '',
   signalingMode: 'generic', // 'room' = signaling 服务约定；'generic' = 通用 join 房间兜底
   deviceFingerprint: '', hostFingerprint: '',
+  // 本次配对注册的签名方式：'EdDSA'（公钥已随 redeem 注册）| 'HS256'（配对 token 派生）
+  signingAlg: '', hs256KeyB64url: '',
   ws: null, wsOpen: false, joined: false, peerPresent: false,
   pc: null, dc: null, makingOffer: false, ignoreOffer: false,
   pendingIce: [], hasRemote: false, gotOffer: false,
@@ -54,6 +65,10 @@ const S = {
   approvals: new Map(), statuses: new Map(),
   timers: {}, wsRetries: 0, manualClose: false, pathType: '',
   confirmArm: new Map(),
+  // v2：最近活跃的代理会话（状态/审批/hello 上报），注入消息默认带它；
+  // 审批决定永远用审批项自己的 sessionId，不用这个兜底值。
+  activeSessionId: '',
+  chunkReassembler: new FrameChunkReassembler({ timeoutMs: 3000 }),
 };
 
 let toastTimer = 0;
@@ -145,6 +160,9 @@ function normalizePairing(j) {
     redeemPath: String(j.redeemPath || '').trim(),
     guestToken: String(j.guestToken || '').trim(),
     wsPath: String(j.wsPath || '').trim(),
+    deviceFingerprint: String(j.deviceFingerprint || '').trim(),
+    signingAlg: String(j.signingAlg || '').trim(),
+    hs256KeyB64url: String(j.hs256KeyB64url || '').trim(),
   };
   if (Array.isArray(j.iceServers)) out.iceServers = j.iceServers;
   return out;
@@ -159,6 +177,9 @@ function applyPairing(p) {
   if (p.redeemPath) S.redeemPath = p.redeemPath;
   if (p.guestToken) S.guestToken = p.guestToken;
   if (p.wsPath) S.wsPath = p.wsPath;
+  if (p.deviceFingerprint) S.deviceFingerprint = p.deviceFingerprint;
+  if (p.signingAlg) S.signingAlg = p.signingAlg;
+  if (p.hs256KeyB64url) S.hs256KeyB64url = p.hs256KeyB64url;
   if (p.iceServers) S.iceServers = p.iceServers;
   return Boolean(p.room || p.token || p.pairingId);
 }
@@ -171,6 +192,9 @@ function savePairing() {
       token: S.guestToken ? '' : els.inToken.value.trim(),
       signal: els.inSignal.value.trim(),
       server: S.server, guestToken: S.guestToken, wsPath: S.wsPath,
+      // 指纹不是密钥，存下来保证重连后签名 kid 不变（kid=指纹前 16 位）
+      deviceFingerprint: S.deviceFingerprint,
+      signingAlg: S.signingAlg, hs256KeyB64url: S.hs256KeyB64url,
     }));
   } catch { /* 私密模式下忽略 */ }
 }
@@ -184,15 +208,25 @@ function loadSavedPairing() {
   return false;
 }
 function defaultSignalUrl() {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return proto + '//' + location.host + '/ws';
+  // 同源模式（mac-host 托管）默认连 location.host 的 /ws，协议随页面
+  return sameOriginWsUrl(location);
+}
+// Mixed Content 防护：HTTPS 页面禁止 ws:// / http:// 局域网直连，
+// 拦截并提示改用 mac-host 同源入口或 wss 信令（不回显地址）。
+function guardTargetUrl(url) {
+  const verdict = mixedContentGuard(location.protocol, url);
+  if (verdict.ok) return true;
+  failConnect(verdict.reason === 'mixed-content'
+    ? MIXED_CONTENT_HINT
+    : '信令地址不对，检查一下 signal 那一栏');
+  return false;
 }
 function normalizeSignalUrl(raw) {
   let s = String(raw || '').trim();
   if (!s) return defaultSignalUrl();
   if (/^https:\/\//i.test(s)) s = 'wss://' + s.slice(8);
   else if (/^http:\/\//i.test(s)) s = 'ws://' + s.slice(7);
-  else if (!/^wss?:\/\//i.test(s)) s = 'wss://' + s;
+  else if (!/^wss?:\/\//i.test(s)) s = (location.protocol === 'https:' ? 'wss://' : 'ws://') + s;
   return s;
 }
 
@@ -219,25 +253,25 @@ function sendSignal(type, fields) {
   }, fields));
 }
 function sendApp(payload) {
-  const body = Object.assign({}, payload, { type: payload.kind, ts: payload.ts || Date.now() });
+  const sessionId = payload.sessionId || S.activeSessionId || undefined;
+  const body = Object.assign({}, payload, {
+    type: payload.kind, ts: payload.ts || Date.now(),
+    ...(sessionId ? { sessionId } : {}),
+  });
   if (S.dc && S.dc.readyState === 'open') {
     try { S.dc.send(JSON.stringify(body)); return 'datachannel'; } catch { /* fall back */ }
   }
   if (S.signalingMode === 'room') {
-    // signaling 状态降级通道：{type:'status', kind, id, payload}，payload 上限 8KB
-    let kind = 'notice';
+    // signaling 状态降级通道：{type:'status', kind, id, payload}，payload 上限 8KB。
+    // 服务端转发时会剥掉顶层字段，sessionId 必须留在 payload 里（body 已带）。
     const p = Object.assign({}, body);
-    if (payload.kind === 'approval-decision') {
-      kind = 'approval-result';
-      p.requestId = payload.id;
-      p.decision = payload.decision === 'approve' ? 'approved' : 'denied';
-      p.decisionRaw = payload.decision;
-    }
     if (new Blob([JSON.stringify(p)]).size > 7500) {
       toast('这条太长，状态通道发不出去，缩短一点');
       return '';
     }
-    if (wsSend({ type: 'status', kind, id: uid(kind), payload: p })) return 'signaling';
+    if (wsSend({ v: 2, type: 'status', kind: 'notice', id: uid('notice'), sessionId, ts: body.ts, payload: p })) {
+      return 'signaling';
+    }
     return '';
   }
   if (wsSend({ type: 'app', room: S.room, roomId: S.room, from: 'viewer', to: 'host', payload: body })) {
@@ -245,29 +279,149 @@ function sendApp(payload) {
   }
   return '';
 }
+/* v2 统一信封发送：DataChannel / 本地 WS 直连发原生 {v:2,type,kind,id,sessionId,ts,payload}；
+   经 signaling 房间降级时服务端只放行 status 且剥顶层字段，故包成
+   {type:'status',kind:roomKind,payload:<完整 v2 消息或其 payload>}，
+   sessionId 与签名信封都在 payload 内，host 解包即得 v2 原文。 */
+function sendV2(msg, roomKind = 'notice', roomPayload = null) {
+  if (S.dc && S.dc.readyState === 'open') {
+    try { S.dc.send(JSON.stringify(msg)); return 'datachannel'; } catch { /* fall back */ }
+  }
+  if (S.signalingMode === 'room') {
+    const p = roomPayload || msg;
+    if (new Blob([JSON.stringify(p)]).size > 7500) {
+      toast('这条太长，状态通道发不出去，缩短一点');
+      return '';
+    }
+    if (wsSend({
+      v: 2, type: 'status', kind: roomKind, id: msg.id,
+      sessionId: msg.sessionId, ts: msg.ts, payload: p,
+    })) return 'signaling';
+    return '';
+  }
+  // 本地 WS（mac-host 同源直连）/ 通用房间：原生 v2 信封
+  if (wsSend(msg)) return 'signaling';
+  return '';
+}
+function sendFrameAck(meta) {
+  if (!meta || (meta.seq == null && !meta.id)) return '';
+  const ack = buildFrameAck(meta);
+  // ack 本身即统一形状；房间降级时整包进 notice payload，不丢字段
+  return sendV2(ack, 'notice', ack);
+}
+async function sendApprovalDecision(approval, kind, extra = {}) {
+  // payload 原样回传 requestId/sessionId，决定不得落到别的会话
+  const payload = {
+    requestId: approval.requestId,
+    ...(approval.sessionId ? { sessionId: approval.sessionId } : {}),
+    kind,
+    ...(extra.params !== undefined ? { params: extra.params } : {}),
+    ...(extra.text !== undefined ? { text: extra.text } : {}),
+  };
+  // 签名材料：优先已注册的 Ed25519 私钥（公钥随 redeem 注册，host 从配对状态取）；
+  // 兜底 HS256 密钥由配对二维码 token 派生（host 创建配对时已知）。
+  // guestToken 不作派生材料：host 从不见 guestToken（服务端只存哈希）。
+  const identity = S.signingAlg === 'EdDSA' ? await loadSigningIdentity() : null;
+  // 私钥必须是配对时注册公钥对应的那把（存量或本次 redeem 注册的），
+  // 新生成的身份没注册过，签了 host 也验不过——直接提示重新配对
+  const useEd = S.signingAlg === 'EdDSA' && identity
+    && (identity.fromStorage || identity.registered);
+  if (S.signingAlg === 'EdDSA' && !useEd) {
+    throw new Error('本机签名私钥丢了，重新扫码配对后再审批');
+  }
+  const hs256KeyBytes = S.hs256KeyB64url ? b64DecodeToBytes(S.hs256KeyB64url) : undefined;
+  if (!useEd && !hs256KeyBytes && !S.token) {
+    throw new Error('没有可用的签名材料，重新扫码配对后再审批');
+  }
+  const { envelope } = await signDecisionEnvelope(payload, {
+    deviceFingerprint: S.deviceFingerprint,
+    forceAlg: useEd ? 'EdDSA' : 'HS256',
+    ed25519PrivatePkcs8: useEd ? identity.privatePkcs8 : undefined,
+    hs256KeyBytes,
+    pairingToken: S.token || undefined,
+  });
+  const msg = {
+    v: 2, type: 'approval', kind: 'decision', id: uid('decision'),
+    sessionId: approval.sessionId || undefined, ts: Date.now(),
+    payload: envelope,
+  };
+  // 房间降级 payload：签名信封 + 明文字段镜像（host 验签后以信封 payload 为准）
+  const roomPayload = {
+    requestId: payload.requestId,
+    ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+    kind,
+    decision: kind === 'approve' ? 'approved' : kind === 'deny' ? 'denied' : kind,
+    envelope,
+  };
+  return sendV2(msg, 'approval-result', roomPayload);
+}
+function sendInjectText(text) {
+  const sessionId = S.activeSessionId || undefined;
+  const msg = {
+    v: 2, type: 'control', kind: 'injectText', id: uid('inject'),
+    sessionId, ts: Date.now(),
+    payload: { text, ...(sessionId ? { sessionId } : {}) },
+  };
+  return sendV2(msg, 'notice', {
+    v: 2, type: 'control', kind: 'injectText', id: msg.id, ts: msg.ts,
+    text, ...(sessionId ? { sessionId } : {}),
+  });
+}
 
 /* ---------- 连接主流程 ---------- */
-async function generateDevicePublicKey() {
+/* 签名身份：Ed25519 密钥对本机生成，私钥 PKCS8 存 localStorage 仅本机；
+   公钥 SPKI 经 redeem 的 devicePublicKey 注册，host 从配对状态取公钥验签，
+   kid=deviceFingerprint 前 16 位。Ed25519 不可用返回 null，落 HS256 兜底。 */
+let signingIdentityPromise = null;
+function loadSigningIdentity() {
+  if (!signingIdentityPromise) {
+    signingIdentityPromise = (async () => {
+      try {
+        const raw = localStorage.getItem(LS_SIGNING);
+        if (raw) {
+          const saved = JSON.parse(raw);
+          if (saved.edPrivatePkcs8 && saved.edPublicSpki) {
+            return {
+              privatePkcs8: b64DecodeToBytes(saved.edPrivatePkcs8),
+              publicSpki: b64DecodeToBytes(saved.edPublicSpki),
+              fromStorage: true,
+            };
+          }
+        }
+      } catch { /* 损坏则重新生成 */ }
+      try {
+        const identity = await generateEd25519Identity();
+        try {
+          localStorage.setItem(LS_SIGNING, JSON.stringify({
+            edPrivatePkcs8: b64urlEncode(identity.privatePkcs8),
+            edPublicSpki: b64urlEncode(identity.publicSpki),
+          }));
+        } catch { /* 私密模式存不下：本次会话内仍可用，重连需重新配对 */ }
+        return identity;
+      } catch {
+        return null; // WebCrypto 无 Ed25519 / 非安全上下文
+      }
+    })();
+  }
+  return signingIdentityPromise;
+}
+async function generateDevicePublicKey(identity) {
+  // Ed25519 公钥 SPKI DER，标准 base64（沿用 devicePublicKey 既有格式）
+  if (identity) return b64Encode(identity.publicSpki);
   try {
     const pair = await crypto.subtle.generateKey(
       { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-    const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
-    let bin = '';
-    new Uint8Array(spki).forEach((b) => { bin += String.fromCharCode(b); });
-    return btoa(bin);
+    return b64Encode(new Uint8Array(await crypto.subtle.exportKey('spki', pair.publicKey)));
   } catch {
     // 非安全上下文拿不到 WebCrypto：退化为不透明设备标识（服务只登记不验真）
-    const bytes = new Uint8Array(32);
-    crypto.getRandomValues(bytes);
-    let bin = '';
-    bytes.forEach((b) => { bin += String.fromCharCode(b); });
-    return btoa(bin);
+    return b64Encode(crypto.getRandomValues(new Uint8Array(32)));
   }
 }
 async function redeemPairing() {
   const base = (S.server || location.origin).replace(/\/+$/, '');
   const path = S.redeemPath || ('/v1/pairings/' + encodeURIComponent(S.pairingId) + '/redeem');
-  const devicePublicKey = await generateDevicePublicKey();
+  const identity = await loadSigningIdentity();
+  const devicePublicKey = await generateDevicePublicKey(identity);
   let res;
   try {
     res = await fetch(base + path, {
@@ -296,6 +450,18 @@ async function redeemPairing() {
   S.deviceFingerprint = (data.device && data.device.fingerprint) || '';
   S.hostFingerprint = (data.host && data.host.fingerprint) || '';
   if (!S.room || !S.guestToken) throw new Error('配对响应不完整，重新扫码试试');
+  // 记录本次配对注册的签名方式：Ed25519 公钥已注册；否则 HS256 由配对 token 派生，
+  // 派生密钥存本机（token 本身一次性兑换后即失效，不落盘）
+  S.signingAlg = identity ? 'EdDSA' : 'HS256';
+  if (identity) identity.registered = true;
+  if (!identity) {
+    S.hs256KeyB64url = b64urlEncode(await deriveHs256KeyBytes(S.token));
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_SIGNING) || '{}');
+      saved.hs256KeyB64url = S.hs256KeyB64url;
+      localStorage.setItem(LS_SIGNING, JSON.stringify(saved));
+    } catch { /* 存不下则仅本次会话可用 */ }
+  }
   if (S.deviceFingerprint) {
     addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
       + '… 与 Mac 上显示的一致再信任这次配对');
@@ -336,6 +502,10 @@ async function connect() {
   els.stageTitle.textContent = '正在连接 Mac…';
   els.stageHint.textContent = '先配对进信令房间，再协商画面。进度只显示路径类型，不显示地址。';
 
+  // Mixed Content：HTTPS 页面先拦 http:// 配对服务 / ws:// 局域网信令，不发请求
+  if (useRoom && S.server && !guardTargetUrl(S.server)) return;
+  if (!useRoom && signalInput && !guardTargetUrl(normalizeSignalUrl(signalInput))) return;
+
   if (useRoom && !S.guestToken) {
     try {
       await redeemPairing();
@@ -349,6 +519,7 @@ async function connect() {
   setStep('signal', 'is-active');
   setPill('connecting', '连接信令中…');
   S.signal = useRoom ? roomWsUrl() : normalizeSignalUrl(signalInput);
+  if (!guardTargetUrl(S.signal)) return; // 兑换回来的 ws 地址同样过 Mixed Content 闸
   savePairing();
 
   let ws;
@@ -380,8 +551,13 @@ async function connect() {
       if (!S.gotOffer && S.mode === 'connecting') makeOffer(false);
     }, 4000);
   };
+  ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
-    if (typeof ev.data !== 'string') return;
+    if (typeof ev.data !== 'string') {
+      // 本地 WS 二进制帧：XI 头 + JPEG（旧裸 JPEG 兼容），显示后统一 ack
+      handleBinaryFrame(ev.data);
+      return;
+    }
     let msg;
     try { msg = JSON.parse(ev.data); } catch { return; }
     handleSignalMessage(msg).catch(() => { /* 单条坏消息不拖垮连接 */ });
@@ -514,8 +690,8 @@ function bindDataChannel(dc) {
     if (typeof ev.data === 'string') {
       try { handleAppMessage(JSON.parse(ev.data)); } catch { /* ignore */ }
     } else {
-      // 二进制帧：约定为一张 JPEG/PNG 图片
-      showFrameBlob(new Blob([ev.data], { type: 'image/jpeg' }));
+      // 二进制帧：XI 头 + JPEG（旧裸 JPEG 兼容），显示后统一 ack
+      handleBinaryFrame(ev.data);
     }
   };
   dc.onclose = () => { if (S.dc === dc) S.dc = null; };
@@ -665,6 +841,26 @@ async function handleSignalMessage(msg) {
     return;
   }
   if (msg && (msg.type === 'ack' || msg.type === 'pong')) return;
+  // v2 统一信封（本地 WS 直连 / host 信令桥）：帧分片、审批、状态
+  if (msg && msg.v === 2 && msg.payload && typeof msg.payload === 'object') {
+    const p = Object.assign({}, msg.payload, {
+      id: msg.payload.id != null ? msg.payload.id : msg.id,
+      sessionId: msg.payload.sessionId != null ? msg.payload.sessionId : msg.sessionId,
+      ts: msg.payload.ts != null ? msg.payload.ts : msg.ts,
+    });
+    if (msg.type === 'frame' && msg.kind === 'frame-chunk') { handleFrameChunk(p); return; }
+    if (msg.type === 'frame') { showFrameData(p); return; }
+    if (msg.type === 'approval') { upsertApproval(p); return; }
+    if (msg.type === 'status') { handleAppMessage(Object.assign({ kind: 'status' }, p)); return; }
+    if (msg.type === 'error') { toast('Mac 提示：' + String(p.message || msg.kind || '出错了'), 4000); return; }
+  }
+  if (msg && msg.type === 'frame' && msg.kind === 'frame-chunk' && msg.payload) {
+    handleFrameChunk(Object.assign({}, msg.payload, {
+      id: msg.payload.id != null ? msg.payload.id : msg.id,
+      sessionId: msg.payload.sessionId != null ? msg.payload.sessionId : msg.sessionId,
+    }));
+    return;
+  }
   if (msg && msg.type === 'signal' && msg.payload && typeof msg.payload === 'object') {
     if (msg.kind === 'sdp-offer') { await handleOffer(msg.payload); return; }
     if (msg.kind === 'sdp-answer') { await handleAnswer(msg.payload); return; }
@@ -679,6 +875,13 @@ async function handleSignalMessage(msg) {
   }
   if (msg && msg.type === 'status' && msg.payload && typeof msg.payload === 'object') {
     const p = msg.payload;
+    if (msg.kind === 'frame-chunk') {
+      handleFrameChunk(Object.assign({}, p, {
+        id: p.id != null ? p.id : msg.id,
+        sessionId: p.sessionId != null ? p.sessionId : msg.sessionId,
+      }));
+      return;
+    }
     if (msg.kind === 'approval-request') { upsertApproval(p); return; }
     if (msg.kind === 'progress') {
       const pct = typeof p.percent === 'number' ? Math.round(p.percent) : null;
@@ -790,14 +993,27 @@ function handleAppMessage(msg) {
   } else if (kind === 'approval' || kind === 'approval-request' || kind === 'approve-request') {
     upsertApproval(msg.approval || msg);
   } else if (kind === 'approval-resolved' || kind === 'approval-cancel' || kind === 'approval-expired') {
-    const id = String(msg.id || msg.requestId || (msg.approval && (msg.approval.id || msg.approval.requestId)) || '');
-    if (id && S.approvals.delete(id)) renderApprovals();
+    const rid = String(msg.requestId || (msg.approval && msg.approval.requestId) || msg.id || '');
+    let removed = rid && S.approvals.delete(rid);
+    if (!removed && rid) {
+      for (const [key, a] of S.approvals) {
+        if (a.requestId === rid || a.id === rid) { S.approvals.delete(key); removed = true; break; }
+      }
+    }
+    if (removed) renderApprovals();
   } else if (kind === 'text' || kind === 'message' || kind === 'chat') {
     const text = String(msg.text || msg.message || '').trim();
     if (text && msg.from !== 'viewer') addMessage('host', text);
+  } else if (kind === 'frame-chunk') {
+    handleFrameChunk(msg.payload && typeof msg.payload === 'object'
+      ? Object.assign({}, msg.payload, { id: msg.id, sessionId: msg.sessionId })
+      : msg);
   } else if (kind === 'frame' || kind === 'snapshot' || kind === 'image') {
-    showFrameData(msg);
+    showFrameData(msg.payload && typeof msg.payload === 'object'
+      ? Object.assign({}, msg.payload, { id: msg.id, sessionId: msg.sessionId })
+      : msg);
   } else if (kind === 'hello' || kind === 'host-info') {
+    if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
     S.peerPresent = true;
     if (msg.name) setPill(S.mode === 'live' ? 'live' : 'connecting',
       (S.mode === 'live' ? '已连接 · ' : '协商中 · ') + String(msg.name).slice(0, 24));
@@ -815,8 +1031,10 @@ function normalizeState(raw) {
 function upsertStatus(item) {
   if (!item || typeof item !== 'object') return;
   const id = String(item.id || item.title || item.label || uid('st'));
+  if (item.sessionId) S.activeSessionId = String(item.sessionId);
   S.statuses.set(id, {
     id,
+    sessionId: item.sessionId != null ? String(item.sessionId) : '',
     title: String(item.title || item.label || item.name || '未命名任务'),
     detail: String(item.detail || item.description || item.note || ''),
     state: normalizeState(item.state || item.status),
@@ -862,9 +1080,17 @@ function renderStatuses() {
 /* ---------- 审批大按钮 ---------- */
 function upsertApproval(a) {
   if (!a || typeof a !== 'object') return;
-  const id = String(a.id || a.requestId || uid('ap'));
+  // requestId / sessionId 原样保留，签名决定时原样回传，不改写不串会话
+  const requestId = String(a.requestId || a.id || uid('ap'));
+  const id = requestId;
+  const sessionId = a.sessionId != null ? String(a.sessionId) : '';
+  if (sessionId) S.activeSessionId = sessionId;
   S.approvals.set(id, {
     id,
+    requestId,
+    sessionId,
+    params: (a.params && typeof a.params === 'object') ? a.params : undefined,
+    answerable: Boolean(a.answerable || a.kind === 'answer' || a.kind === 'question' || a.prompt),
     title: String(a.title || a.action || '需要你确认'),
     detail: String(a.detail || a.description || a.command || a.summary || ''),
     risk: ['low', 'medium', 'high'].includes(String(a.risk || '').toLowerCase())
@@ -917,7 +1143,10 @@ function renderApprovals() {
     if (a.sent) {
       const p = document.createElement('p');
       p.className = 'approval-sent';
-      p.textContent = a.sent === 'approve' ? '已批准，等待 Mac 执行…' : '已拒绝，已通知 Mac。';
+      p.textContent = a.sent === 'approve' ? '已批准，等待 Mac 执行…'
+        : a.sent === 'deny' ? '已拒绝，已通知 Mac。'
+          : a.sent === 'modify' ? '已按修改后的参数批准，等待 Mac 执行…'
+            : '回答已发送，等待 Mac 继续…';
       card.appendChild(p);
     } else {
       const actions = document.createElement('div');
@@ -936,6 +1165,45 @@ function renderApprovals() {
       deny.addEventListener('click', () => decideApproval(a, 'deny'));
       actions.append(approve, deny);
       card.appendChild(actions);
+      if (a.answerable) {
+        const row = document.createElement('div');
+        row.className = 'approval-answer';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.maxLength = 2000;
+        input.placeholder = '输入回答…';
+        input.setAttribute('aria-label', '回答内容');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-answer';
+        btn.textContent = '回答';
+        btn.addEventListener('click', () => {
+          const text = input.value.trim();
+          if (!text) { toast('先写回答再发送'); return; }
+          decideApproval(a, 'answer', { text });
+        });
+        row.append(input, btn);
+        card.appendChild(row);
+      }
+      if (a.params !== undefined) {
+        const row = document.createElement('div');
+        row.className = 'approval-answer';
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = JSON.stringify(a.params);
+        input.setAttribute('aria-label', '修改后的参数 JSON');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-answer';
+        btn.textContent = '改参数批准';
+        btn.addEventListener('click', () => {
+          let params;
+          try { params = JSON.parse(input.value); } catch { toast('参数不是合法 JSON'); return; }
+          decideApproval(a, 'modify', { params });
+        });
+        row.append(input, btn);
+        card.appendChild(row);
+      }
       if (a.risk === 'high' && !armed) {
         const hint = document.createElement('p');
         hint.className = 'fine-print';
@@ -953,7 +1221,7 @@ function spanText(text, attr, val) {
   if (attr) s.setAttribute(attr, val);
   return s;
 }
-function decideApproval(a, decision) {
+async function decideApproval(a, decision, extra = {}) {
   if (decision === 'approve' && a.risk === 'high' && !S.confirmArm.get(a.id)) {
     S.confirmArm.set(a.id, true);
     renderApprovals();
@@ -961,11 +1229,20 @@ function decideApproval(a, decision) {
     return;
   }
   S.confirmArm.delete(a.id);
-  const via = S.mode === 'demo' ? 'demo' : sendApp({ kind: 'approval-decision', id: a.id, decision });
+  let via = 'demo';
+  if (S.mode !== 'demo') {
+    try {
+      // 签名信封发送：kind=approve|deny|modify|answer，params/text 按需进 payload
+      via = await sendApprovalDecision(a, decision, extra);
+    } catch (err) {
+      toast('决定没发出去：' + (err.message || '签名失败'), 4500);
+      return;
+    }
+  }
   if (!via) { toast('还没连上，决定没发出去'); return; }
   a.sent = decision;
   renderApprovals();
-  toast(decision === 'approve' ? '已批准' : '已拒绝');
+  toast(decision === 'approve' ? '已批准' : decision === 'deny' ? '已拒绝' : '已发送');
   setTimeout(() => { S.approvals.delete(a.id); renderApprovals(); }, 4000);
 }
 function tickApprovalExpiry() {
@@ -998,24 +1275,36 @@ function showFrameMode(on) {
       : on ? '帧流显示' : '实时画面';
   }
 }
-function showFrameBlob(blob) {
+function showFrameBlob(blob, meta) {
   const url = URL.createObjectURL(blob);
   if (S.lastFrameUrl) URL.revokeObjectURL(S.lastFrameUrl);
   S.lastFrameUrl = url;
   S.lastFrameAt = Date.now();
+  // 帧真正显示（img load）后才 ack，host 用它算 RTT；解码失败不 ack
+  if (meta && (meta.seq != null || meta.id)) {
+    els.frameImg.onload = () => { els.frameImg.onload = null; sendFrameAck(meta); };
+  }
   els.frameImg.src = url;
   els.stageEmpty.hidden = true;
   els.hud.hidden = false;
   if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
 }
+function acceptFrameSeq(seq) {
+  if (typeof seq !== 'number') return true;
+  if (seq < S.frameSeq) return false; // 丢弃乱序旧帧（不显示不 ack）
+  S.frameSeq = seq;
+  return true;
+}
 function showFrameData(msg) {
-  const seq = typeof msg.seq === 'number' ? msg.seq : -1;
-  if (seq >= 0 && seq < S.frameSeq) return; // 丢弃乱序旧帧
-  if (seq >= 0) S.frameSeq = seq;
+  if (!acceptFrameSeq(msg.seq)) return;
+  const meta = { id: msg.id, sessionId: msg.sessionId, seq: msg.seq };
   const data = String(msg.data || msg.image || '');
   if (!data) return;
   if (data.startsWith('data:image/')) {
     S.lastFrameAt = Date.now();
+    if (meta.seq != null || meta.id) {
+      els.frameImg.onload = () => { els.frameImg.onload = null; sendFrameAck(meta); };
+    }
     els.frameImg.src = data;
     els.stageEmpty.hidden = true;
     els.hud.hidden = false;
@@ -1027,8 +1316,27 @@ function showFrameData(msg) {
     const bin = atob(data);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    showFrameBlob(new Blob([bytes], { type: mime }));
+    showFrameBlob(new Blob([bytes], { type: mime }), meta);
   } catch { /* 坏帧忽略 */ }
+}
+// frame-chunk 重组：按 seq/index/count 收齐拼 JPEG，超时丢弃（重组器内部），显示后 ack
+function handleFrameChunk(chunk) {
+  const done = S.chunkReassembler.add(chunk);
+  if (!done) return;
+  if (!acceptFrameSeq(done.seq)) return;
+  showFrameBlob(new Blob([done.bytes], { type: 'image/jpeg' }), done);
+}
+// 本地 WS / DataChannel 二进制帧：XI 头带 id/sessionId/seq，显示后 ack；裸 JPEG 兼容旧 host
+function handleBinaryFrame(data) {
+  const parsed = parseBinaryFrame(data);
+  if (!parsed) {
+    showFrameBlob(new Blob([data], { type: 'image/jpeg' }));
+    return;
+  }
+  const { header, jpeg } = parsed;
+  if (header.sessionId) S.activeSessionId = String(header.sessionId);
+  if (!acceptFrameSeq(header.seq)) return;
+  showFrameBlob(new Blob([jpeg], { type: 'image/jpeg' }), header);
 }
 // 画面卡住检测：视频时间不前进且有帧可用时自动切帧流；恢复后切回。
 setInterval(() => {
@@ -1076,7 +1384,8 @@ els.composer.addEventListener('submit', (ev) => {
     setTimeout(() => addMessage('host', '（演示回复）收到：' + text), 500);
     return;
   }
-  const via = sendApp({ kind: 'text', id: uid('msg'), text });
+  // 注入消息带 sessionId（最近活跃会话），host 据此注入对应代理会话
+  const via = sendInjectText(text);
   if (!via) { toast('还没连上，先配对连接'); return; }
   addMessage('me', text);
   els.textInput.value = '';
@@ -1215,6 +1524,9 @@ $('btnPaste').addEventListener('click', async () => {
 els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect(); });
 $('btnForget').addEventListener('click', () => {
   localStorage.removeItem(LS_KEY);
+  localStorage.removeItem(LS_SIGNING); // 私钥/派生材料一并清，下次配对重新生成身份
+  signingIdentityPromise = null;
+  S.signingAlg = ''; S.hs256KeyB64url = ''; S.deviceFingerprint = '';
   els.inRemember.checked = false;
   els.inToken.value = '';
   toast('已清除这台手机上存的配对');

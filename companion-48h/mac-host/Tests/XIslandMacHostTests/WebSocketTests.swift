@@ -77,7 +77,7 @@ final class WebSocketTests: XCTestCase {
         ))
         XCTAssertEqual(packed[0], 0x58) // X
         XCTAssertEqual(packed[1], 0x49) // I
-        XCTAssertEqual(packed[2], 0x01) // version
+        XCTAssertEqual(packed[2], 0x02) // version (bridge-protocol-v2)
         let headerLength = Int(packed[3]) << 8 | Int(packed[4])
         let headerData = packed.subdata(in: 5..<(5 + headerLength))
         let header = try XCTUnwrap(
@@ -85,5 +85,10 @@ final class WebSocketTests: XCTestCase {
         )
         XCTAssertEqual(header["seq"] as? Int, 7)
         XCTAssertEqual(packed.suffix(4), jpeg)
+
+        let unpacked = try XCTUnwrap(FrameEnvelope.unpack(packed))
+        XCTAssertEqual(unpacked.header["seq"] as? Int, 7)
+        XCTAssertEqual(unpacked.jpeg, jpeg)
+        XCTAssertNil(FrameEnvelope.unpack(Data([0x58, 0x49, 0x09, 0, 0])))
     }
 }

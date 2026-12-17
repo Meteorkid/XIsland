@@ -2,12 +2,13 @@
 /* XIsland PWA 离线壳：只缓存应用外壳。
    不缓存带令牌的 URL、不拦截 WebSocket（SW 本来也拦不了）、
    不缓存任何配对/审批数据。升级时改 VERSION 即可清旧壳。 */
-const VERSION = 'xisland-pwa-v1';
+const VERSION = 'xisland-pwa-v2';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './bridge-v2.mjs',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-192.png',

@@ -17,6 +17,15 @@ final class HostCore {
     private var sinks: [ObjectIdentifier: WeakSink] = [:]
     private var frameSentAt: [UInt64: Date] = [:]
     private var framesSinceStats = 0
+    /// Capture session id stamped on frame headers and status messages
+    /// (bridge-protocol-v2: sessionId is echoed verbatim, never invented
+    /// per message). Rotated on every successful startCapture.
+    private var captureSessionId: String?
+
+    /// Hook for verified approval decisions. The agent-session router
+    /// registers here; until then decisions are recorded and receipted,
+    /// and answer/modify text (when present) is injected like injectText.
+    var onApprovalDecision: ((VerifiedApprovalDecision) -> Void)?
 
     private final class WeakSink {
         weak var value: ClientSink?
@@ -38,16 +47,32 @@ final class HostCore {
         lock.lock()
         sinks[ObjectIdentifier(sink)] = WeakSink(sink)
         lock.unlock()
-        send(["type": "hello",
-              "version": 1,
-              "permissions": permissionObject(),
-              "capturing": engine.isRunning], to: sink)
+        sendHello(to: sink)
     }
 
     func unregister(_ sink: ClientSink) {
         lock.lock()
         sinks.removeValue(forKey: ObjectIdentifier(sink))
         lock.unlock()
+    }
+
+    func sendHello(to sink: ClientSink) {
+        var object: [String: Any] = [
+            "type": "hello",
+            "version": 2,
+            "permissions": permissionObject(),
+            "capturing": engine.isRunning,
+        ]
+        if let sessionId = currentCaptureSessionId() {
+            object["sessionId"] = sessionId
+        }
+        send(object, to: sink)
+    }
+
+    func currentCaptureSessionId() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return captureSessionId
     }
 
     // MARK: Control messages
@@ -82,9 +107,14 @@ final class HostCore {
                     try await self.engine.start(window: window,
                                                 maxWidth: message.maxWidth,
                                                 fps: message.fps)
+                    let sessionId = message.sessionId ?? UUID().uuidString
+                    self.lock.lock()
+                    self.captureSessionId = sessionId
+                    self.lock.unlock()
                     let settings = self.engine.currentSettings
                     self.broadcastText(["type": "captureStarted",
                                         "windowID": Int(windowID),
+                                        "sessionId": sessionId,
                                         "fps": settings.fps,
                                         "quality": settings.quality])
                 } catch {
@@ -95,7 +125,14 @@ final class HostCore {
             Task { [weak self] in
                 guard let self = self else { return }
                 await self.engine.stop()
-                self.broadcastText(["type": "captureStopped", "reason": "client request"])
+                self.lock.lock()
+                let sessionId = self.captureSessionId
+                self.captureSessionId = nil
+                self.lock.unlock()
+                var object: [String: Any] = ["type": "captureStopped",
+                                             "reason": "client request"]
+                if let sessionId = sessionId { object["sessionId"] = sessionId }
+                self.broadcastText(object)
             }
         case "setQuality":
             engine.overrideQuality(fps: message.fps, quality: nil)
@@ -121,6 +158,9 @@ final class HostCore {
                   "ts": message.ts ?? 0,
                   "serverTs": Date().timeIntervalSince1970 * 1000], to: sink)
         case "ack":
+            // v2 {v:2,type:"ack",kind:"frame",seq} and legacy
+            // {type:"ack",seq} both land here; decodeControlMessage has
+            // already lifted a payload-nested seq to the top level.
             if let seq = message.seq {
                 lock.lock()
                 let sentAt = frameSentAt.removeValue(forKey: seq)
@@ -136,6 +176,46 @@ final class HostCore {
         }
     }
 
+    /// Apply a decision that has already passed signature verification
+    /// (ApprovalDecisionVerifier). Unverified decisions never reach here.
+    /// Receipts go back through the originating sink so the guest sees
+    /// approval-result (and injected, when text was carried) on the same
+    /// channel it decided on.
+    func applyApprovalDecision(_ decision: VerifiedApprovalDecision, from sink: ClientSink) {
+        onApprovalDecision?(decision)
+        let text = (decision.payload["text"] as? String)
+            ?? ((decision.payload["params"] as? [String: Any])?["text"] as? String)
+        let receipt: [String: Any] = [
+            "type": "approval-result",
+            "requestId": decision.requestId,
+            "sessionId": decision.sessionId,
+            "decision": decision.kind,
+            "ok": true,
+        ]
+        guard let text = text, !text.isEmpty,
+              decision.kind == "answer" || decision.kind == "modify" else {
+            send(receipt, to: sink)
+            return
+        }
+        let pid = (decision.payload["pid"] as? NSNumber)?.int32Value
+        inject(text: text, mode: decision.payload["mode"] as? String,
+               submit: decision.payload["submit"] as? Bool ?? true,
+               pid: pid) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                var object = receipt
+                object["injected"] = true
+                self.send(object, to: sink)
+                self.send(["type": "injected", "ok": true,
+                           "sessionId": decision.sessionId,
+                           "requestId": decision.requestId], to: sink)
+            case .failure(let error):
+                self.sendError(code: "injectFailed", message: error.description, to: sink)
+            }
+        }
+    }
+
     /// Shared by WebSocket injectText and POST /api/inject.
     func inject(text: String, mode: String?, submit: Bool, pid: Int32?,
                 completion: @escaping (Result<Void, TextInjector.InjectError>) -> Void) {
@@ -147,15 +227,25 @@ final class HostCore {
     // MARK: Frame broadcast
 
     private func broadcast(_ frame: CapturedFrame) {
-        let header: [String: Any] = [
+        // Unified v2 frame header (bridge-protocol-v2 §二); tsMs mirrors
+        // ts for pre-v2 readers.
+        var header: [String: Any] = [
+            "v": 2,
+            "type": "frame",
+            "kind": "jpeg",
+            "id": "frame-\(frame.seq)",
             "windowID": Int(frame.windowID),
             "seq": Int(frame.seq),
             "width": frame.width,
             "height": frame.height,
+            "ts": frame.timestampMs,
             "tsMs": frame.timestampMs,
             "quality": frame.quality,
             "fps": frame.fps,
         ]
+        if let sessionId = currentCaptureSessionId() {
+            header["sessionId"] = sessionId
+        }
         guard let packed = FrameEnvelope.pack(header: header, jpeg: frame.jpeg) else { return }
 
         lock.lock()
@@ -174,11 +264,15 @@ final class HostCore {
         for target in targets { target.sendBinary(packed) }
         if sendStats {
             let settings = engine.currentSettings
-            broadcastText(["type": "stats",
-                           "fps": settings.fps,
-                           "quality": settings.quality,
-                           "scale": settings.scale,
-                           "seq": Int(frame.seq)])
+            var stats: [String: Any] = ["type": "stats",
+                                        "fps": settings.fps,
+                                        "quality": settings.quality,
+                                        "scale": settings.scale,
+                                        "seq": Int(frame.seq)]
+            if let sessionId = currentCaptureSessionId() {
+                stats["sessionId"] = sessionId
+            }
+            broadcastText(stats)
         }
     }
 
@@ -204,12 +298,30 @@ final class HostCore {
         return object
     }
 
+    /// Stamp the unified v2 fields onto an outbound text object while
+    /// keeping the legacy top-level fields local readers already parse:
+    /// {v:2, type:<legacy>, kind:<legacy>, id, ts, sessionId?, payload:{…},
+    ///  …legacy fields}. The signaling bridge re-wraps this into the
+    /// strict v2 type enum (status/approval/error) for the room channel.
+    static func stampedV2(_ object: [String: Any]) -> [String: Any] {
+        var out = object
+        let kind = (object["kind"] as? String) ?? (object["type"] as? String) ?? "notice"
+        out["v"] = 2
+        out["kind"] = kind
+        if out["id"] == nil { out["id"] = UUID().uuidString }
+        if out["ts"] == nil { out["ts"] = Date().timeIntervalSince1970 * 1000 }
+        if out["payload"] == nil { out["payload"] = object }
+        return out
+    }
+
     private func send(_ object: [String: Any], to sink: ClientSink) {
-        if let data = JSONWire.encodeObject(object) { sink.sendText(data) }
+        if let data = JSONWire.encodeObject(Self.stampedV2(object)) {
+            sink.sendText(data)
+        }
     }
 
     private func broadcastText(_ object: [String: Any]) {
-        guard let data = JSONWire.encodeObject(object) else { return }
+        guard let data = JSONWire.encodeObject(Self.stampedV2(object)) else { return }
         lock.lock()
         let targets = sinks.values.compactMap { $0.value }
         lock.unlock()
