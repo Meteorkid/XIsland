@@ -1,0 +1,28 @@
+{
+  "kind": "state-channel-stress",
+  "params": {
+    "channels": 50,
+    "messagesPerChannel": 400,
+    "loss": 0.05,
+    "jitterMs": 50
+  },
+  "totalMessages": 20000,
+  "delivered": 20000,
+  "exactlyOnceInOrder": true,
+  "retransmissions": 1108,
+  "duplicatesSuppressed": 0,
+  "outOfOrderArrivals": 19246,
+  "packetsDroppedByImpairment": 2083,
+  "virtualMsToDrain": 1600,
+  "deliveryLatencyVirtual": {
+    "count": 20000,
+    "meanMs": 589.563,
+    "p50Ms": 546.261,
+    "p95Ms": 1115.059,
+    "p99Ms": 1259.477,
+    "maxMs": 1516.467
+  },
+  "wallMs": 6404.97,
+  "wallThroughputMsgPerSec": 3123,
+  "pass": true
+}

@@ -1,0 +1,412 @@
+import Foundation
+import Network
+
+/// Single-port HTTP + WebSocket server on Network.framework.
+///
+/// Routes:
+///   GET  /                 embedded smoke-test page (no auth; page itself
+///                          still needs the token to open the WebSocket)
+///   GET  /health           liveness + permission status (no auth, no data)
+///   GET  /api/windows      window list            (token)
+///   GET  /api/permissions  permission status      (token)
+///   POST /api/inject       {text, submit, mode, pid} (token)
+///   WS   /ws?token=...     control + frame stream (token)
+///
+/// Token sources: `Authorization: Bearer <t>`, `X-Host-Token: <t>`, or
+/// `?token=<t>` (browsers cannot set headers on WebSocket, hence query).
+/// Plain HTTP on purpose for the LAN spike: no TLS, so never port-forward
+/// this to the internet; use Tailscale / a TLS reverse proxy for remote.
+final class HTTPServer {
+    private let core: HostCore
+    private let config: HostConfig
+    private let queue = DispatchQueue(label: "xisland.machost.server", qos: .userInitiated)
+    private var listener: NWListener?
+    private var sessions: [ObjectIdentifier: ClientSession] = [:]
+    private let lock = NSLock()
+
+    init(core: HostCore) {
+        self.core = core
+        self.config = core.config
+    }
+
+    func start() throws {
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        guard let port = NWEndpoint.Port(rawValue: config.port) else {
+            throw ServerError.badPort(config.port)
+        }
+        parameters.requiredLocalEndpoint = .hostPort(
+            host: NWEndpoint.Host(config.bindAddress), port: port
+        )
+        let listener = try NWListener(using: parameters)
+        listener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                FileHandle.standardError.write(Data(
+                    "XIslandMacHost listening on \(self?.config.bindAddress ?? "?"):\(self?.config.port ?? 0)\n".utf8
+                ))
+            case .failed(let error):
+                FileHandle.standardError.write(Data("listener failed: \(error)\n".utf8))
+            default:
+                break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.accept(connection)
+        }
+        self.listener = listener
+        listener.start(queue: queue)
+    }
+
+    enum ServerError: Error, CustomStringConvertible {
+        case badPort(UInt16)
+        var description: String {
+            switch self { case .badPort(let port): return "invalid port \(port)" }
+        }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        let session = ClientSession(connection: connection, server: self, core: core, queue: queue)
+        lock.lock()
+        sessions[ObjectIdentifier(session)] = session
+        lock.unlock()
+        session.start()
+    }
+
+    fileprivate func sessionEnded(_ session: ClientSession) {
+        lock.lock()
+        sessions.removeValue(forKey: ObjectIdentifier(session))
+        lock.unlock()
+        core.unregister(session)
+    }
+
+    fileprivate func authorized(headers: [String: String], query: [String: String]) -> Bool {
+        if let auth = headers["authorization"], auth.hasPrefix("Bearer ") {
+            return config.accepts(token: String(auth.dropFirst("Bearer ".count)))
+        }
+        if let header = headers["x-host-token"] {
+            return config.accepts(token: header)
+        }
+        return config.accepts(token: query["token"])
+    }
+}
+
+// MARK: - Per-connection session
+
+final class ClientSession: ClientSink {
+    private let connection: NWConnection
+    private weak var server: HTTPServer?
+    private let core: HostCore
+    private let queue: DispatchQueue
+    private var buffer = Data()
+    private var upgraded = false
+    private let parser = WSFrameParser()
+    private let sendLock = NSLock()
+    private var binaryInFlight = false
+    private var closed = false
+
+    init(connection: NWConnection, server: HTTPServer, core: HostCore, queue: DispatchQueue) {
+        self.connection = connection
+        self.server = server
+        self.core = core
+        self.queue = queue
+    }
+
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.close()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        receiveLoop()
+    }
+
+    private func receiveLoop() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self = self else { return }
+            if let data = data, !data.isEmpty {
+                self.handleIncoming(data)
+            }
+            if isComplete || error != nil {
+                self.close()
+                return
+            }
+            // If close() already cancelled the connection, the next receive
+            // completes with an error and close() is idempotent.
+            self.receiveLoop()
+        }
+    }
+
+    private func handleIncoming(_ data: Data) {
+        if upgraded {
+            feedWebSocket(data)
+            return
+        }
+        buffer.append(data)
+        guard let headerEnd = buffer.range(of: Data("\r\n\r\n".utf8)) else {
+            if buffer.count > 64 * 1024 { close() } // header flood guard
+            return
+        }
+        let headerData = buffer.subdata(in: buffer.startIndex..<headerEnd.lowerBound)
+        let rest = buffer.subdata(in: headerEnd.upperBound..<buffer.endIndex)
+        guard let request = HTTPRequest.parse(headerData) else {
+            respond(status: 400, contentType: "text/plain", body: Data("bad request".utf8))
+            return
+        }
+        // Wait for the full body before routing POSTs.
+        if request.contentLength > rest.count {
+            return // buffer keeps header+partial body; next chunk re-enters here
+        }
+        let body = rest.prefix(request.contentLength)
+        let leftover = rest.dropFirst(request.contentLength)
+        buffer = Data()
+        route(request, body: Data(body), leftover: Data(leftover))
+    }
+
+    // MARK: Routing
+
+    private func route(_ request: HTTPRequest, body: Data, leftover: Data) {
+        let isUpgrade = (request.headers["upgrade"] ?? "").lowercased() == "websocket"
+        if isUpgrade {
+            handleUpgrade(request, leftover: leftover)
+            return
+        }
+        switch (request.method, request.path) {
+        case ("OPTIONS", _):
+            respond(status: 204, contentType: "text/plain", body: Data())
+        case ("GET", "/"):
+            respond(status: 200, contentType: "text/html; charset=utf-8",
+                    body: Data(EmbeddedPage.html.utf8))
+        case ("GET", "/health"):
+            respondJSON(status: 200, object: [
+                "ok": true, "version": 1, "permissions": core.permissionObject(),
+            ])
+        case ("GET", "/api/permissions"):
+            guard requireAuth(request) else { return }
+            respondJSON(status: 200, object: ["permissions": core.permissionObject()])
+        case ("GET", "/api/windows"):
+            guard requireAuth(request) else { return }
+            Task { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let windows = try await WindowCatalog.listWindows()
+                    self.respondJSON(status: 200, object: [
+                        "windows": windows.map { self.core.windowObject($0) },
+                    ])
+                } catch {
+                    self.respondJSON(status: 503, object: [
+                        "error": "listWindowsFailed", "message": String(describing: error),
+                    ])
+                }
+            }
+        case ("POST", "/api/inject"):
+            guard requireAuth(request) else { return }
+            guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let text = object["text"] as? String else {
+                respondJSON(status: 400, object: ["error": "badRequest",
+                                                  "message": "JSON body with text is required"])
+                return
+            }
+            core.inject(text: text,
+                        mode: object["mode"] as? String,
+                        submit: object["submit"] as? Bool ?? false,
+                        pid: (object["pid"] as? NSNumber)?.int32Value) { [weak self] result in
+                switch result {
+                case .success:
+                    self?.respondJSON(status: 200, object: ["ok": true])
+                case .failure(let error):
+                    self?.respondJSON(status: 503, object: ["error": "injectFailed",
+                                                            "message": error.description])
+                }
+            }
+        default:
+            respondJSON(status: 404, object: ["error": "notFound", "path": request.path])
+        }
+    }
+
+    private func requireAuth(_ request: HTTPRequest) -> Bool {
+        guard let server = server,
+              server.authorized(headers: request.headers, query: request.query) else {
+            respondJSON(status: 401, object: ["error": "unauthorized",
+                                              "message": "missing or wrong token"])
+            return false
+        }
+        return true
+    }
+
+    private func handleUpgrade(_ request: HTTPRequest, leftover: Data) {
+        guard request.path == "/ws" else {
+            respondJSON(status: 404, object: ["error": "notFound", "path": request.path])
+            return
+        }
+        guard requireAuth(request) else { return }
+        guard let key = request.headers["sec-websocket-key"], !key.isEmpty else {
+            respond(status: 400, contentType: "text/plain", body: Data("missing Sec-WebSocket-Key".utf8))
+            return
+        }
+        let accept = WebSocketCodec.acceptKey(for: key)
+        let response = "HTTP/1.1 101 Switching Protocols\r\n"
+            + "Upgrade: websocket\r\n"
+            + "Connection: Upgrade\r\n"
+            + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+        upgraded = true
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { [weak self] _ in
+            guard let self = self else { return }
+            self.core.register(self)
+            if !leftover.isEmpty { self.feedWebSocket(leftover) }
+        })
+    }
+
+    private func feedWebSocket(_ data: Data) {
+        do {
+            for frame in try parser.feed(data) {
+                switch frame.opcode {
+                case .text:
+                    if let message = JSONWire.decodeClientMessage(frame.payload) {
+                        core.handle(message, from: self)
+                    } else {
+                        sendText(JSONWire.encodeObject(
+                            ["type": "error", "code": "badJSON",
+                             "message": "control messages must be JSON"]) ?? Data())
+                    }
+                case .ping:
+                    sendRaw(WebSocketCodec.encode(opcode: .pong, payload: frame.payload))
+                case .close:
+                    sendRaw(WebSocketCodec.encode(opcode: .close, payload: Data()))
+                    close()
+                    return
+                case .binary, .pong, .continuation:
+                    break // clients send control as text; binary/pong need no action
+                }
+            }
+        } catch {
+            close() // protocol violation (unmasked / oversized / reserved opcode)
+        }
+    }
+
+    // MARK: Sending
+
+    func sendText(_ data: Data) {
+        guard upgraded, !data.isEmpty else { return }
+        sendRaw(WebSocketCodec.encode(opcode: .text, payload: data))
+    }
+
+    func sendBinary(_ data: Data) {
+        // Latest-frame-wins on the socket too: if the previous frame has not
+        // flushed yet, drop this one instead of building a stale backlog.
+        sendLock.lock()
+        if binaryInFlight || closed || !upgraded {
+            sendLock.unlock()
+            return
+        }
+        binaryInFlight = true
+        sendLock.unlock()
+        let framed = WebSocketCodec.encode(opcode: .binary, payload: data)
+        connection.send(content: framed, completion: .contentProcessed { [weak self] _ in
+            guard let self = self else { return }
+            self.sendLock.lock()
+            self.binaryInFlight = false
+            self.sendLock.unlock()
+        })
+    }
+
+    private func sendRaw(_ data: Data) {
+        connection.send(content: data, completion: .contentProcessed { _ in })
+    }
+
+    private func respondJSON(status: Int, object: [String: Any]) {
+        respond(status: status, contentType: "application/json",
+                body: JSONWire.encodeObject(object) ?? Data("{}".utf8))
+    }
+
+    private func respond(status: Int, contentType: String, body: Data) {
+        let reason: String
+        switch status {
+        case 200: reason = "OK"
+        case 204: reason = "No Content"
+        case 400: reason = "Bad Request"
+        case 401: reason = "Unauthorized"
+        case 404: reason = "Not Found"
+        case 503: reason = "Service Unavailable"
+        default: reason = "Status"
+        }
+        var head = "HTTP/1.1 \(status) \(reason)\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Access-Control-Allow-Origin: *\r\n"
+        head += "Access-Control-Allow-Headers: Authorization, Content-Type, X-Host-Token\r\n"
+        head += "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        head += "Connection: close\r\n\r\n"
+        var payload = Data(head.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
+            self?.close()
+        })
+    }
+
+    private func close() {
+        sendLock.lock()
+        if closed {
+            sendLock.unlock()
+            return
+        }
+        closed = true
+        sendLock.unlock()
+        connection.cancel()
+        server?.sessionEnded(self)
+    }
+}
+
+// MARK: - HTTP request parsing
+
+struct HTTPRequest {
+    var method: String
+    var path: String
+    var query: [String: String]
+    var headers: [String: String] // lowercased keys
+    var contentLength: Int
+
+    static func parse(_ headerData: Data) -> HTTPRequest? {
+        guard let text = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: "\r\n")
+        guard let first = lines.first else { return nil }
+        let parts = first.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else { return nil }
+        let method = String(parts[0]).uppercased()
+        let target = String(parts[1])
+
+        var path = target
+        var query: [String: String] = [:]
+        if let qIndex = target.firstIndex(of: "?") {
+            path = String(target[..<qIndex])
+            let queryString = String(target[target.index(after: qIndex)...])
+            for pair in queryString.split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                if kv.count == 2 {
+                    query[String(kv[0])] = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                } else if kv.count == 1 {
+                    query[String(kv[0])] = ""
+                }
+            }
+        }
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            headers[key] = value
+        }
+        return HTTPRequest(
+            method: method,
+            path: path,
+            query: query,
+            headers: headers,
+            contentLength: Int(headers["content-length"] ?? "0") ?? 0
+        )
+    }
+}

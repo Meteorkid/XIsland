@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070b14">
+  <meta name="description" content="XIsland 手机查看端：配对、远程画面、结构化审批与状态查看。">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="XIsland">
+  <title>XIsland · 手机查看端</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <img src="./icons/icon.svg" alt="" width="38" height="38">
+      <div>
+        <strong>XIsland</strong>
+        <span>手机查看端</span>
+      </div>
+    </div>
+    <div class="island-pill" id="connPill" role="status" aria-live="polite">
+      <span class="dot dot-idle" id="connDot"></span>
+      <span id="connPillText">未配对</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="column column-main">
+      <!-- 画面舞台 -->
+      <section class="glass stage-card" aria-label="远程画面">
+        <div class="stage" id="stage">
+          <video id="remoteVideo" playsinline autoplay muted></video>
+          <img id="frameImg" alt="远程画面帧" hidden>
+          <div class="stage-empty" id="stageEmpty">
+            <div class="stage-glyph" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none"><rect x="6" y="14" width="52" height="36" rx="10" stroke="currentColor" stroke-width="3"/><path d="M24 58h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="32" r="7" fill="currentColor" opacity=".85"/></svg>
+            </div>
+            <h1 id="stageTitle">扫码配对，手机上看住 Mac</h1>
+            <p id="stageHint">画面、审批、状态与文字输入都在这一页。连不上画面时会自动切到状态模式，审批照样能点。</p>
+            <div class="stage-actions">
+              <button class="btn btn-primary" id="btnScanHero" type="button">扫码配对</button>
+              <button class="btn btn-ghost" id="btnDemo" type="button">预览界面（演示数据）</button>
+            </div>
+          </div>
+          <div class="stage-hud" id="stageHud" hidden>
+            <span class="chip" id="chipMode">实时画面</span>
+            <span class="chip" id="chipQuality"></span>
+            <span class="chip chip-path" id="chipPath" title="只显示路径类型，不显示地址">路径 · 未知</span>
+          </div>
+          <div class="scan-overlay" id="scanOverlay" hidden>
+            <video id="scanVideo" playsinline muted></video>
+            <div class="scan-frame" aria-hidden="true"></div>
+            <p id="scanHint">把 Mac 上的配对二维码放进框里</p>
+            <button class="btn btn-ghost" id="btnScanStop" type="button">取消扫码</button>
+          </div>
+        </div>
+
+        <div class="banner banner-degraded" id="degradedBanner" hidden role="alert">
+          <strong>状态模式</strong>
+          <span id="degradedText">画面通道没打通。状态、审批和文字仍走信令通道，可以继续用。</span>
+          <button class="btn btn-small" id="btnRetryMedia" type="button">重试画面</button>
+        </div>
+
+        <!-- 连接进度：只报阶段与路径类型，不报地址 -->
+        <ol class="progress" id="progress" aria-label="连接进度">
+          <li data-step="pair"><span class="p-dot"></span>配对</li>
+          <li data-step="signal"><span class="p-dot"></span>信令</li>
+          <li data-step="negotiate"><span class="p-dot"></span>协商</li>
+          <li data-step="media"><span class="p-dot"></span>画面 / 数据</li>
+          <li data-step="path"><span class="p-dot"></span><span id="progressPath">路径类型 · 待定</span></li>
+        </ol>
+
+        <div class="stage-toolbar">
+          <button class="btn btn-ghost btn-small" id="btnToggleFrame" type="button" aria-pressed="false">帧流显示</button>
+          <button class="btn btn-ghost btn-small" id="btnMute" type="button" aria-pressed="true">声音关</button>
+          <button class="btn btn-ghost btn-small" id="btnFullscreen" type="button">全屏</button>
+          <span class="toolbar-spacer"></span>
+          <button class="btn btn-danger-ghost btn-small" id="btnDisconnect" type="button" hidden>断开</button>
+        </div>
+      </section>
+
+      <!-- 结构化审批 -->
+      <section class="glass card" id="approvalCard" aria-label="待审批">
+        <div class="card-head">
+          <h2>待审批</h2>
+          <span class="count-badge" id="approvalCount" hidden>0</span>
+        </div>
+        <div id="approvalList">
+          <p class="empty-note" id="approvalEmpty">暂时没有需要你拍板的事。有审批进来时，这里会出现大按钮。</p>
+        </div>
+      </section>
+    </section>
+
+    <section class="column column-side">
+      <!-- 状态列表 -->
+      <section class="glass card" aria-label="状态列表">
+        <div class="card-head">
+          <h2>状态</h2>
+          <span class="card-head-note" id="statusUpdated"></span>
+        </div>
+        <ul class="status-list" id="statusList">
+          <li class="empty-note">配对后，Mac 那边的任务状态会列在这里。</li>
+        </ul>
+      </section>
+
+      <!-- 文字输入 -->
+      <section class="glass card" aria-label="文字输入">
+        <div class="card-head"><h2>发文字给 Mac</h2></div>
+        <div class="msg-log" id="msgLog" aria-live="polite"></div>
+        <form class="composer" id="composer">
+          <label class="sr-only" for="textInput">输入文字</label>
+          <textarea id="textInput" rows="2" maxlength="2000" placeholder="比如：先停一下，我马上回来" enterkeyhint="send"></textarea>
+          <button class="btn btn-primary btn-send" id="btnSend" type="submit">发送</button>
+        </form>
+        <p class="fine-print" id="sendHint">回车发送，Shift+回车换行。未连接时先配对。</p>
+      </section>
+
+      <!-- 配对与设置 -->
+      <section class="glass card" aria-label="配对">
+        <div class="card-head"><h2>配对</h2></div>
+        <div class="pair-actions">
+          <button class="btn btn-primary" id="btnScan" type="button">扫码配对</button>
+          <button class="btn btn-ghost" id="btnPaste" type="button">粘贴配对链接</button>
+        </div>
+        <form id="pairForm" autocomplete="off">
+          <label class="field">
+            <span>配对 ID / 房间号</span>
+            <input id="inRoom" name="room" inputmode="text" autocapitalize="off" spellcheck="false" placeholder="扫码会自动填好">
+          </label>
+          <label class="field">
+            <span>一次性令牌 token</span>
+            <input id="inToken" name="token" type="password" autocapitalize="off" spellcheck="false" placeholder="Mac 上二维码里的一次性令牌">
+          </label>
+          <label class="field">
+            <span>信令服务地址 server</span>
+            <input id="inSignal" name="signal" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://…（留空用本站同源）">
+          </label>
+          <label class="check-row">
+            <input type="checkbox" id="inRemember">
+            <span>在这台手机上记住配对（令牌只存本机）</span>
+          </label>
+          <div class="pair-actions">
+            <button class="btn btn-primary" type="submit" id="btnConnect">连接</button>
+            <button class="btn btn-ghost" type="button" id="btnForget">清除已存配对</button>
+          </div>
+        </form>
+        <p class="fine-print">扫 Mac 上的二维码会自动兑换配对并进房间；一次性令牌用完即失效，记住配对时只存会话凭证。连接进度只显示路径类型（直连 / NAT 穿透 / 中继），不显示任何地址。</p>
+      </section>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="installHint">添加到主屏幕后可像 App 一样打开。</span>
+    <button class="btn btn-ghost btn-small" id="btnInstall" type="button" hidden>安装到主屏幕</button>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

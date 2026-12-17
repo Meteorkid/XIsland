@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened-runtime entitlements sample. App Sandbox must stay OFF:
+     synthetic CGEvent posting + Accessibility control of other apps are
+     incompatible with the sandbox. Screen Recording / Accessibility are
+     TCC grants, not entitlements, so they do not appear here. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<false/>
+	<key>com.apple.security.network.server</key>
+	<true/>
+</dict>
+</plist>

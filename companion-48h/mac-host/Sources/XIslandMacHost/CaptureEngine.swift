@@ -1,0 +1,241 @@
+import CoreGraphics
+import CoreMedia
+import CoreVideo
+import Foundation
+import ImageIO
+import ScreenCaptureKit
+import UniformTypeIdentifiers
+import VideoToolbox
+
+/// One encoded frame ready for the wire.
+struct CapturedFrame {
+    var windowID: UInt32
+    var seq: UInt64
+    var width: Int
+    var height: Int
+    var jpeg: Data
+    var quality: Double
+    var fps: Double
+    var timestampMs: Double
+}
+
+/// ScreenCaptureKit single-window capture -> JPEG, latest-frame-wins.
+///
+/// Pipeline: SCStream (BGRA) -> sample handler queue -> if the encoder is
+/// busy the frame is dropped and counted (never queued: for a live view a
+/// stale frame is worthless) -> JPEG encode -> onFrame callback.
+/// AdaptiveController watches encode cost / drops / client RTT and retunes
+/// fps, quality and scale; stream reconfiguration is throttled to actual
+/// fps/scale changes.
+final class CaptureEngine: NSObject {
+    var onFrame: ((CapturedFrame) -> Void)?
+    var onStopped: ((String) -> Void)?
+
+    private let encodeQueue = DispatchQueue(label: "xisland.machost.encode", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var stream: SCStream?
+    private var controller: AdaptiveController
+    private var maxWidth: Int
+    private var windowID: UInt32 = 0
+    private var windowPointSize = CGSize.zero
+    private var seq: UInt64 = 0
+    private var encoding = false
+    private var capturedSinceReport = 0
+    private var droppedSinceReport = 0
+    private var lastRTTMs: Double?
+    private var appliedFPS: Double = 0
+    private var appliedScale: Double = 0
+
+    private(set) var isRunning = false
+
+    init(config: HostConfig) {
+        controller = AdaptiveController(fps: config.initialFPS, quality: config.jpegQuality)
+        maxWidth = config.maxWidth
+        super.init()
+    }
+
+    // MARK: Lifecycle
+
+    func start(window: SCWindow, maxWidth requestedMaxWidth: Int?, fps: Double?) async throws {
+        await stop()
+        stateLock.lock()
+        if let requestedMaxWidth = requestedMaxWidth {
+            maxWidth = min(3840, max(320, requestedMaxWidth))
+        }
+        controller.override(fps: fps, quality: nil)
+        windowID = window.windowID
+        windowPointSize = window.frame.size
+        seq = 0
+        stateLock.unlock()
+
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let configuration = makeConfiguration()
+        let newStream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: encodeQueue)
+        try await newStream.startCapture()
+
+        stateLock.lock()
+        stream = newStream
+        isRunning = true
+        appliedFPS = controller.settings.fps
+        appliedScale = controller.settings.scale
+        stateLock.unlock()
+    }
+
+    func stop() async {
+        stateLock.lock()
+        let old = stream
+        stream = nil
+        isRunning = false
+        stateLock.unlock()
+        if let old = old {
+            try? await old.stopCapture()
+        }
+    }
+
+    /// Client ack/pong round trip feeds the adaptive controller.
+    func noteRTT(ms: Double) {
+        stateLock.lock()
+        lastRTTMs = ms
+        stateLock.unlock()
+    }
+
+    func overrideQuality(fps: Double?, quality: Double?) {
+        stateLock.lock()
+        controller.override(fps: fps, quality: quality)
+        stateLock.unlock()
+        reconfigureIfNeeded()
+    }
+
+    var currentSettings: AdaptiveController.Settings {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return controller.settings
+    }
+
+    // MARK: Configuration
+
+    private func outputSize() -> (width: Int, height: Int) {
+        // Caller holds stateLock (or is in start() before publishing).
+        let targetWidth = Double(maxWidth) * controller.settings.scale
+        let pointWidth = max(1, Double(windowPointSize.width))
+        let pointHeight = max(1, Double(windowPointSize.height))
+        // Capture at up to 2x for Retina sharpness, capped by targetWidth.
+        let width = min(pointWidth * 2, targetWidth)
+        let height = width * pointHeight / pointWidth
+        // Even dimensions keep JPEG/video tooling happy.
+        return (max(2, Int(width) / 2 * 2), max(2, Int(height) / 2 * 2))
+    }
+
+    private func makeConfiguration() -> SCStreamConfiguration {
+        stateLock.lock()
+        let size = outputSize()
+        let fps = controller.settings.fps
+        stateLock.unlock()
+        let configuration = SCStreamConfiguration()
+        configuration.width = size.width
+        configuration.height = size.height
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, fps.rounded())))
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.queueDepth = 3
+        configuration.showsCursor = true
+        configuration.capturesAudio = false
+        return configuration
+    }
+
+    private func reconfigureIfNeeded() {
+        stateLock.lock()
+        let settings = controller.settings
+        let currentStream = stream
+        let needsUpdate = isRunning && currentStream != nil
+            && (abs(settings.fps - appliedFPS) >= 1 || abs(settings.scale - appliedScale) >= 0.05)
+        if needsUpdate {
+            appliedFPS = settings.fps
+            appliedScale = settings.scale
+        }
+        stateLock.unlock()
+        guard needsUpdate, let currentStream = currentStream else { return }
+        let configuration = makeConfiguration()
+        Task {
+            try? await currentStream.updateConfiguration(configuration)
+        }
+    }
+}
+
+// MARK: - SCStreamOutput / SCStreamDelegate
+
+extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
+              let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        stateLock.lock()
+        capturedSinceReport += 1
+        if encoding {
+            droppedSinceReport += 1
+            stateLock.unlock()
+            return
+        }
+        encoding = true
+        seq += 1
+        let frameSeq = seq
+        let quality = controller.settings.quality
+        let fps = controller.settings.fps
+        let currentWindowID = windowID
+        stateLock.unlock()
+
+        let started = DispatchTime.now()
+        let jpeg = JPEGEncoder.encode(pixelBuffer: pixelBuffer, quality: quality)
+        let encodeMs = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+
+        stateLock.lock()
+        encoding = false
+        let droppedRatio = capturedSinceReport > 0
+            ? Double(droppedSinceReport) / Double(capturedSinceReport) : 0
+        if capturedSinceReport >= 30 {
+            capturedSinceReport = 0
+            droppedSinceReport = 0
+        }
+        let changed = controller.observe(encodeMs: encodeMs, rttMs: lastRTTMs, droppedRatio: droppedRatio)
+        stateLock.unlock()
+
+        if let jpeg = jpeg {
+            onFrame?(CapturedFrame(
+                windowID: currentWindowID,
+                seq: frameSeq,
+                width: CVPixelBufferGetWidth(pixelBuffer),
+                height: CVPixelBufferGetHeight(pixelBuffer),
+                jpeg: jpeg,
+                quality: quality,
+                fps: fps,
+                timestampMs: Date().timeIntervalSince1970 * 1000
+            ))
+        }
+        if changed { reconfigureIfNeeded() }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        stateLock.lock()
+        isRunning = false
+        self.stream = nil
+        stateLock.unlock()
+        onStopped?(String(describing: error))
+    }
+}
+
+/// CVPixelBuffer -> JPEG via VideoToolbox CGImage + ImageIO quality control.
+enum JPEGEncoder {
+    static func encode(pixelBuffer: CVPixelBuffer, quality: Double) -> Data? {
+        var cgImage: CGImage?
+        let status = VTCreateCGImageFromCVPixelBuffer(pixelBuffer, options: nil, imageOut: &cgImage)
+        guard status == noErr, let image = cgImage else { return nil }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data, UTType.jpeg.identifier as CFString, 1, nil
+        ) else { return nil }
+        let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        CGImageDestinationAddImage(destination, image, options)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+}

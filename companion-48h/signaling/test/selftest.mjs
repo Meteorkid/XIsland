@@ -1,0 +1,442 @@
+// Zero-dependency self-test: boots the real server on ephemeral ports and
+// exercises pairing, expiry, rate limiting and WebSocket forwarding with a
+// hand-rolled RFC 6455 client. Run: node test/selftest.mjs  (or npm test)
+
+import net from "node:net";
+import crypto from "node:crypto";
+import assert from "node:assert/strict";
+import { createSignalingServer } from "../server.mjs";
+
+let passed = 0;
+async function check(name, fn) {
+  await fn();
+  passed += 1;
+  console.log(`  ok ${passed} - ${name}`);
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function publicKeyB64() {
+  const { publicKey } = crypto.generateKeyPairSync("ed25519");
+  return publicKey.export({ type: "spki", format: "der" }).toString("base64");
+}
+const HOST_KEY = publicKeyB64();
+const DEVICE_KEY = publicKeyB64();
+
+async function httpJson(base, method, path, { body, token } = {}) {
+  const res = await fetch(base + path, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  return { status: res.status, headers: res.headers, json: text ? JSON.parse(text) : null };
+}
+
+// --- minimal masked WebSocket client ---------------------------------------
+
+function encodeClientFrame(opcode, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), "utf8");
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (data.length < 126) {
+    header = Buffer.alloc(2);
+    header[1] = 0x80 | data.length;
+  } else if (data.length <= 0xffff) {
+    header = Buffer.alloc(4);
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(data.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(data.length), 2);
+  }
+  header[0] = 0x80 | opcode;
+  const masked = Buffer.from(data);
+  for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
+
+function connectWs(port, path) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, "127.0.0.1");
+    const key = crypto.randomBytes(16).toString("base64");
+    let buffer = Buffer.alloc(0);
+    let handshaken = false;
+    const messages = [];
+    const waiters = [];
+    let closed = false;
+
+    const client = {
+      messages,
+      get closed() { return closed; },
+      send(obj) { socket.write(encodeClientFrame(0x1, JSON.stringify(obj))); },
+      close() {
+        try { socket.write(encodeClientFrame(0x8, Buffer.alloc(0))); } catch { /* ignore */ }
+        socket.end();
+      },
+      waitFor(predicate, label = "message", timeoutMs = 3000) {
+        const found = messages.find(predicate);
+        if (found) return Promise.resolve(found);
+        return new Promise((res, rej) => {
+          const timer = setTimeout(
+            () => rej(new Error(`timeout waiting for ${label}; got ${JSON.stringify(messages)}`)),
+            timeoutMs,
+          );
+          waiters.push({ predicate, res: (m) => { clearTimeout(timer); res(m); } });
+        });
+      },
+    };
+
+    socket.on("connect", () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\n` +
+          `Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+    socket.on("error", (err) => { if (!handshaken) reject(err); });
+    socket.on("close", () => { closed = true; });
+    socket.on("data", (chunk) => {
+      buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+      if (!handshaken) {
+        const end = buffer.indexOf("\r\n\r\n");
+        if (end === -1) return;
+        const head = buffer.subarray(0, end).toString("utf8");
+        const status = Number(head.split(" ")[1]);
+        if (status !== 101) {
+          socket.destroy();
+          const err = new Error(`upgrade rejected: ${head.split("\r\n")[0]}`);
+          err.status = status;
+          return reject(err);
+        }
+        handshaken = true;
+        buffer = buffer.subarray(end + 4);
+        resolve(client);
+      }
+      for (;;) {
+        if (buffer.length < 2) return;
+        const opcode = buffer[0] & 0x0f;
+        let length = buffer[1] & 0x7f;
+        let offset = 2;
+        if (length === 126) {
+          if (buffer.length < offset + 2) return;
+          length = buffer.readUInt16BE(offset);
+          offset += 2;
+        } else if (length === 127) {
+          if (buffer.length < offset + 8) return;
+          length = Number(buffer.readBigUInt64BE(offset));
+          offset += 8;
+        }
+        if (buffer.length < offset + length) return;
+        const payload = buffer.subarray(offset, offset + length);
+        buffer = buffer.subarray(offset + length);
+        if (opcode === 0x9) {
+          socket.write(encodeClientFrame(0xa, payload));
+        } else if (opcode === 0x8) {
+          closed = true;
+          socket.end();
+        } else if (opcode === 0x1) {
+          const msg = JSON.parse(payload.toString("utf8"));
+          messages.push(msg);
+          for (let i = waiters.length - 1; i >= 0; i--) {
+            if (waiters[i].predicate(msg)) {
+              waiters[i].res(msg);
+              waiters.splice(i, 1);
+            }
+          }
+        }
+      }
+    });
+  });
+}
+
+// --- tests ------------------------------------------------------------------
+
+const app = createSignalingServer({ heartbeatMs: 60_000, sweepMs: 60_000 });
+const { port } = await app.listen(0);
+const base = `http://127.0.0.1:${port}`;
+console.log(`selftest server on ${base}`);
+
+let pairing;
+let redeemed;
+let host;
+let guest;
+
+try {
+  await check("health check", async () => {
+    const r = await httpJson(base, "GET", "/healthz");
+    assert.equal(r.status, 200);
+    assert.equal(r.json.ok, true);
+    assert.equal(r.json.service, "x-island-signaling");
+  });
+
+  await check("create pairing returns one-time token + QR payload", async () => {
+    const r = await httpJson(base, "POST", "/v1/pairings", {
+      body: { hostName: "Mac", hostPublicKey: HOST_KEY },
+    });
+    assert.equal(r.status, 201);
+    pairing = r.json;
+    assert.ok(pairing.pairingId && pairing.roomId && pairing.token && pairing.hostToken);
+    const qr = JSON.parse(pairing.qrText);
+    assert.equal(qr.type, "x-island-pairing");
+    assert.equal(qr.token, pairing.token);
+    assert.equal(qr.pairingId, pairing.pairingId);
+  });
+
+  await check("create pairing rejects missing host public key", async () => {
+    const r = await httpJson(base, "POST", "/v1/pairings", { body: { hostName: "Mac" } });
+    assert.equal(r.status, 400);
+  });
+
+  await check("poll requires host token and shows pending", async () => {
+    const anon = await httpJson(base, "GET", `/v1/pairings/${pairing.pairingId}`);
+    assert.equal(anon.status, 401);
+    const r = await httpJson(base, "GET", `/v1/pairings/${pairing.pairingId}`, {
+      token: pairing.hostToken,
+    });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.status, "pending");
+    assert.equal(r.json.host.publicKey, HOST_KEY);
+    assert.match(r.json.host.fingerprint, /^[0-9a-f]{64}$/);
+  });
+
+  await check("redeem with wrong token is 401 and does not burn the token", async () => {
+    const r = await httpJson(base, "POST", `/v1/pairings/${pairing.pairingId}/redeem`, {
+      body: { token: "wrong-token", deviceName: "Phone", devicePublicKey: DEVICE_KEY },
+    });
+    assert.equal(r.status, 401);
+  });
+
+  await check("redeem registers device public key", async () => {
+    const r = await httpJson(base, "POST", `/v1/pairings/${pairing.pairingId}/redeem`, {
+      body: { token: pairing.token, deviceName: "Phone", devicePublicKey: DEVICE_KEY },
+    });
+    assert.equal(r.status, 200);
+    redeemed = r.json;
+    assert.ok(redeemed.guestToken);
+    assert.equal(redeemed.roomId, pairing.roomId);
+    assert.equal(redeemed.host.publicKey, HOST_KEY);
+    assert.equal(redeemed.device.publicKey, DEVICE_KEY);
+    assert.match(redeemed.device.fingerprint, /^[0-9a-f]{64}$/);
+  });
+
+  await check("token is one-time: second redeem is 409", async () => {
+    const r = await httpJson(base, "POST", `/v1/pairings/${pairing.pairingId}/redeem`, {
+      body: { token: pairing.token, deviceName: "Other", devicePublicKey: DEVICE_KEY },
+    });
+    assert.equal(r.status, 409);
+  });
+
+  await check("host poll shows redeemed device", async () => {
+    const r = await httpJson(base, "GET", `/v1/pairings/${pairing.pairingId}`, {
+      token: pairing.hostToken,
+    });
+    assert.equal(r.json.status, "redeemed");
+    assert.equal(r.json.device.name, "Phone");
+  });
+
+  await check("websocket rejects bad token and unknown room", async () => {
+    await assert.rejects(
+      connectWs(port, `/v1/rooms/${pairing.roomId}/ws?token=nope`),
+      (err) => err.status === 401,
+    );
+    await assert.rejects(
+      connectWs(port, `/v1/rooms/does-not-exist/ws?token=${pairing.hostToken}`),
+      (err) => err.status === 404,
+    );
+  });
+
+  await check("host joins room, welcome says peer absent", async () => {
+    host = await connectWs(port, `/v1/rooms/${pairing.roomId}/ws?token=${pairing.hostToken}`);
+    const welcome = await host.waitFor((m) => m.type === "welcome", "host welcome");
+    assert.equal(welcome.role, "host");
+    assert.equal(welcome.peerPresent, false);
+  });
+
+  await check("signal to offline peer errors (never queued)", async () => {
+    host.send({ type: "signal", kind: "sdp-offer", id: "early-offer", payload: { sdp: "x" } });
+    const err = await host.waitFor(
+      (m) => m.type === "error" && m.id === "early-offer",
+      "peer_offline error",
+    );
+    assert.equal(err.code, "peer_offline");
+  });
+
+  await check("status to offline peer is queued with ack", async () => {
+    host.send({
+      type: "status",
+      kind: "approval-request",
+      id: "appr-1",
+      payload: { title: "Allow command?", requestId: "r1" },
+    });
+    const ack = await host.waitFor((m) => m.type === "ack" && m.id === "appr-1", "queued ack");
+    assert.equal(ack.queued, true);
+    assert.equal(ack.delivered, false);
+  });
+
+  await check("guest joins, gets queued status replayed, host sees peer-joined", async () => {
+    guest = await connectWs(port, `/v1/rooms/${pairing.roomId}/ws?token=${redeemed.guestToken}`);
+    const welcome = await guest.waitFor((m) => m.type === "welcome", "guest welcome");
+    assert.equal(welcome.role, "guest");
+    assert.equal(welcome.peerPresent, true);
+    const replayed = await guest.waitFor(
+      (m) => m.type === "status" && m.id === "appr-1",
+      "replayed approval-request",
+    );
+    assert.equal(replayed.from, "host");
+    assert.equal(replayed.replayed, true);
+    assert.equal(replayed.payload.requestId, "r1");
+    await host.waitFor((m) => m.type === "peer-joined" && m.role === "guest", "peer-joined");
+  });
+
+  await check("SDP offer guest->host and ICE host->guest are forwarded", async () => {
+    guest.send({
+      type: "signal",
+      kind: "sdp-offer",
+      id: "offer-1",
+      payload: { sdp: "v=0 fake-offer", type: "offer" },
+    });
+    const offer = await host.waitFor((m) => m.type === "signal" && m.id === "offer-1", "offer");
+    assert.equal(offer.from, "guest");
+    assert.equal(offer.kind, "sdp-offer");
+    assert.equal(offer.payload.sdp, "v=0 fake-offer");
+    const ack = await guest.waitFor((m) => m.type === "ack" && m.id === "offer-1", "offer ack");
+    assert.equal(ack.delivered, true);
+
+    host.send({
+      type: "signal",
+      kind: "ice-candidate",
+      id: "ice-1",
+      payload: { candidate: "candidate:1 1 udp 1 192.0.2.1 9 typ host" },
+    });
+    const ice = await guest.waitFor((m) => m.type === "signal" && m.id === "ice-1", "ice");
+    assert.equal(ice.from, "host");
+    assert.match(ice.payload.candidate, /^candidate:/);
+  });
+
+  await check("status approval-result + progress forwarded live", async () => {
+    guest.send({
+      type: "status",
+      kind: "approval-result",
+      id: "appr-1-result",
+      payload: { requestId: "r1", decision: "approved" },
+    });
+    const result = await host.waitFor(
+      (m) => m.type === "status" && m.id === "appr-1-result",
+      "approval-result",
+    );
+    assert.equal(result.payload.decision, "approved");
+
+    host.send({ type: "status", kind: "progress", id: "prog-1", payload: { percent: 42 } });
+    const progress = await guest.waitFor((m) => m.type === "status" && m.id === "prog-1", "progress");
+    assert.equal(progress.payload.percent, 42);
+  });
+
+  await check("invalid kind and oversize status payload are rejected, socket stays open", async () => {
+    guest.send({ type: "signal", kind: "teleport", id: "bad-1", payload: {} });
+    const err = await guest.waitFor((m) => m.type === "error" && m.id === "bad-1", "invalid kind");
+    assert.equal(err.code, "invalid_kind");
+
+    guest.send({
+      type: "status",
+      kind: "progress",
+      id: "big-1",
+      payload: { blob: "x".repeat(9000) },
+    });
+    const big = await guest.waitFor((m) => m.type === "error" && m.id === "big-1", "oversize");
+    assert.equal(big.code, "payload_too_large");
+
+    guest.send({ type: "ping", id: "p1" });
+    const pong = await guest.waitFor((m) => m.type === "pong" && m.id === "p1", "pong");
+    assert.ok(pong.ts);
+  });
+
+  await check("reconnect replaces the stale connection for the role", async () => {
+    const host2 = await connectWs(port, `/v1/rooms/${pairing.roomId}/ws?token=${pairing.hostToken}`);
+    const welcome = await host2.waitFor((m) => m.type === "welcome", "host2 welcome");
+    assert.equal(welcome.peerPresent, true);
+    await sleep(150);
+    assert.equal(host.closed, true);
+    host = host2;
+  });
+
+  await check("peer-left is delivered on disconnect", async () => {
+    guest.close();
+    await host.waitFor((m) => m.type === "peer-left" && m.role === "guest", "peer-left");
+    host.close();
+  });
+
+  await check("cancelled pairing cannot be redeemed", async () => {
+    const created = await httpJson(base, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY },
+    });
+    const cancelled = await httpJson(base, "DELETE", `/v1/pairings/${created.json.pairingId}`, {
+      token: created.json.hostToken,
+    });
+    assert.equal(cancelled.json.status, "cancelled");
+    const r = await httpJson(base, "POST", `/v1/pairings/${created.json.pairingId}/redeem`, {
+      body: { token: created.json.token, devicePublicKey: DEVICE_KEY },
+    });
+    assert.equal(r.status, 410);
+  });
+} finally {
+  await app.close();
+}
+
+// --- expiry -----------------------------------------------------------------
+
+const expiring = createSignalingServer({ pairingTtlMs: 60, heartbeatMs: 60_000, sweepMs: 60_000 });
+const expAddr = await expiring.listen(0);
+const expBase = `http://127.0.0.1:${expAddr.port}`;
+try {
+  await check("expired pairing token is 410 and polls as expired", async () => {
+    const created = await httpJson(expBase, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY },
+    });
+    assert.equal(created.status, 201);
+    await sleep(120);
+    const r = await httpJson(expBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`, {
+      body: { token: created.json.token, devicePublicKey: DEVICE_KEY },
+    });
+    assert.equal(r.status, 410);
+    assert.equal(r.json.error.code, "expired");
+    const poll = await httpJson(expBase, "GET", `/v1/pairings/${created.json.pairingId}`, {
+      token: created.json.hostToken,
+    });
+    assert.equal(poll.json.status, "expired");
+  });
+} finally {
+  await expiring.close();
+}
+
+// --- rate limiting ------------------------------------------------------------
+
+const limited = createSignalingServer({
+  heartbeatMs: 60_000,
+  sweepMs: 60_000,
+  rateLimits: { createPairing: { limit: 2, windowMs: 60_000 } },
+});
+const limAddr = await limited.listen(0);
+const limBase = `http://127.0.0.1:${limAddr.port}`;
+try {
+  await check("pairing creation is rate limited with 429 + Retry-After", async () => {
+    for (let i = 0; i < 2; i++) {
+      const r = await httpJson(limBase, "POST", "/v1/pairings", {
+        body: { hostPublicKey: HOST_KEY },
+      });
+      assert.equal(r.status, 201);
+    }
+    const r = await httpJson(limBase, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY },
+    });
+    assert.equal(r.status, 429);
+    assert.equal(r.json.error.code, "rate_limited");
+    assert.ok(Number(r.headers.get("retry-after")) >= 1);
+  });
+} finally {
+  await limited.close();
+}
+
+console.log(`\nselftest passed: ${passed} checks`);

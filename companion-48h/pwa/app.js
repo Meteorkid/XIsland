@@ -1,0 +1,1293 @@
+'use strict';
+/* XIsland 手机查看端（PWA）— clean-room 单页实现。
+   信令约定见 README.md：WebSocket 房间转发 SDP / ICE，
+   应用消息（状态 / 审批 / 文字 / 帧）优先走 DataChannel，
+   打不通时降级走信令通道的 app 信封（状态模式）。
+   连接进度只报阶段与路径类型，绝不显示 IP / 端口 / candidate 原文。 */
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  pill: $('connPill'), pillText: $('connPillText'), dot: $('connDot'),
+  stage: $('stage'), video: $('remoteVideo'), frameImg: $('frameImg'),
+  stageEmpty: $('stageEmpty'), stageTitle: $('stageTitle'), stageHint: $('stageHint'),
+  hud: $('stageHud'), chipMode: $('chipMode'), chipQuality: $('chipQuality'), chipPath: $('chipPath'),
+  degraded: $('degradedBanner'), degradedText: $('degradedText'),
+  progress: $('progress'), progressPath: $('progressPath'),
+  approvalList: $('approvalList'), approvalCount: $('approvalCount'),
+  statusList: $('statusList'), statusUpdated: $('statusUpdated'),
+  msgLog: $('msgLog'), composer: $('composer'), textInput: $('textInput'), sendHint: $('sendHint'),
+  pairForm: $('pairForm'), inRoom: $('inRoom'), inToken: $('inToken'), inSignal: $('inSignal'),
+  inRemember: $('inRemember'), btnDisconnect: $('btnDisconnect'),
+  btnToggleFrame: $('btnToggleFrame'), btnMute: $('btnMute'),
+  scanOverlay: $('scanOverlay'), scanVideo: $('scanVideo'), scanHint: $('scanHint'),
+  toast: $('toast'), btnInstall: $('btnInstall'),
+};
+
+const LS_KEY = 'xisland-pwa-pairing-v1';
+const PATH_LABELS = {
+  host: '直连（局域网）',
+  srflx: 'NAT 穿透',
+  prflx: 'NAT 穿透',
+  relay: '中继',
+};
+const STATE_META = {
+  approval: { label: '待审批', icon: '✋', order: 0 },
+  running: { label: '进行中', icon: '●', order: 1 },
+  waiting: { label: '等待中', icon: '◐', order: 2 },
+  failed: { label: '失败', icon: '✕', order: 3 },
+  completed: { label: '已完成', icon: '✓', order: 4 },
+  idle: { label: '空闲', icon: '○', order: 5 },
+};
+
+const S = {
+  mode: 'idle', // idle | connecting | live | degraded | demo | error
+  room: '', token: '', signal: '', iceServers: null,
+  // companion-48h/signaling 约定：一次性令牌兑换 guestToken 后进 WS 房间
+  pairingId: '', server: '', redeemPath: '', guestToken: '', wsPath: '',
+  signalingMode: 'generic', // 'room' = signaling 服务约定；'generic' = 通用 join 房间兜底
+  deviceFingerprint: '', hostFingerprint: '',
+  ws: null, wsOpen: false, joined: false, peerPresent: false,
+  pc: null, dc: null, makingOffer: false, ignoreOffer: false,
+  pendingIce: [], hasRemote: false, gotOffer: false,
+  frameMode: false, lastFrameAt: 0, lastFrameUrl: '', frameSeq: -1,
+  lastVideoTime: -1, lastVideoAdvanceAt: 0, videoLive: false,
+  approvals: new Map(), statuses: new Map(),
+  timers: {}, wsRetries: 0, manualClose: false, pathType: '',
+  confirmArm: new Map(),
+};
+
+let toastTimer = 0;
+function toast(text, ms = 3200) {
+  els.toast.textContent = text;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+function nowTime() {
+  return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+function uid(prefix) {
+  return prefix + '-' + Math.random().toString(36).slice(2, 9);
+}
+
+/* ---------- 连接进度（只报阶段 + 路径类型） ---------- */
+function setStep(step, cls) {
+  const li = els.progress.querySelector(`[data-step="${step}"]`);
+  if (!li) return;
+  li.classList.remove('is-active', 'is-done', 'is-failed');
+  if (cls) li.classList.add(cls);
+}
+function resetProgress() {
+  ['pair', 'signal', 'negotiate', 'media', 'path'].forEach((s) => setStep(s, ''));
+  els.progressPath.textContent = '路径类型 · 待定';
+  els.chipPath.textContent = '路径 · 未知';
+  S.pathType = '';
+}
+function setPill(kind, text) {
+  els.dot.className = 'dot dot-' + kind;
+  els.pillText.textContent = text;
+}
+function setPathType(type) {
+  if (!type || S.pathType === type) return;
+  S.pathType = type;
+  const label = PATH_LABELS[type] || '未知';
+  els.progressPath.textContent = '路径类型 · ' + label;
+  els.chipPath.textContent = '路径 · ' + label;
+  setStep('path', 'is-done');
+}
+
+/* ---------- 配对解析：URL / xisland:// / JSON / 查询串 ---------- */
+function parsePairingText(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  if (text.startsWith('{')) {
+    try {
+      const j = JSON.parse(text);
+      return normalizePairing(j);
+    } catch { return null; }
+  }
+  try {
+    const url = new URL(text.replace(/^xisland:\/\//i, 'https://pair.local/'));
+    const q = new URLSearchParams(url.search);
+    const h = new URLSearchParams(url.hash.replace(/^#/, ''));
+    const get = (k) => q.get(k) || h.get(k) || '';
+    const out = normalizePairing({
+      room: get('room') || get('roomId'),
+      pairingId: get('pairingId'),
+      token: get('token') || get('code'),
+      signal: get('signal') || get('ws') || get('signaling'),
+      server: get('server'),
+      redeemPath: get('redeemPath'),
+    });
+    if (out.room || out.token || out.pairingId) return out;
+  } catch { /* fall through */ }
+  if (text.includes('=')) {
+    const q = new URLSearchParams(text.replace(/^[#?]/, ''));
+    const out = normalizePairing({
+      room: q.get('room') || q.get('roomId') || '',
+      token: q.get('token') || q.get('code') || '',
+      signal: q.get('signal') || q.get('ws') || '',
+    });
+    if (out.room || out.token) return out;
+  }
+  // 形如 room:token 的短码
+  const m = text.match(/^([A-Za-z0-9_-]{3,64})[:：]([A-Za-z0-9._~-]{4,256})$/);
+  if (m) return { room: m[1], token: m[2], signal: '' };
+  return null;
+}
+function normalizePairing(j) {
+  const out = {
+    room: String(j.room || j.roomId || '').trim(),
+    pairingId: String(j.pairingId || '').trim(),
+    token: String(j.token || j.code || '').trim(),
+    signal: String(j.signal || j.ws || j.signaling || j.signalingUrl || '').trim(),
+    server: String(j.server || '').trim(),
+    redeemPath: String(j.redeemPath || '').trim(),
+    guestToken: String(j.guestToken || '').trim(),
+    wsPath: String(j.wsPath || '').trim(),
+  };
+  if (Array.isArray(j.iceServers)) out.iceServers = j.iceServers;
+  return out;
+}
+function applyPairing(p) {
+  if (!p) return false;
+  if (p.pairingId) { S.pairingId = p.pairingId; els.inRoom.value = p.pairingId; }
+  else if (p.room) els.inRoom.value = p.room;
+  if (p.token) els.inToken.value = p.token;
+  if (p.server) { S.server = p.server; els.inSignal.value = p.server; }
+  else if (p.signal) els.inSignal.value = p.signal;
+  if (p.redeemPath) S.redeemPath = p.redeemPath;
+  if (p.guestToken) S.guestToken = p.guestToken;
+  if (p.wsPath) S.wsPath = p.wsPath;
+  if (p.iceServers) S.iceServers = p.iceServers;
+  return Boolean(p.room || p.token || p.pairingId);
+}
+function savePairing() {
+  if (!els.inRemember.checked) { localStorage.removeItem(LS_KEY); return; }
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({
+      room: S.room || els.inRoom.value.trim(),
+      // 一次性令牌兑换后即失效，只存 guestToken 以便 24h 内重连
+      token: S.guestToken ? '' : els.inToken.value.trim(),
+      signal: els.inSignal.value.trim(),
+      server: S.server, guestToken: S.guestToken, wsPath: S.wsPath,
+    }));
+  } catch { /* 私密模式下忽略 */ }
+}
+function loadSavedPairing() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return false;
+    const p = JSON.parse(raw);
+    if (applyPairing(p)) { els.inRemember.checked = true; return true; }
+  } catch { /* ignore */ }
+  return false;
+}
+function defaultSignalUrl() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return proto + '//' + location.host + '/ws';
+}
+function normalizeSignalUrl(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return defaultSignalUrl();
+  if (/^https:\/\//i.test(s)) s = 'wss://' + s.slice(8);
+  else if (/^http:\/\//i.test(s)) s = 'ws://' + s.slice(7);
+  else if (!/^wss?:\/\//i.test(s)) s = 'wss://' + s;
+  return s;
+}
+
+/* ---------- 发送：信令 / 应用消息 ---------- */
+function wsSend(obj) {
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+    S.ws.send(JSON.stringify(obj));
+    return true;
+  }
+  return false;
+}
+function sendSignal(type, fields) {
+  if (S.signalingMode === 'room') {
+    // companion-48h/signaling 约定：{type:'signal', kind, id, payload}
+    const kind = type === 'offer' ? 'sdp-offer'
+      : type === 'answer' ? 'sdp-answer' : 'ice-candidate';
+    const payload = type === 'ice' ? (fields.candidate || {}) : (fields.sdp || {});
+    return wsSend({ type: 'signal', kind, id: uid(kind), payload });
+  }
+  // 通用兜底：type 用 offer/answer/ice，kind 做镜像字段。
+  return wsSend(Object.assign({
+    type, kind: type === 'ice' ? 'ice' : 'sdp',
+    room: S.room, roomId: S.room, from: 'viewer', to: 'host', role: 'viewer',
+  }, fields));
+}
+function sendApp(payload) {
+  const body = Object.assign({}, payload, { type: payload.kind, ts: payload.ts || Date.now() });
+  if (S.dc && S.dc.readyState === 'open') {
+    try { S.dc.send(JSON.stringify(body)); return 'datachannel'; } catch { /* fall back */ }
+  }
+  if (S.signalingMode === 'room') {
+    // signaling 状态降级通道：{type:'status', kind, id, payload}，payload 上限 8KB
+    let kind = 'notice';
+    const p = Object.assign({}, body);
+    if (payload.kind === 'approval-decision') {
+      kind = 'approval-result';
+      p.requestId = payload.id;
+      p.decision = payload.decision === 'approve' ? 'approved' : 'denied';
+      p.decisionRaw = payload.decision;
+    }
+    if (new Blob([JSON.stringify(p)]).size > 7500) {
+      toast('这条太长，状态通道发不出去，缩短一点');
+      return '';
+    }
+    if (wsSend({ type: 'status', kind, id: uid(kind), payload: p })) return 'signaling';
+    return '';
+  }
+  if (wsSend({ type: 'app', room: S.room, roomId: S.room, from: 'viewer', to: 'host', payload: body })) {
+    return 'signaling';
+  }
+  return '';
+}
+
+/* ---------- 连接主流程 ---------- */
+async function generateDevicePublicKey() {
+  try {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
+    let bin = '';
+    new Uint8Array(spki).forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin);
+  } catch {
+    // 非安全上下文拿不到 WebCrypto：退化为不透明设备标识（服务只登记不验真）
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin);
+  }
+}
+async function redeemPairing() {
+  const base = (S.server || location.origin).replace(/\/+$/, '');
+  const path = S.redeemPath || ('/v1/pairings/' + encodeURIComponent(S.pairingId) + '/redeem');
+  const devicePublicKey = await generateDevicePublicKey();
+  let res;
+  try {
+    res = await fetch(base + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: S.token, deviceName: 'XIsland PWA', devicePublicKey }),
+    });
+  } catch {
+    throw new Error('配对服务连不上：确认信令服务地址可达');
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const code = data && data.error && data.error.code;
+    const friendly = {
+      expired: '配对码已过期，在 Mac 上重新生成再扫',
+      already_redeemed: '这个配对码已经用过了，在 Mac 上重新生成再扫',
+      cancelled: '这次配对已被取消，在 Mac 上重新生成再扫',
+      invalid_token: '令牌不对，重新扫码试试',
+      rate_limited: '尝试太频繁，稍等一分钟再试',
+    }[code];
+    throw new Error(friendly || ('配对失败（' + res.status + '）'));
+  }
+  S.room = String(data.roomId || '');
+  S.guestToken = String(data.guestToken || '');
+  S.wsPath = String(data.wsPath || '');
+  S.deviceFingerprint = (data.device && data.device.fingerprint) || '';
+  S.hostFingerprint = (data.host && data.host.fingerprint) || '';
+  if (!S.room || !S.guestToken) throw new Error('配对响应不完整，重新扫码试试');
+  if (S.deviceFingerprint) {
+    addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
+      + '… 与 Mac 上显示的一致再信任这次配对');
+  }
+}
+function roomWsUrl() {
+  const base = (S.server || location.origin)
+    .replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://').replace(/\/+$/, '');
+  const path = S.wsPath || ('/v1/rooms/' + encodeURIComponent(S.room) + '/ws');
+  const sep = path.includes('?') ? '&' : '?';
+  return base + path + sep + 'token=' + encodeURIComponent(S.guestToken);
+}
+async function connect() {
+  const roomInput = els.inRoom.value.trim();
+  const token = els.inToken.value.trim();
+  const signalInput = els.inSignal.value.trim();
+  const looksLikeServer = /^https?:\/\//i.test(signalInput) && !/\/ws(\?|$)/.test(signalInput);
+  const useRoom = Boolean(S.guestToken || S.pairingId || looksLikeServer);
+  if (!roomInput || (!token && !S.guestToken)) { toast('先扫码，或填配对 ID 和令牌'); return; }
+  disconnect(false);
+  S.manualClose = false;
+  S.token = token;
+  S.signalingMode = useRoom ? 'room' : 'generic';
+  if (useRoom) {
+    if (looksLikeServer) S.server = signalInput;
+    if (!S.server) S.server = location.origin;
+    if (!S.guestToken && !S.pairingId) S.pairingId = roomInput;
+    if (S.guestToken && !S.room) S.room = roomInput;
+  } else {
+    S.room = roomInput;
+  }
+  S.mode = 'connecting';
+  resetProgress();
+  setStep('pair', 'is-active');
+  setPill('connecting', useRoom && !S.guestToken ? '兑换配对中…' : '连接信令中…');
+  els.btnDisconnect.hidden = false;
+  els.stageEmpty.hidden = false;
+  els.stageTitle.textContent = '正在连接 Mac…';
+  els.stageHint.textContent = '先配对进信令房间，再协商画面。进度只显示路径类型，不显示地址。';
+
+  if (useRoom && !S.guestToken) {
+    try {
+      await redeemPairing();
+    } catch (err) {
+      failConnect(err.message || '配对失败');
+      return;
+    }
+    if (S.manualClose) return;
+  }
+  setStep('pair', 'is-done');
+  setStep('signal', 'is-active');
+  setPill('connecting', '连接信令中…');
+  S.signal = useRoom ? roomWsUrl() : normalizeSignalUrl(signalInput);
+  savePairing();
+
+  let ws;
+  try { ws = new WebSocket(S.signal); } catch {
+    return failConnect('信令地址不对，检查一下 signal 那一栏');
+  }
+  S.ws = ws;
+  clearTimeout(S.timers.wsOpen);
+  S.timers.wsOpen = setTimeout(() => {
+    if (!S.wsOpen) { try { ws.close(); } catch { /* noop */ } failConnect('信令连不上：确认 Mac 端在运行、地址可达'); }
+  }, 10000);
+
+  ws.onopen = () => {
+    S.wsOpen = true; S.wsRetries = 0;
+    clearTimeout(S.timers.wsOpen);
+    if (S.signalingMode !== 'room') {
+      wsSend({
+        type: 'join', room: S.room, roomId: S.room, token: S.token,
+        role: 'viewer', client: 'xisland-pwa', v: 1, peerId: uid('viewer'),
+      });
+    }
+    clearInterval(S.timers.ping);
+    S.timers.ping = setInterval(() => wsSend({ type: 'ping', id: uid('p') }), 25000);
+    setPill('connecting', '已进信令房间，等 Mac…');
+    armMediaTimeout();
+    // host 若不主动 offer，稍等后由查看端发起（recvonly）。
+    clearTimeout(S.timers.offerFallback);
+    S.timers.offerFallback = setTimeout(() => {
+      if (!S.gotOffer && S.mode === 'connecting') makeOffer(false);
+    }, 4000);
+  };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data !== 'string') return;
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    handleSignalMessage(msg).catch(() => { /* 单条坏消息不拖垮连接 */ });
+  };
+  ws.onerror = () => { /* onclose 统一处理 */ };
+  ws.onclose = (ev) => {
+    const wasOpen = S.wsOpen;
+    S.wsOpen = false; S.joined = false;
+    clearInterval(S.timers.ping);
+    if (S.manualClose || S.mode === 'demo') return;
+    if (ev && (ev.code === 4002 || ev.code === 4003)) {
+      // signaling 约定：4002 会话过期，4003 配对取消 —— 都要重新扫码
+      S.guestToken = ''; S.wsPath = ''; S.pairingId = '';
+      failConnect(ev.code === 4002 ? '会话已过期，在 Mac 上重新生成配对码再扫' : '这次配对已被取消，重新扫码');
+      return;
+    }
+    if (wasOpen && S.wsRetries < 3) {
+      S.wsRetries += 1;
+      const wait = [2000, 4000, 8000][S.wsRetries - 1];
+      setPill('connecting', '信令断开，自动重连中…');
+      toast('信令断开，' + Math.round(wait / 1000) + ' 秒后重连');
+      clearTimeout(S.timers.reconnect);
+      S.timers.reconnect = setTimeout(() => { if (!S.manualClose) connect(); }, wait);
+    } else if (S.mode !== 'idle') {
+      failConnect('信令连接已断开');
+    }
+  };
+}
+function failConnect(text) {
+  S.mode = 'error';
+  setPill('error', '连接失败');
+  setStep('signal', 'is-failed');
+  els.stageTitle.textContent = '没连上';
+  els.stageHint.textContent = text + '。可以改好配对信息再点连接，或先预览界面。';
+  els.stageEmpty.hidden = false;
+  toast(text, 4500);
+}
+function armMediaTimeout() {
+  clearTimeout(S.timers.media);
+  S.timers.media = setTimeout(() => {
+    if (S.wsOpen && S.mode === 'connecting') enterDegraded('画面通道超时没打通');
+  }, 16000);
+}
+function disconnect(notify = true) {
+  S.manualClose = true;
+  Object.values(S.timers).forEach(clearTimeout);
+  S.timers = {};
+  if (S.dc) { try { S.dc.close(); } catch { /* noop */ } S.dc = null; }
+  if (S.pc) { try { S.pc.close(); } catch { /* noop */ } S.pc = null; }
+  if (S.ws) { try { S.ws.close(); } catch { /* noop */ } S.ws = null; }
+  S.wsOpen = false; S.joined = false; S.peerPresent = false;
+  S.hasRemote = false; S.gotOffer = false; S.pendingIce = [];
+  S.videoLive = false;
+  els.video.srcObject = null;
+  if (notify) {
+    S.mode = 'idle';
+    setPill('idle', '未配对');
+    resetProgress();
+    els.degraded.hidden = true;
+    els.hud.hidden = true;
+    els.btnDisconnect.hidden = true;
+    els.frameImg.hidden = true;
+    els.stageEmpty.hidden = false;
+    els.stageTitle.textContent = '扫码配对，手机上看住 Mac';
+    els.stageHint.textContent = '画面、审批、状态与文字输入都在这一页。连不上画面时会自动切到状态模式，审批照样能点。';
+    updateSendHint();
+  }
+}
+
+/* ---------- WebRTC ---------- */
+function ensurePeer() {
+  if (S.pc) return S.pc;
+  const iceServers = S.iceServers && S.iceServers.length
+    ? S.iceServers
+    : [{ urls: ['stun:stun.l.google.com:19302'] }];
+  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+  S.pc = pc;
+  pc.ontrack = (ev) => {
+    const [stream] = ev.streams;
+    if (stream && els.video.srcObject !== stream) els.video.srcObject = stream;
+    if (ev.track.kind === 'video') {
+      S.videoLive = true;
+      S.lastVideoAdvanceAt = Date.now();
+      ev.track.onended = () => { S.videoLive = false; };
+      ev.track.onmute = () => { /* 帧流/状态模式兜底 */ };
+    }
+    els.video.play().catch(() => { /* 静音自动播放一般可过 */ });
+    onMediaLive();
+  };
+  pc.ondatachannel = (ev) => bindDataChannel(ev.channel);
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      sendSignal('ice', { candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate });
+    }
+  };
+  pc.oniceconnectionstatechange = () => {
+    const st = pc.iceConnectionState;
+    if (st === 'connected' || st === 'completed') {
+      setStep('negotiate', 'is-done');
+      refreshPathType();
+      if (S.mode === 'degraded' && (S.videoLive || (S.dc && S.dc.readyState === 'open'))) exitDegraded();
+    } else if (st === 'disconnected') {
+      clearTimeout(S.timers.iceGrace);
+      S.timers.iceGrace = setTimeout(() => {
+        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') {
+          enterDegraded('画面通道中断');
+        }
+      }, 6000);
+    } else if (st === 'failed') {
+      enterDegraded('画面通道没打通（可能需要中继）');
+    }
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') { setStep('negotiate', 'is-done'); refreshPathType(); }
+    if (pc.connectionState === 'failed') enterDegraded('画面通道没打通（可能需要中继）');
+  };
+  return pc;
+}
+function bindDataChannel(dc) {
+  S.dc = dc;
+  dc.binaryType = 'arraybuffer';
+  dc.onopen = () => {
+    setStep('media', 'is-done');
+    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+    sendApp({ kind: 'request-status' });
+    if (S.mode === 'connecting') onMediaLive();
+    else if (S.mode === 'degraded') exitDegraded();
+  };
+  dc.onmessage = (ev) => {
+    if (typeof ev.data === 'string') {
+      try { handleAppMessage(JSON.parse(ev.data)); } catch { /* ignore */ }
+    } else {
+      // 二进制帧：约定为一张 JPEG/PNG 图片
+      showFrameBlob(new Blob([ev.data], { type: 'image/jpeg' }));
+    }
+  };
+  dc.onclose = () => { if (S.dc === dc) S.dc = null; };
+}
+async function makeOffer(iceRestart) {
+  if (!S.wsOpen) return;
+  const pc = ensurePeer();
+  try {
+    S.makingOffer = true;
+    if (!pc.getTransceivers().some((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video')
+        && !S.hasRemote) {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+    }
+    if (!S.dc) bindDataChannel(pc.createDataChannel('companion'));
+    setStep('negotiate', 'is-active');
+    const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
+    if (pc.signalingState !== 'stable') return;
+    await pc.setLocalDescription(offer);
+    sendSignal('offer', { sdp: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription });
+  } catch {
+    enterDegraded('协商没走通');
+  } finally {
+    S.makingOffer = false;
+  }
+}
+async function handleOffer(sdp) {
+  const pc = ensurePeer();
+  S.gotOffer = true;
+  clearTimeout(S.timers.offerFallback);
+  setStep('negotiate', 'is-active');
+  // 礼貌端：与自己 offer 撞车时回滚，让 host 的 offer 赢。
+  const collision = S.makingOffer || pc.signalingState !== 'stable';
+  S.ignoreOffer = false;
+  if (collision) {
+    try { await pc.setLocalDescription({ type: 'rollback' }); } catch { S.ignoreOffer = true; return; }
+  }
+  await pc.setRemoteDescription(sdp);
+  S.hasRemote = true;
+  await flushPendingIce();
+  const answer = await pc.createAnswer();
+  await pc.setLocalDescription(answer);
+  sendSignal('answer', { sdp: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription });
+}
+async function handleAnswer(sdp) {
+  const pc = ensurePeer();
+  if (pc.signalingState !== 'have-local-offer') return;
+  await pc.setRemoteDescription(sdp);
+  S.hasRemote = true;
+  await flushPendingIce();
+}
+async function handleIce(candidate) {
+  if (!candidate) return;
+  const pc = ensurePeer();
+  const init = typeof candidate === 'string'
+    ? { candidate, sdpMid: '0' }
+    : candidate;
+  if (!S.hasRemote) { S.pendingIce.push(init); return; }
+  try { await pc.addIceCandidate(init); } catch { if (!S.ignoreOffer) { /* 单条失败忽略 */ } }
+}
+async function flushPendingIce() {
+  const queued = S.pendingIce.splice(0);
+  for (const c of queued) {
+    try { await S.pc.addIceCandidate(c); } catch { /* ignore */ }
+  }
+}
+async function refreshPathType() {
+  if (!S.pc) return;
+  try {
+    const stats = await S.pc.getStats();
+    let pair = null;
+    stats.forEach((r) => {
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+    });
+    if (!pair) {
+      stats.forEach((r) => {
+        if (r.type === 'candidate-pair' && (r.nominated || r.state === 'succeeded') && r.state !== 'failed') pair = r;
+      });
+    }
+    if (pair && pair.localCandidateId) {
+      const local = stats.get(pair.localCandidateId);
+      if (local && local.candidateType) setPathType(local.candidateType); // 只取类型，不碰地址
+    }
+  } catch { /* stats 不可用时路径保持未知 */ }
+}
+function onMediaLive() {
+  clearTimeout(S.timers.media);
+  setStep('signal', 'is-done');
+  setStep('negotiate', 'is-done');
+  setStep('media', 'is-done');
+  if (S.mode !== 'demo') {
+    S.mode = 'live';
+    setPill('live', '已连接');
+  }
+  els.degraded.hidden = true;
+  els.stageEmpty.hidden = true;
+  els.hud.hidden = false;
+  els.chipMode.textContent = S.frameMode ? '帧流显示' : '实时画面';
+  updateSendHint();
+  refreshPathType();
+}
+
+/* ---------- 降级：状态模式 ---------- */
+function enterDegraded(reason) {
+  if (S.mode === 'demo' || S.mode === 'idle' || !S.wsOpen) return;
+  const first = S.mode !== 'degraded';
+  S.mode = 'degraded';
+  setPill('degraded', '状态模式');
+  setStep('signal', 'is-done');
+  setStep('media', 'is-failed');
+  els.degraded.hidden = false;
+  els.degradedText.textContent = reason + '。状态、审批和文字仍走信令通道，可以继续用；有快照帧时会在上方显示。';
+  els.hud.hidden = false;
+  els.chipMode.textContent = '状态模式';
+  if (!S.lastFrameAt) {
+    els.stageEmpty.hidden = false;
+    els.stageTitle.textContent = '状态模式';
+    els.stageHint.textContent = '画面暂时过不来，但下面的审批、状态和文字都能用。点「重试画面」再协商一次。';
+  } else {
+    els.stageEmpty.hidden = true;
+    showFrameMode(true);
+  }
+  if (first) {
+    toast('已切到状态模式：审批和文字仍可用', 4200);
+    sendApp({ kind: 'request-status' });
+    sendApp({ kind: 'request-snapshot' });
+  }
+  updateSendHint();
+}
+function exitDegraded() {
+  if (S.mode !== 'degraded') return;
+  onMediaLive();
+  toast('画面通道恢复');
+}
+
+/* ---------- 信令消息路由（容错解析多种信封） ---------- */
+async function handleSignalMessage(msg) {
+  // companion-48h/signaling 房间信封优先
+  if (msg && msg.type === 'welcome') {
+    S.joined = true;
+    S.peerPresent = Boolean(msg.peerPresent);
+    setStep('signal', 'is-done');
+    setStep('negotiate', 'is-active');
+    setPill('connecting', S.peerPresent ? 'Mac 在房间里，协商中…' : '已进房间，等 Mac…');
+    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+    sendApp({ kind: 'request-status' });
+    return;
+  }
+  if (msg && (msg.type === 'ack' || msg.type === 'pong')) return;
+  if (msg && msg.type === 'signal' && msg.payload && typeof msg.payload === 'object') {
+    if (msg.kind === 'sdp-offer') { await handleOffer(msg.payload); return; }
+    if (msg.kind === 'sdp-answer') { await handleAnswer(msg.payload); return; }
+    if (msg.kind === 'ice-candidate') { await handleIce(msg.payload); return; }
+    if (msg.kind === 'ice-restart' || msg.kind === 'renegotiate') {
+      S.gotOffer = false;
+      clearTimeout(S.timers.offerFallback);
+      S.timers.offerFallback = setTimeout(() => { if (!S.gotOffer) makeOffer(true); }, 2500);
+      return;
+    }
+    return;
+  }
+  if (msg && msg.type === 'status' && msg.payload && typeof msg.payload === 'object') {
+    const p = msg.payload;
+    if (msg.kind === 'approval-request') { upsertApproval(p); return; }
+    if (msg.kind === 'progress') {
+      const pct = typeof p.percent === 'number' ? Math.round(p.percent) : null;
+      upsertStatus({
+        id: p.id || p.requestId || 'progress',
+        title: p.title || p.label || '任务进度',
+        detail: p.detail || (pct !== null ? pct + '%' : ''),
+        state: pct !== null && pct >= 100 ? 'completed' : 'running',
+      });
+      renderStatuses();
+      return;
+    }
+    if (msg.kind === 'state') {
+      if (Array.isArray(p.items) || Array.isArray(p.statuses)) {
+        handleAppMessage(Object.assign({ kind: 'status' }, p));
+      } else {
+        upsertStatus(p);
+        renderStatuses();
+      }
+      return;
+    }
+    // notice 及其余：payload 自带 kind（text/frame/approval…）时按应用消息走
+    handleAppMessage(p.kind || p.type ? p : Object.assign({ kind: 'text' }, p));
+    return;
+  }
+  if (msg && msg.type === 'error') {
+    const code = String(msg.code || '');
+    if (code === 'peer_offline') {
+      // host 还没进房间：不是失败，等它上线（peer-joined 后再协商）
+      S.peerPresent = false;
+      setPill('degraded', '等 Mac 进房间…');
+      if (S.mode === 'live') enterDegraded('Mac 端暂时不在房间');
+      return;
+    }
+    if (code === 'rate_limited' || code === 'invalid_kind' || code === 'payload_too_large') {
+      toast('信令提示：' + (msg.message || code), 3600);
+      return;
+    }
+    failConnect(msg.message ? String(msg.message) : '配对被拒：令牌可能已过期，重新扫码');
+    return;
+  }
+
+  const body = (msg && (msg.payload || msg.data)) && typeof (msg.payload || msg.data) === 'object'
+    ? Object.assign({}, msg, msg.payload || msg.data)
+    : msg;
+  const type = String(body.type || body.kind || '').toLowerCase();
+
+  if (type === 'joined' || type === 'join-ok' || type === 'welcome') {
+    S.joined = true;
+    setStep('signal', 'is-done');
+    setStep('negotiate', 'is-active');
+    if (Array.isArray(body.iceServers) && body.iceServers.length) S.iceServers = body.iceServers;
+    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+    sendApp({ kind: 'request-status' });
+    return;
+  }
+  if (type === 'peer-joined' || type === 'peer' || type === 'host-joined') {
+    if (body.role && body.role !== 'host') return;
+    S.peerPresent = true;
+    setPill('connecting', 'Mac 已进房间，协商中…');
+    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+    sendApp({ kind: 'request-status' });
+    if (!S.gotOffer && S.mode !== 'live') {
+      clearTimeout(S.timers.offerFallback);
+      S.timers.offerFallback = setTimeout(() => {
+        if (!S.gotOffer && S.mode === 'connecting') makeOffer(false);
+      }, 4000);
+    }
+    return;
+  }
+  if (type === 'peer-left' || type === 'host-left') {
+    S.peerPresent = false;
+    if (S.mode === 'live') enterDegraded('Mac 端暂时离开了房间');
+    setPill('degraded', '等 Mac 回来…');
+    return;
+  }
+  if (type === 'error' || type === 'join-error' || type === 'unauthorized') {
+    failConnect(body.message ? String(body.message) : '配对被拒：令牌可能已过期，重新扫码');
+    return;
+  }
+  if (type === 'offer' || (type === 'sdp' && body.sdp && body.sdp.type === 'offer')) {
+    await handleOffer(typeof body.sdp === 'string' ? { type: 'offer', sdp: body.sdp } : body.sdp);
+    return;
+  }
+  if (type === 'answer' || (type === 'sdp' && body.sdp && body.sdp.type === 'answer')) {
+    await handleAnswer(typeof body.sdp === 'string' ? { type: 'answer', sdp: body.sdp } : body.sdp);
+    return;
+  }
+  if (type === 'ice' || type === 'candidate' || body.candidate || body.ice) {
+    await handleIce(body.candidate || body.ice);
+    return;
+  }
+  // 其余按应用消息处理（状态模式下审批/状态/文字/帧都从这里进来）
+  handleAppMessage(body);
+}
+
+/* ---------- 应用消息：状态 / 审批 / 文字 / 帧 ---------- */
+function handleAppMessage(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  const kind = String(msg.kind || msg.type || '').toLowerCase();
+  if (kind === 'status' || kind === 'status-list' || kind === 'tasks' || kind === 'state') {
+    const items = msg.items || msg.statuses || msg.tasks || (msg.item ? [msg.item] : []);
+    if (msg.replace !== false && Array.isArray(items) && items.length) S.statuses.clear();
+    (Array.isArray(items) ? items : []).forEach(upsertStatus);
+    renderStatuses();
+  } else if (kind === 'status-item' || kind === 'task') {
+    upsertStatus(msg.item || msg);
+    renderStatuses();
+  } else if (kind === 'approval' || kind === 'approval-request' || kind === 'approve-request') {
+    upsertApproval(msg.approval || msg);
+  } else if (kind === 'approval-resolved' || kind === 'approval-cancel' || kind === 'approval-expired') {
+    const id = String(msg.id || msg.requestId || (msg.approval && (msg.approval.id || msg.approval.requestId)) || '');
+    if (id && S.approvals.delete(id)) renderApprovals();
+  } else if (kind === 'text' || kind === 'message' || kind === 'chat') {
+    const text = String(msg.text || msg.message || '').trim();
+    if (text && msg.from !== 'viewer') addMessage('host', text);
+  } else if (kind === 'frame' || kind === 'snapshot' || kind === 'image') {
+    showFrameData(msg);
+  } else if (kind === 'hello' || kind === 'host-info') {
+    S.peerPresent = true;
+    if (msg.name) setPill(S.mode === 'live' ? 'live' : 'connecting',
+      (S.mode === 'live' ? '已连接 · ' : '协商中 · ') + String(msg.name).slice(0, 24));
+  }
+}
+function normalizeState(raw) {
+  const s = String(raw || 'idle').toLowerCase();
+  if (['running', 'working', 'active', 'in-progress', 'in_progress'].includes(s)) return 'running';
+  if (['waiting', 'queued', 'pending', 'paused'].includes(s)) return 'waiting';
+  if (['approval', 'needs-approval', 'awaiting-approval', 'confirm'].includes(s)) return 'approval';
+  if (['completed', 'done', 'success', 'succeeded', 'finished'].includes(s)) return 'completed';
+  if (['failed', 'error', 'cancelled', 'canceled'].includes(s)) return 'failed';
+  return 'idle';
+}
+function upsertStatus(item) {
+  if (!item || typeof item !== 'object') return;
+  const id = String(item.id || item.title || item.label || uid('st'));
+  S.statuses.set(id, {
+    id,
+    title: String(item.title || item.label || item.name || '未命名任务'),
+    detail: String(item.detail || item.description || item.note || ''),
+    state: normalizeState(item.state || item.status),
+    updatedAt: item.updatedAt || item.ts || Date.now(),
+  });
+}
+function renderStatuses() {
+  const items = [...S.statuses.values()].sort((a, b) =>
+    (STATE_META[a.state].order - STATE_META[b.state].order) || (b.updatedAt - a.updatedAt));
+  els.statusUpdated.textContent = items.length ? '更新于 ' + nowTime() : '';
+  if (!items.length) {
+    els.statusList.innerHTML = '<li class="empty-note">Mac 那边暂时没有上报状态。</li>';
+    return;
+  }
+  els.statusList.innerHTML = '';
+  for (const it of items) {
+    const meta = STATE_META[it.state];
+    const li = document.createElement('li');
+    li.className = 'status-item';
+    const ico = document.createElement('span');
+    ico.className = 'status-ico state-' + it.state;
+    ico.textContent = meta.icon;
+    const body = document.createElement('div');
+    body.className = 'status-body';
+    const title = document.createElement('div');
+    title.className = 'status-title';
+    title.textContent = it.title;
+    body.appendChild(title);
+    if (it.detail) {
+      const d = document.createElement('div');
+      d.className = 'status-detail';
+      d.textContent = it.detail;
+      body.appendChild(d);
+    }
+    const st = document.createElement('span');
+    st.className = 'status-state state-' + it.state;
+    st.textContent = meta.label;
+    li.append(ico, body, st);
+    els.statusList.appendChild(li);
+  }
+}
+
+/* ---------- 审批大按钮 ---------- */
+function upsertApproval(a) {
+  if (!a || typeof a !== 'object') return;
+  const id = String(a.id || a.requestId || uid('ap'));
+  S.approvals.set(id, {
+    id,
+    title: String(a.title || a.action || '需要你确认'),
+    detail: String(a.detail || a.description || a.command || a.summary || ''),
+    risk: ['low', 'medium', 'high'].includes(String(a.risk || '').toLowerCase())
+      ? String(a.risk).toLowerCase() : 'medium',
+    source: String(a.source || a.app || a.client || ''),
+    expiresAt: (typeof a.expiresAt === 'string' ? Date.parse(a.expiresAt) : a.expiresAt)
+      || (a.deadline ? Date.parse(a.deadline) : 0)
+      || (a.timeoutSec ? Date.now() + a.timeoutSec * 1000 : 0),
+    sent: '',
+  });
+  renderApprovals();
+  if (navigator.vibrate) navigator.vibrate(60);
+  toast('有新的待审批', 2600);
+}
+function renderApprovals() {
+  const items = [...S.approvals.values()];
+  els.approvalCount.hidden = items.length === 0;
+  els.approvalCount.textContent = String(items.length);
+  els.approvalList.innerHTML = '';
+  if (!items.length) {
+    els.approvalList.innerHTML =
+      '<p class="empty-note">暂时没有需要你拍板的事。有审批进来时，这里会出现大按钮。</p>';
+    return;
+  }
+  const riskLabel = { low: '低风险', medium: '中风险', high: '高风险' };
+  for (const a of items) {
+    const card = document.createElement('article');
+    card.className = 'approval';
+    const top = document.createElement('div');
+    top.className = 'approval-top';
+    const h = document.createElement('h3');
+    h.textContent = a.title;
+    const risk = document.createElement('span');
+    risk.className = 'risk risk-' + a.risk;
+    risk.textContent = riskLabel[a.risk];
+    top.append(h, risk);
+    card.appendChild(top);
+    if (a.detail) {
+      const d = document.createElement('p');
+      d.className = 'approval-detail';
+      d.textContent = a.detail;
+      card.appendChild(d);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'approval-meta';
+    if (a.source) meta.appendChild(spanText('来自 ' + a.source));
+    if (a.expiresAt) meta.appendChild(spanText('', 'data-expires', a.id));
+    if (meta.childNodes.length) card.appendChild(meta);
+
+    if (a.sent) {
+      const p = document.createElement('p');
+      p.className = 'approval-sent';
+      p.textContent = a.sent === 'approve' ? '已批准，等待 Mac 执行…' : '已拒绝，已通知 Mac。';
+      card.appendChild(p);
+    } else {
+      const actions = document.createElement('div');
+      actions.className = 'approval-actions';
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'btn btn-approve';
+      const armed = S.confirmArm.get(a.id);
+      approve.textContent = armed ? '再点一次确认批准' : '批准';
+      if (armed) approve.classList.add('is-confirming');
+      approve.addEventListener('click', () => decideApproval(a, 'approve'));
+      const deny = document.createElement('button');
+      deny.type = 'button';
+      deny.className = 'btn btn-deny';
+      deny.textContent = '拒绝';
+      deny.addEventListener('click', () => decideApproval(a, 'deny'));
+      actions.append(approve, deny);
+      card.appendChild(actions);
+      if (a.risk === 'high' && !armed) {
+        const hint = document.createElement('p');
+        hint.className = 'fine-print';
+        hint.textContent = '高风险操作：点批准后还要再确认一次，防误触。';
+        card.appendChild(hint);
+      }
+    }
+    els.approvalList.appendChild(card);
+  }
+  tickApprovalExpiry();
+}
+function spanText(text, attr, val) {
+  const s = document.createElement('span');
+  s.textContent = text;
+  if (attr) s.setAttribute(attr, val);
+  return s;
+}
+function decideApproval(a, decision) {
+  if (decision === 'approve' && a.risk === 'high' && !S.confirmArm.get(a.id)) {
+    S.confirmArm.set(a.id, true);
+    renderApprovals();
+    setTimeout(() => { S.confirmArm.delete(a.id); renderApprovals(); }, 5000);
+    return;
+  }
+  S.confirmArm.delete(a.id);
+  const via = S.mode === 'demo' ? 'demo' : sendApp({ kind: 'approval-decision', id: a.id, decision });
+  if (!via) { toast('还没连上，决定没发出去'); return; }
+  a.sent = decision;
+  renderApprovals();
+  toast(decision === 'approve' ? '已批准' : '已拒绝');
+  setTimeout(() => { S.approvals.delete(a.id); renderApprovals(); }, 4000);
+}
+function tickApprovalExpiry() {
+  let changed = false;
+  for (const a of S.approvals.values()) {
+    if (a.expiresAt && !a.sent && Date.now() > a.expiresAt) {
+      S.approvals.delete(a.id);
+      changed = true;
+      toast('一条审批已超时，未做决定');
+    }
+  }
+  if (changed) { renderApprovals(); return; }
+  document.querySelectorAll('[data-expires]').forEach((node) => {
+    const a = S.approvals.get(node.getAttribute('data-expires'));
+    if (!a || !a.expiresAt) return;
+    const sec = Math.max(0, Math.round((a.expiresAt - Date.now()) / 1000));
+    node.textContent = sec > 90 ? '约 ' + Math.round(sec / 60) + ' 分钟后超时' : sec + ' 秒后超时';
+  });
+}
+setInterval(tickApprovalExpiry, 1000);
+
+/* ---------- 帧流降级显示 ---------- */
+function showFrameMode(on) {
+  S.frameMode = on;
+  els.btnToggleFrame.setAttribute('aria-pressed', String(on));
+  els.frameImg.hidden = !on || !S.lastFrameAt;
+  els.video.style.visibility = on && S.lastFrameAt ? 'hidden' : 'visible';
+  if (S.mode === 'live' || S.mode === 'degraded' || S.mode === 'demo') {
+    els.chipMode.textContent = S.mode === 'degraded' ? '状态模式 · 快照帧'
+      : on ? '帧流显示' : '实时画面';
+  }
+}
+function showFrameBlob(blob) {
+  const url = URL.createObjectURL(blob);
+  if (S.lastFrameUrl) URL.revokeObjectURL(S.lastFrameUrl);
+  S.lastFrameUrl = url;
+  S.lastFrameAt = Date.now();
+  els.frameImg.src = url;
+  els.stageEmpty.hidden = true;
+  els.hud.hidden = false;
+  if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
+}
+function showFrameData(msg) {
+  const seq = typeof msg.seq === 'number' ? msg.seq : -1;
+  if (seq >= 0 && seq < S.frameSeq) return; // 丢弃乱序旧帧
+  if (seq >= 0) S.frameSeq = seq;
+  const data = String(msg.data || msg.image || '');
+  if (!data) return;
+  if (data.startsWith('data:image/')) {
+    S.lastFrameAt = Date.now();
+    els.frameImg.src = data;
+    els.stageEmpty.hidden = true;
+    els.hud.hidden = false;
+    if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
+    return;
+  }
+  try {
+    const mime = String(msg.mime || 'image/jpeg');
+    const bin = atob(data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    showFrameBlob(new Blob([bytes], { type: mime }));
+  } catch { /* 坏帧忽略 */ }
+}
+// 画面卡住检测：视频时间不前进且有帧可用时自动切帧流；恢复后切回。
+setInterval(() => {
+  if (S.mode !== 'live') return;
+  const t = els.video.currentTime;
+  if (t !== S.lastVideoTime) { S.lastVideoTime = t; S.lastVideoAdvanceAt = Date.now(); }
+  const stalled = S.videoLive && Date.now() - S.lastVideoAdvanceAt > 4000;
+  if (stalled && S.lastFrameAt && !S.frameMode) {
+    showFrameMode(true);
+    toast('画面卡住了，先用帧流显示');
+  } else if (!stalled && S.frameMode && S.videoLive && els.btnToggleFrame.dataset.manual !== '1') {
+    showFrameMode(false);
+  }
+  const w = els.video.videoWidth, h = els.video.videoHeight;
+  els.chipQuality.textContent = S.frameMode
+    ? (S.lastFrameAt ? '帧 · ' + Math.max(0, Math.round((Date.now() - S.lastFrameAt) / 1000)) + ' 秒前' : '')
+    : (w && h ? w + '×' + h : '');
+  refreshPathType();
+}, 2000);
+
+/* ---------- 文字输入 ---------- */
+function addMessage(who, text) {
+  const div = document.createElement('div');
+  div.className = 'msg msg-' + who;
+  div.textContent = text;
+  els.msgLog.appendChild(div);
+  els.msgLog.scrollTop = els.msgLog.scrollHeight;
+}
+function updateSendHint() {
+  els.sendHint.textContent = S.mode === 'live'
+    ? '回车发送，Shift+回车换行。文字直达 Mac。'
+    : S.mode === 'degraded'
+      ? '状态模式下文字走信令通道，照样能发。'
+      : S.mode === 'demo'
+        ? '演示模式：发送只会显示在本页，不会发到任何地方。'
+        : '回车发送，Shift+回车换行。未连接时先配对。';
+}
+els.composer.addEventListener('submit', (ev) => {
+  ev.preventDefault();
+  const text = els.textInput.value.trim();
+  if (!text) return;
+  if (S.mode === 'demo') {
+    addMessage('me', text);
+    els.textInput.value = '';
+    setTimeout(() => addMessage('host', '（演示回复）收到：' + text), 500);
+    return;
+  }
+  const via = sendApp({ kind: 'text', id: uid('msg'), text });
+  if (!via) { toast('还没连上，先配对连接'); return; }
+  addMessage('me', text);
+  els.textInput.value = '';
+});
+els.textInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+    ev.preventDefault();
+    els.composer.requestSubmit();
+  }
+});
+
+/* ---------- 扫码 ---------- */
+let scanStream = null, scanTimer = 0;
+async function startScan() {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast('这台手机的浏览器不支持网页扫码，改用粘贴配对链接', 4500);
+    document.getElementById('btnPaste').focus();
+    return;
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' }, audio: false,
+    });
+  } catch {
+    toast('相机没打开：检查浏览器相机权限，或粘贴配对链接', 4500);
+    return;
+  }
+  els.scanOverlay.hidden = false;
+  els.stageEmpty.hidden = true;
+  els.scanVideo.srcObject = scanStream;
+  await els.scanVideo.play().catch(() => {});
+  const detector = new BarcodeDetector({ formats: ['qr_code'] });
+  const tick = async () => {
+    if (!scanStream) return;
+    try {
+      const codes = await detector.detect(els.scanVideo);
+      if (codes.length && codes[0].rawValue) {
+        const p = parsePairingText(codes[0].rawValue);
+        stopScan();
+        if (p && applyPairing(p)) {
+          toast('配对信息已填好，正在连接');
+          connect();
+        } else {
+          toast('这个二维码不是配对码', 4000);
+        }
+        return;
+      }
+    } catch { /* 单帧识别失败继续 */ }
+    scanTimer = setTimeout(tick, 220);
+  };
+  tick();
+}
+function stopScan() {
+  clearTimeout(scanTimer);
+  if (scanStream) { scanStream.getTracks().forEach((t) => t.stop()); scanStream = null; }
+  els.scanVideo.srcObject = null;
+  els.scanOverlay.hidden = true;
+  if (S.mode === 'idle' || S.mode === 'error') els.stageEmpty.hidden = false;
+}
+
+/* ---------- 演示模式（只看界面，不冒充已连接） ---------- */
+function startDemo() {
+  disconnect(false);
+  S.mode = 'demo';
+  S.manualClose = true;
+  setPill('degraded', '演示模式');
+  resetProgress();
+  setStep('pair', 'is-done'); setStep('signal', 'is-done');
+  setStep('negotiate', 'is-done'); setStep('media', 'is-done');
+  els.progressPath.textContent = '路径类型 · 演示（无真实连接）';
+  els.chipPath.textContent = '路径 · 演示';
+  els.btnDisconnect.hidden = false;
+  els.degraded.hidden = true;
+  els.stageEmpty.hidden = true;
+  els.hud.hidden = false;
+  els.chipMode.textContent = '演示画面';
+  els.chipQuality.textContent = '帧流预览';
+  // 本地生成的演示帧（非真实画面）
+  const c = document.createElement('canvas');
+  c.width = 960; c.height = 600;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 960, 600);
+  grad.addColorStop(0, '#16283f'); grad.addColorStop(1, '#0a1224');
+  g.fillStyle = grad; g.fillRect(0, 0, 960, 600);
+  g.fillStyle = 'rgba(255,255,255,.10)';
+  g.beginPath(); g.roundRect(70, 80, 820, 440, 36); g.fill();
+  g.fillStyle = '#f4f7ff'; g.font = '600 44px -apple-system, sans-serif';
+  g.fillText('演示画面', 120, 190);
+  g.font = '30px -apple-system, sans-serif'; g.fillStyle = 'rgba(226,235,255,.72)';
+  g.fillText('配对真实 Mac 后，这里是实时画面；', 120, 260);
+  g.fillText('打不通时自动降级为帧流 / 状态模式。', 120, 312);
+  els.frameImg.src = c.toDataURL('image/png');
+  S.lastFrameAt = Date.now();
+  showFrameMode(true);
+  S.statuses.clear();
+  [
+    { id: 'd1', title: '（演示）长任务运行中', detail: '状态列表来自 Mac 上报', state: 'running' },
+    { id: 'd2', title: '（演示）等待你审批', detail: '审批大按钮在画面下方', state: 'approval' },
+    { id: 'd3', title: '（演示）上一项已完成', detail: '', state: 'completed' },
+  ].forEach(upsertStatus);
+  renderStatuses();
+  upsertApproval({
+    id: 'demo-approval', title: '（演示）允许执行这一步吗？',
+    detail: '真实审批会写清动作、来源与风险等级；高风险要二次确认。',
+    risk: 'high', source: '演示', timeoutSec: 300,
+  });
+  addMessage('sys', '演示模式：以下内容均为本地示例');
+  updateSendHint();
+  toast('演示模式：没有连接任何设备');
+}
+
+/* ---------- 事件绑定 ---------- */
+$('btnScan').addEventListener('click', startScan);
+$('btnScanHero').addEventListener('click', startScan);
+$('btnScanStop').addEventListener('click', stopScan);
+$('btnDemo').addEventListener('click', startDemo);
+$('btnPaste').addEventListener('click', async () => {
+  let text = '';
+  try { text = await navigator.clipboard.readText(); } catch { /* 无权限时手动粘贴 */ }
+  const p = parsePairingText(text);
+  if (p && applyPairing(p)) { toast('配对信息已填好，正在连接'); connect(); return; }
+  toast('剪贴板里没有配对链接，把链接粘到下面任意一栏也行', 4500);
+  els.inRoom.focus();
+});
+[els.inRoom, els.inToken, els.inSignal].forEach((input) => {
+  input.addEventListener('paste', (ev) => {
+    const text = (ev.clipboardData || window.clipboardData).getData('text');
+    const p = parsePairingText(text);
+    if (p && (p.room || p.signal)) {
+      ev.preventDefault();
+      applyPairing(p);
+      toast('已识别配对链接');
+    }
+  });
+});
+els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect(); });
+$('btnForget').addEventListener('click', () => {
+  localStorage.removeItem(LS_KEY);
+  els.inRemember.checked = false;
+  els.inToken.value = '';
+  toast('已清除这台手机上存的配对');
+});
+els.btnDisconnect.addEventListener('click', () => { disconnect(true); toast('已断开'); });
+$('btnRetryMedia').addEventListener('click', async () => {
+  if (!S.wsOpen) { connect(); return; }
+  toast('重新协商画面…');
+  sendApp({ kind: 'request-media' });
+  S.gotOffer = false;
+  clearTimeout(S.timers.offerFallback);
+  S.timers.offerFallback = setTimeout(() => { if (!S.gotOffer) makeOffer(true); }, 2500);
+  armMediaTimeout();
+});
+els.btnToggleFrame.addEventListener('click', () => {
+  const on = !S.frameMode;
+  els.btnToggleFrame.dataset.manual = on ? '1' : '';
+  if (on && !S.lastFrameAt) {
+    sendApp({ kind: 'request-snapshot' });
+    toast('已向 Mac 要一帧，回来就切帧流显示');
+  }
+  showFrameMode(on);
+});
+els.btnMute.addEventListener('click', () => {
+  els.video.muted = !els.video.muted;
+  els.btnMute.textContent = els.video.muted ? '声音关' : '声音开';
+  els.btnMute.setAttribute('aria-pressed', String(els.video.muted));
+  if (!els.video.muted) els.video.play().catch(() => {});
+});
+$('btnFullscreen').addEventListener('click', () => {
+  const target = els.stage;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (target.requestFullscreen) target.requestFullscreen().catch(() => toast('这个浏览器不支持全屏'));
+  else toast('这个浏览器不支持全屏');
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && S.mode === 'live') refreshPathType();
+});
+
+/* ---------- 安装提示 + Service Worker ---------- */
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (ev) => {
+  ev.preventDefault();
+  installPrompt = ev;
+  els.btnInstall.hidden = false;
+});
+els.btnInstall.addEventListener('click', async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice.catch(() => {});
+  installPrompt = null;
+  els.btnInstall.hidden = true;
+});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => { /* 离线壳注册失败不影响使用 */ });
+  });
+}
+
+/* ---------- 启动：链接配对优先，其次已存配对 ---------- */
+(function init() {
+  resetProgress();
+  updateSendHint();
+  const fromUrl = parsePairingText(location.href);
+  const hasUrlPairing = fromUrl && fromUrl.room && fromUrl.token;
+  if (hasUrlPairing) {
+    applyPairing(fromUrl);
+    // 令牌不留在地址栏 / 历史里
+    history.replaceState(null, '', location.pathname);
+    connect();
+  } else if (loadSavedPairing()) {
+    setPill('idle', '已存配对，点连接');
+    toast('已填好上次的配对，点「连接」即可');
+  }
+  if (new URLSearchParams(location.search).get('demo') === '1') startDemo();
+})();
