@@ -58,15 +58,15 @@ final class CaptureEngine: NSObject {
 
     func start(window: SCWindow, maxWidth requestedMaxWidth: Int?, fps: Double?) async throws {
         await stop()
-        stateLock.lock()
-        if let requestedMaxWidth = requestedMaxWidth {
-            maxWidth = min(3840, max(320, requestedMaxWidth))
+        stateLock.withLock {
+            if let requestedMaxWidth = requestedMaxWidth {
+                maxWidth = min(3840, max(320, requestedMaxWidth))
+            }
+            controller.override(fps: fps, quality: nil)
+            windowID = window.windowID
+            windowPointSize = window.frame.size
+            seq = 0
         }
-        controller.override(fps: fps, quality: nil)
-        windowID = window.windowID
-        windowPointSize = window.frame.size
-        seq = 0
-        stateLock.unlock()
 
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let configuration = makeConfiguration()
@@ -74,20 +74,21 @@ final class CaptureEngine: NSObject {
         try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: encodeQueue)
         try await newStream.startCapture()
 
-        stateLock.lock()
-        stream = newStream
-        isRunning = true
-        appliedFPS = controller.settings.fps
-        appliedScale = controller.settings.scale
-        stateLock.unlock()
+        stateLock.withLock {
+            stream = newStream
+            isRunning = true
+            appliedFPS = controller.settings.fps
+            appliedScale = controller.settings.scale
+        }
     }
 
     func stop() async {
-        stateLock.lock()
-        let old = stream
-        stream = nil
-        isRunning = false
-        stateLock.unlock()
+        let old = stateLock.withLock { () -> SCStream? in
+            let old = stream
+            stream = nil
+            isRunning = false
+            return old
+        }
         if let old = old {
             try? await old.stopCapture()
         }

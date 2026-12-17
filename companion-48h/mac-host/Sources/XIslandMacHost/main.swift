@@ -1,3 +1,5 @@
+import AppKit
+import Darwin
 import Foundation
 
 // Entry point. Top-level code (no @main) so the executable target stays a
@@ -115,6 +117,36 @@ extension Data {
     }
 }
 
+struct LocalIPv4Address {
+    let interface: String
+    let address: String
+}
+
+/// Non-loopback IPv4 addresses so `--lan` prints real URLs the phone can open.
+func localIPv4Addresses() -> [LocalIPv4Address] {
+    var result: [LocalIPv4Address] = []
+    var ifaddr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+    defer { freeifaddrs(ifaddr) }
+    var cursor: UnsafeMutablePointer<ifaddrs>? = first
+    while let current = cursor {
+        defer { cursor = current.pointee.ifa_next }
+        let flags = current.pointee.ifa_flags
+        guard (flags & UInt32(IFF_UP)) != 0,
+              (flags & UInt32(IFF_LOOPBACK)) == 0,
+              let addr = current.pointee.ifa_addr,
+              addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(addr, socklen_t(addr.pointee.sa_len),
+                          &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+        let ip = String(cString: host)
+        if ip.hasPrefix("169.254.") { continue } // link-local is not useful for pairing
+        let name = String(cString: current.pointee.ifa_name)
+        result.append(LocalIPv4Address(interface: name, address: ip))
+    }
+    return result
+}
+
 func runServer(config: HostConfig) -> Int32 {
     if let pwaDirectory = config.pwaDirectory {
         var isDirectory: ObjCBool = false
@@ -126,6 +158,12 @@ func runServer(config: HostConfig) -> Int32 {
             return 64
         }
     }
+    // SkyLight/CoreGraphics requires an initialized NSApplication in a CLI
+    // process; otherwise SCContentFilter(desktopIndependentWindow:) aborts
+    // with CGS_REQUIRE_INIT ("did_initialize") on first capture.
+    let application = NSApplication.shared
+    application.setActivationPolicy(.prohibited)
+
     let status = Permissions.status()
     printLine("XIslandMacHost — companion Mac host")
     for line in Permissions.guidanceLines(status) { printLine(line) }
@@ -147,16 +185,22 @@ func runServer(config: HostConfig) -> Int32 {
         return 1
     }
 
-    let hostForURL = config.isLoopback ? "127.0.0.1" : "<this-Mac-LAN-IP>"
-    var url = "http://\(hostForURL):\(config.port)/"
+    let tokenSuffix = config.token.map { "?token=\($0)" } ?? ""
     if let token = config.token {
-        url += "?token=\(token)"
         printLine("Pairing token: \(token)")
     }
-    if config.pwaDirectory != nil {
-        printLine("PWA (same-origin): \(url)")
+    let pageLabel = config.pwaDirectory != nil ? "PWA (same-origin)" : "Smoke test page"
+    if config.isLoopback {
+        printLine("\(pageLabel): http://127.0.0.1:\(config.port)/\(tokenSuffix)")
     } else {
-        printLine("Smoke test page: \(url)")
+        let addresses = localIPv4Addresses()
+        if addresses.isEmpty {
+            printLine("\(pageLabel): http://<this-Mac-LAN-IP>:\(config.port)/\(tokenSuffix)")
+        } else {
+            for entry in addresses {
+                printLine("\(pageLabel) (\(entry.interface)): http://\(entry.address):\(config.port)/\(tokenSuffix)")
+            }
+        }
     }
 
     // Signaling bridge: retained for the process lifetime. The host
