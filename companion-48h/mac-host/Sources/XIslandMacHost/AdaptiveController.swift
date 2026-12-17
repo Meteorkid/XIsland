@@ -32,6 +32,10 @@ struct AdaptiveController {
         )
     }
 
+    /// Target ceiling for one JPEG frame on the WS/chunk channel. Above
+    /// this, chunk count and airtime grow faster than perceived quality.
+    var frameBytesCeiling = 140_000
+
     /// Feed one delivered frame.
     /// - encodeMs: JPEG encode duration on the Mac.
     /// - rttMs: last client ack/pong round trip, if known.
@@ -39,10 +43,6 @@ struct AdaptiveController {
     ///   encoder or socket was still busy (0...1), windowed by the caller.
     /// Returns true when `settings` changed and the stream should reconfigure.
     @discardableResult
-    /// Target ceiling for one JPEG frame on the WS/chunk channel. Above
-    /// this, chunk count and airtime grow faster than perceived quality.
-    var frameBytesCeiling = 140_000
-
     mutating func observe(encodeMs: Double, rttMs: Double?, droppedRatio: Double,
                           frameBytes: Int = 0) -> Bool {
         samplesSinceChange += 1

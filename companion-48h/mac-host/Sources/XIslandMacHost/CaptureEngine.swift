@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import CryptoKit
 import Foundation
 import ImageIO
 import ScreenCaptureKit
@@ -50,6 +51,12 @@ final class CaptureEngine: NSObject {
     private var appliedScale: Double = 0
     private var lastFrame: CapturedFrame?
     private var lastFrameAt: Date?
+    /// Pixel digest of the last encoded frame. SCStream keeps delivering
+    /// identical sample buffers for an unchanged window at the target rate
+    /// (observed on macOS 27), so static content must be detected by
+    /// comparison instead of waiting for the stream to go silent — otherwise
+    /// duplicates refresh lastFrameAt forever and the heartbeat never fires.
+    private var lastContentDigest: Data?
     private var heartbeatTimer: DispatchSourceTimer?
     /// Static windows emit almost no SCStream frames; re-send the last
     /// frame at this cadence so phones can tell static from dead.
@@ -90,6 +97,7 @@ final class CaptureEngine: NSObject {
             appliedScale = controller.settings.scale
             lastFrame = nil
             lastFrameAt = nil
+            lastContentDigest = nil
         }
         startHeartbeat()
     }
@@ -116,10 +124,14 @@ final class CaptureEngine: NSObject {
     private func emitHeartbeatIfStale() {
         stateLock.lock()
         let age = lastFrameAt.map { Date().timeIntervalSince($0) }
+        // The timer fires on a fixed cadence while `lastFrameAt` is stamped
+        // when a frame is emitted, so the measured age can land a hair under
+        // the interval; without slack every other tick would be skipped (2s/4s).
+        let threshold = heartbeatInterval * 0.9
         guard Self.shouldHeartbeat(isRunning: isRunning,
                                    hasFrame: lastFrame != nil,
                                    lastFrameAge: age,
-                                   interval: heartbeatInterval),
+                                   interval: threshold),
               var frame = lastFrame else {
             stateLock.unlock()
             return
@@ -222,11 +234,18 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
               let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let digest = Self.contentDigest(pixelBuffer)
 
         stateLock.lock()
         capturedSinceReport += 1
         if encoding {
             droppedSinceReport += 1
+            stateLock.unlock()
+            return
+        }
+        // Unchanged content: drop the duplicate and let the heartbeat timer
+        // re-send the last frame (marked heartbeat:true) once it goes stale.
+        if let digest = digest, digest == lastContentDigest {
             stateLock.unlock()
             return
         }
@@ -269,10 +288,25 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
             stateLock.lock()
             lastFrame = frame
             lastFrameAt = Date()
+            lastContentDigest = digest
             stateLock.unlock()
+            // Start the 2s staleness window from this fresh frame so the
+            // first heartbeat lands one interval after the last change.
+            heartbeatTimer?.schedule(deadline: .now() + heartbeatInterval,
+                                     repeating: heartbeatInterval)
             onFrame?(frame)
         }
         if changed { reconfigureIfNeeded() }
+    }
+
+    private static func contentDigest(_ pixelBuffer: CVPixelBuffer) -> Data? {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+        let count = CVPixelBufferGetBytesPerRow(pixelBuffer) * CVPixelBufferGetHeight(pixelBuffer)
+        guard count > 0 else { return nil }
+        let data = Data(bytesNoCopy: base, count: count, deallocator: .none)
+        return Data(SHA256.hash(data: data))
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
