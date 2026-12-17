@@ -15,18 +15,29 @@ import Foundation
 final class CompanionApprovalAdapter {
     static let shared = CompanionApprovalAdapter()
 
+    /// Injectable transport for tests: (method, path, body) -> JSON object.
+    /// Production uses URLSession against mac-host; tests simulate the
+    /// mac-host + guest decision without any network.
+    typealias Transport = @Sendable (String, String, [String: Any]?) async -> [String: Any]?
+
     private let baseURL: URL?
     private let token: String?
+    private let transport: Transport?
+    private let pollIntervalNanoseconds: UInt64
     private var inFlight: Set<UUID> = []
 
-    var isEnabled: Bool { baseURL != nil && token != nil }
+    var isEnabled: Bool { token != nil && (baseURL != nil || transport != nil) }
 
-    init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    init(environment: [String: String] = ProcessInfo.processInfo.environment,
+         transport: Transport? = nil,
+         pollIntervalNanoseconds: UInt64 = 1_000_000_000) {
         let rawURL = environment["XISLAND_COMPANION_APPROVAL_URL"]
             ?? "http://127.0.0.1:48765"
         baseURL = URL(string: rawURL)
         let rawToken = environment["XISLAND_COMPANION_APPROVAL_TOKEN"]
         token = (rawToken?.isEmpty == false) ? rawToken : nil
+        self.transport = transport
+        self.pollIntervalNanoseconds = pollIntervalNanoseconds
     }
 
     /// Forward one enqueued permission. `onDecision(kind, text)` runs on
@@ -60,7 +71,7 @@ final class CompanionApprovalAdapter {
             else { return }
             let deadline = Date().addingTimeInterval(ttlMs / 1000)
             while Date() < deadline {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
                 guard let receipt = await self.get(
                     path: "/api/approval-requests/\(request.id.uuidString)"),
                       let inner = receipt["request"] as? [String: Any],
@@ -91,6 +102,10 @@ final class CompanionApprovalAdapter {
 
     private func request(method: String, path: String,
                          body: [String: Any]?) async -> [String: Any]? {
+        if let transport = transport {
+            guard token != nil else { return nil }
+            return await transport(method, path, body)
+        }
         guard let baseURL = baseURL, let token = token else { return nil }
         var urlRequest = URLRequest(url: baseURL.appendingPathComponent(path))
         urlRequest.httpMethod = method
