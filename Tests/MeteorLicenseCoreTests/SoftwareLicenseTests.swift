@@ -174,7 +174,7 @@ final class SoftwareLicenseTests: XCTestCase {
         let refresh = transport.requests[1]
         XCTAssertEqual(refresh.url?.lastPathComponent, "refresh")
         let refreshBody = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(refresh.httpBody)) as? [String: String])
-        XCTAssertEqual(refreshBody, ["productId": product, "deviceId": device, "deviceToken": "private-test-token"])
+        XCTAssertEqual(refreshBody, ["productId": product, "deviceId": device, "deviceName": "Test Mac", "deviceToken": "private-test-token"])
     }
 
     func testClockRollbackCannotRestoreExpiredAccess() async throws {
