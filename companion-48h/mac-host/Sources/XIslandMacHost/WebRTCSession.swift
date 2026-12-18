@@ -175,7 +175,14 @@ final class WebRTCSession: NSObject {
         capturer = PixelBufferCapturer(delegate: source)
         let track = Self.factory.videoTrack(with: source, trackId: "video0")
         track.isEnabled = true
-        pc.add(track, streamIds: ["xisland-screen"])
+        // Screen capture is send-only: offer `a=sendonly` instead of the
+        // addTrack default `a=sendrecv` (the host never receives video).
+        let transceiverInit = RTCRtpTransceiverInit()
+        transceiverInit.direction = .sendOnly
+        transceiverInit.streamIds = ["xisland-screen"]
+        if pc.addTransceiver(with: track, init: transceiverInit) == nil {
+            Self.log("failed to add send-only video transceiver")
+        }
 
         if createDataChannel {
             let channelConfig = RTCDataChannelConfiguration()
