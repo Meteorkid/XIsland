@@ -250,6 +250,8 @@ cmd_start() {
         body: JSON.stringify({
           hostName: require("node:os").hostname(),
           hostPublicKey: process.env.HOST_PUBLIC_KEY,
+          // v2.1 scope: demo 全链路显式授权（缺省只降级 view）
+          guestScopes: ["view", "approve", "inject"],
         }),
       });
       const data = await res.json().catch(() => ({}));

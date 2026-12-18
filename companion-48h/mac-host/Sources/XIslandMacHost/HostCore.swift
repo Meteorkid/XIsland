@@ -272,7 +272,16 @@ final class HostCore {
     /// Receipts go back through the originating sink so the guest sees
     /// approval-resolved (and injected, when text was carried) on the same
     /// channel it decided on.
-    func applyApprovalDecision(_ decision: VerifiedApprovalDecision, from sink: ClientSink) {
+    ///
+    /// Scope gate (protocol v2.1): an answer/modify decision carrying
+    /// text types into the frontmost app, so the caller passes
+    /// allowTextInjection=false when the guest holds approve without
+    /// inject. The decision itself is still recorded exactly once;
+    /// only the injection side effect is withheld, and the receipt
+    /// says so (ok:true, injected:false, code:forbidden_scope) —
+    /// never a silent drop and never a smuggled injection.
+    func applyApprovalDecision(_ decision: VerifiedApprovalDecision, from sink: ClientSink,
+                               allowTextInjection: Bool = true) {
         // Closed loop gate: a decision only executes against a request
         // this host actually issued, once, in its own session, unexpired.
         let decisionText = (decision.payload["text"] as? String)
@@ -305,6 +314,15 @@ final class HostCore {
         guard let text = text, !text.isEmpty,
               decision.kind == "answer" || decision.kind == "modify" else {
             send(receipt, to: sink)
+            return
+        }
+        guard allowTextInjection else {
+            var object = receipt
+            object["injected"] = false
+            object["code"] = "forbidden_scope"
+            object["message"] = "decision recorded; text not injected "
+                + "(guest token lacks inject scope)"
+            send(object, to: sink)
             return
         }
         let pid = (decision.payload["pid"] as? NSNumber)?.int32Value

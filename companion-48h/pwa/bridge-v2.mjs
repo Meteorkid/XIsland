@@ -185,10 +185,14 @@ export async function probeSigningCapability(opts = {}) {
   }
 }
 
-/** HS256 密钥派生（Ed25519 不可用时的兜底）：SHA-256(UTF-8 配对二维码 token)
-    原始 32 字节作 HMAC key。host 创建配对时已知 token、guest 扫码已知；
-    guestToken 不能作派生材料——host 从不见 guestToken（服务端只存哈希）。
-    host 用同一派生喂 approval verifyEnvelope 的 keys[kid]（Buffer）。 */
+/** HS256 密钥派生（降级路径，Ed25519 不可用时才用）：SHA-256(UTF-8
+    配对二维码 token) 原始 32 字节作 HMAC key。host 创建配对时已知
+    token、guest 扫码已知；guestToken 不能作派生材料——host 从不见
+    guestToken（服务端只存哈希）。安全标注：这是对称密钥，拿到派生
+    密钥（或原始配对 token）即可冒充审批签名，且无域分离（审计 M12，
+    派生升级需双侧协议协商，未在本版擅改）；因此派生密钥只在确需
+    降级时落盘、记录带 downgrade 标注（makeHs256Record），安全上下文
+    且 Ed25519 身份可用时只留内存不落盘。 */
 export async function deriveHs256KeyBytes(pairingToken, opts = {}) {
   return sha256Bytes(pairingToken, subtleOf(opts));
 }
@@ -213,20 +217,26 @@ export function b64Encode(bytes) {
 }
 
 /**
- * 生成 Ed25519 设备身份：公钥经 redeem 的 devicePublicKey 注册
- * （SPKI DER，标准 base64），host 从配对状态取公钥验签；
- * 私钥 PKCS8 由调用方存 localStorage 仅本机，绝不发送。
- * 浏览器不支持 Ed25519 时抛错，调用方落 HS256 兜底。
+ * 生成 Ed25519 设备身份（协议 v2.1）：私钥 **不可导出**
+ * （extractable=false），只能以 CryptoKey 形式存 IndexedDB（见下方
+ * createSigningKeyStore），任何同源脚本都拿不到私钥字节、只能请求
+ * 签名；公钥 SPKI 经 redeem 的 devicePublicKey 注册，host 从配对状态
+ * 取公钥验签。privatePkcs8 恒为 null——旧版明文 PKCS8 落
+ * localStorage 的做法已废弃，存量走 migrateLegacySigningIdentity。
+ * 浏览器不支持 Ed25519 时抛错，调用方落 HS256 降级。
  */
 export async function generateEd25519Identity(opts = {}) {
   const subtle = subtleOf(opts);
   if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文），落 HS256 纯 JS 降级');
-  const pair = await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const pair = await subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
   const publicSpki = new Uint8Array(await subtle.exportKey('spki', pair.publicKey));
-  const privatePkcs8 = new Uint8Array(await subtle.exportKey('pkcs8', pair.privateKey));
-  return { privateKey: pair.privateKey, publicKey: pair.publicKey, publicSpki, privatePkcs8 };
+  return {
+    privateKey: pair.privateKey, publicKey: pair.publicKey, publicSpki,
+    privatePkcs8: null, extractable: false,
+  };
 }
 
+/** 仅供旧明文私钥迁移：导入即不可导出，导入后调用方必须清除明文。 */
 export async function importEd25519Private(privatePkcs8, opts = {}) {
   const subtle = subtleOf(opts);
   if (!subtle) throw new Error('WebCrypto subtle 不可用（非安全上下文），落 HS256 纯 JS 降级');
@@ -450,4 +460,332 @@ export const MIXED_CONTENT_HINT =
 export function sameOriginWsUrl(loc) {
   const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
   return proto + '//' + loc.host + '/ws';
+}
+
+/* ---------- guest token scope（协议 v2.1） ---------- */
+
+/** 与 signaling/server.mjs、mac-host GuestScopes 三处一致的 scope 表：
+    view=看画面/窗口/采集，approve=收审批卡+签决定，
+    inject=文字注入（带 text 的 answer/modify 决定同时需要 approve+inject）。
+    host 在建配对时授权，redeem 时绑定 guest token；旧配对/旧服务端
+    无 scope 信息时降级最小权限 view，绝不默认全权。 */
+export const GUEST_SCOPES = ['view', 'approve', 'inject'];
+export const LEGACY_GUEST_SCOPES = ['view'];
+export const GUEST_SCOPE_LABELS = { view: '查看', approve: '审批', inject: '注入' };
+
+/** 规范化 scope 列表（数组或空格/逗号串）；非法返回 null，
+    缺失（undefined/null）返回 legacy 最小权限——旧 token 降级入口。 */
+export function normalizeGuestScopes(input) {
+  if (input === undefined || input === null) return [...LEGACY_GUEST_SCOPES];
+  const list = Array.isArray(input) ? input
+    : typeof input === 'string' ? input.split(/[\s,]+/).filter(Boolean)
+      : null;
+  if (!list) return null;
+  const wanted = new Set();
+  for (const entry of list) {
+    if (typeof entry !== 'string' || !GUEST_SCOPES.includes(entry)) return null;
+    wanted.add(entry);
+  }
+  return GUEST_SCOPES.filter((scope) => wanted.has(scope));
+}
+
+/** scopes=null 表示本地直连（LAN token，非 guest token），不做 scope 限制；
+    数组（含空）表示房间 guest token，按表校验。 */
+export function hasGuestScope(scopes, scope) {
+  if (scopes === null || scopes === undefined) return true;
+  return Array.isArray(scopes) && scopes.includes(scope);
+}
+
+/** 审批决定需要的 scope：approve 必备；answer/modify 带 text 会在
+    host 侧触发注入，必须再加 inject（与 signaling/mac-host 同规则）。 */
+export function requiredScopesForDecision(kind, extra = {}) {
+  const text = typeof extra.text === 'string' ? extra.text
+    : extra.params && typeof extra.params.text === 'string' ? extra.params.text : '';
+  return (kind === 'answer' || kind === 'modify') && text
+    ? ['approve', 'inject'] : ['approve'];
+}
+
+export function describeGuestScopes(scopes) {
+  if (scopes === null || scopes === undefined) return '本地直连（不限）';
+  if (!scopes.length) return '无权限';
+  return scopes.map((s) => GUEST_SCOPE_LABELS[s] || s).join(' / ');
+}
+
+/* ---------- HS256 降级记录（安全标注 + 最小暴露） ---------- */
+
+/** HS256 派生密钥落盘记录：显式标注降级与派生方式，任何读到这条
+    记录的代码/人都能一眼看出它是对称密钥、等同审批签名权。
+    只应在确需降级（非安全上下文或无 Ed25519 身份）时写入。 */
+export function makeHs256Record(keyB64url, nowMs = Date.now()) {
+  return {
+    keyB64url: String(keyB64url || ''),
+    alg: 'HS256',
+    downgrade: true,
+    derivation: 'sha256(pairing-token)',
+    warning: '对称降级密钥：泄露即可冒充审批签名，勿外传',
+    storedAt: nowMs,
+  };
+}
+
+/** 从签名记录读 HS256 密钥：兼容旧扁平字段 hs256KeyB64url 与新标注记录。 */
+export function readHs256KeyB64url(record) {
+  if (!record || typeof record !== 'object') return '';
+  if (record.hs256 && typeof record.hs256.keyB64url === 'string') {
+    return record.hs256.keyB64url;
+  }
+  return typeof record.hs256KeyB64url === 'string' ? record.hs256KeyB64url : '';
+}
+
+/** 清除签名记录里的明文私钥与旧扁平 HS256 字段，返回新记录（不改原对象）：
+    edPrivatePkcs8/edPublicSpki 一律删除；HS256 若存在则转成标注记录保留
+    （调用方决定是否还要它），其余字段原样保留。 */
+export function stripLegacySigningSecrets(record) {
+  const out = { ...(record && typeof record === 'object' ? record : {}) };
+  const hs256KeyB64url = readHs256KeyB64url(out);
+  delete out.edPrivatePkcs8;
+  delete out.edPublicSpki;
+  delete out.hs256KeyB64url;
+  if (hs256KeyB64url && !out.hs256) out.hs256 = makeHs256Record(hs256KeyB64url);
+  return out;
+}
+
+/* ---------- Ed25519 私钥存储：不可导出 CryptoKey + IndexedDB ---------- */
+
+export const SIGNING_DB_NAME = 'xisland-pwa-signing';
+export const SIGNING_STORE_NAME = 'keys';
+export const SIGNING_RECORD_ID = 'ed25519-identity-v2';
+
+function idbRequest(request) {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('IndexedDB 请求失败'));
+  });
+}
+
+/**
+ * 签名身份存储：记录 {id, version:2, privateKey:CryptoKey(不可导出),
+ * publicSpki:b64url, createdAt}。CryptoKey 经结构化克隆进 IndexedDB，
+ * 读回仍是不可导出句柄——同源 XSS 最多能请求签名，拿不到私钥字节
+ * 带走冒充（与旧 localStorage 明文 PKCS8 的本质区别）。
+ * indexedDB 可注入（测试用 fake）；不可用时 available=false，
+ * 调用方降级为内存身份 + HS256，绝不回退明文落盘。
+ */
+export function createSigningKeyStore(opts = {}) {
+  const factory = 'indexedDB' in opts ? opts.indexedDB : globalThis.indexedDB;
+  const dbName = opts.dbName || SIGNING_DB_NAME;
+  const storeName = opts.storeName || SIGNING_STORE_NAME;
+  const recordId = opts.recordId || SIGNING_RECORD_ID;
+  let dbPromise = null;
+
+  function openDb() {
+    if (!factory) return Promise.reject(new Error('IndexedDB 不可用'));
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        const request = factory.open(dbName, 1);
+        request.onupgradeneeded = () => {
+          const db = request.result;
+          if (!db.objectStoreNames.contains(storeName)) {
+            db.createObjectStore(storeName, { keyPath: 'id' });
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('IndexedDB 打开失败'));
+        request.onblocked = () => reject(new Error('IndexedDB 被其他标签页阻塞'));
+      }).catch((err) => { dbPromise = null; throw err; });
+    }
+    return dbPromise;
+  }
+
+  async function withStore(mode, run) {
+    const db = await openDb();
+    const tx = db.transaction(storeName, mode);
+    const store = tx.objectStore(storeName);
+    // 完成回调必须在发请求前挂好：请求成功后再挂，事务可能已自动提交。
+    const completed = mode === 'readwrite'
+      ? new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB 事务失败'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB 事务中止'));
+      })
+      : null;
+    const result = await run(store);
+    if (completed) await completed;
+    return result;
+  }
+
+  return {
+    available: Boolean(factory),
+    async get() {
+      if (!factory) return null;
+      return (await withStore('readonly', (store) => idbRequest(store.get(recordId)))) || null;
+    },
+    async put(identity, nowMs = Date.now()) {
+      if (!factory) throw new Error('IndexedDB 不可用');
+      if (!identity || !identity.privateKey || identity.privateKey.extractable) {
+        throw new TypeError('只存不可导出的 Ed25519 私钥 CryptoKey');
+      }
+      const record = {
+        id: recordId,
+        version: 2,
+        privateKey: identity.privateKey,
+        publicSpki: b64urlEncode(identity.publicSpki),
+        createdAt: nowMs,
+      };
+      await withStore('readwrite', (store) => idbRequest(store.put(record)));
+      return record;
+    },
+    async delete() {
+      if (!factory) return;
+      await withStore('readwrite', (store) => idbRequest(store.delete(recordId)));
+    },
+  };
+}
+
+/** 校验并还原 IndexedDB 里的身份；记录损坏或私钥竟是可导出的
+    （旧代码/篡改写入）一律删除并返回 null，宁可重新配对/落 HS256，
+    也不用一把能被脚本导出的私钥。 */
+export async function loadStoredEd25519Identity(keyStore) {
+  if (!keyStore || !keyStore.available) return null;
+  let record;
+  try {
+    record = await keyStore.get();
+  } catch {
+    return null;
+  }
+  if (!record) return null;
+  const key = record.privateKey;
+  const valid = key && typeof key === 'object'
+    && key.type === 'private' && key.extractable === false
+    && Array.isArray(key.usages) && key.usages.includes('sign')
+    && typeof record.publicSpki === 'string' && record.publicSpki;
+  if (!valid) {
+    try { await keyStore.delete(); } catch { /* ignore */ }
+    return null;
+  }
+  try {
+    return {
+      privateKey: key,
+      publicSpki: b64DecodeToBytes(record.publicSpki),
+      privatePkcs8: null,
+      extractable: false,
+      fromStorage: true,
+      storedIn: 'indexeddb',
+    };
+  } catch {
+    try { await keyStore.delete(); } catch { /* ignore */ }
+    return null;
+  }
+}
+
+function readStorageRecord(storage, key) {
+  try {
+    const raw = storage && storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCleanedStorageRecord(storage, key, record) {
+  try {
+    const cleaned = stripLegacySigningSecrets(record);
+    if (Object.keys(cleaned).length) storage.setItem(key, JSON.stringify(cleaned));
+    else storage.removeItem(key);
+  } catch { /* 私密模式等写不下：明文清除尽力而为，调用方如实标注 */ }
+}
+
+/**
+ * 旧明文私钥迁移：local/session Storage 里的 edPrivatePkcs8（旧版
+ * localStorage 明文）导入为不可导出 CryptoKey，校验与登记公钥配对后
+ * 存 IndexedDB（仅当来源是 localStorage=用户勾过记住，或 persist=true；
+ * session 来源只进内存、不擅自转长期存储），随后**无条件清除**两处
+ * 明文——IndexedDB 不可用/写入失败也清，身份退为内存 + HS256 降级，
+ * 绝不把明文继续留在盘上。IndexedDB 已有不同身份时以已有为准
+ * （不覆盖），明文照样清除，旧配对的 Ed 验签失败会落 HS256。
+ * 返回 {identity, migrated, stored, clearedPlaintext, source, conflict}。
+ */
+export async function migrateLegacySigningIdentity(opts = {}) {
+  const {
+    local = null, session = null, storageKey, keyStore = null,
+    persist = null,
+  } = opts;
+  const subtle = subtleOf(opts);
+  const result = {
+    identity: null, migrated: false, stored: false,
+    clearedPlaintext: false, source: null, conflict: false,
+  };
+  const localRecord = readStorageRecord(local, storageKey);
+  const sessionRecord = readStorageRecord(session, storageKey);
+  const legacy = (localRecord && localRecord.edPrivatePkcs8)
+    ? { record: localRecord, source: 'local' }
+    : (sessionRecord && sessionRecord.edPrivatePkcs8)
+      ? { record: sessionRecord, source: 'session' }
+      : null;
+  if (!legacy) return result;
+  result.source = legacy.source;
+
+  const clearPlaintext = () => {
+    if (localRecord) writeCleanedStorageRecord(local, storageKey, localRecord);
+    if (sessionRecord) writeCleanedStorageRecord(session, storageKey, sessionRecord);
+    result.clearedPlaintext = true;
+  };
+
+  if (!subtle) {
+    // 非安全上下文连导入都做不了：明文私钥在这里也签不了名，清掉，
+    // 本次连接走 HS256 降级；换安全入口重新配对生成新身份。
+    clearPlaintext();
+    return result;
+  }
+
+  let privateKey;
+  let publicSpki = null;
+  try {
+    privateKey = await importEd25519Private(
+      b64DecodeToBytes(legacy.record.edPrivatePkcs8), { subtle });
+    if (legacy.record.edPublicSpki) {
+      publicSpki = b64DecodeToBytes(legacy.record.edPublicSpki);
+      // 配对校验：私钥签的探针必须能被登记公钥验过，否则这把明文
+      // 与已注册身份对不上，留着只会签出 host 验不过的决定。
+      const probe = te.encode('xisland-signing-migration-probe');
+      const sig = await subtle.sign({ name: 'Ed25519' }, privateKey, probe);
+      const publicKey = await subtle.importKey(
+        'spki', publicSpki, { name: 'Ed25519' }, false, ['verify']);
+      const ok = await subtle.verify({ name: 'Ed25519' }, publicKey, sig, probe);
+      if (!ok) throw new Error('legacy keypair mismatch');
+    }
+  } catch {
+    clearPlaintext();
+    return result;
+  }
+
+  const identity = {
+    privateKey, publicSpki, privatePkcs8: null, extractable: false,
+    fromStorage: true, migrated: true,
+  };
+
+  const shouldPersist = persist !== null ? persist : legacy.source === 'local';
+  if (keyStore && keyStore.available && publicSpki) {
+    const existing = await loadStoredEd25519Identity(keyStore);
+    if (existing) {
+      const sameKey = b64urlEncode(existing.publicSpki) === b64urlEncode(publicSpki);
+      clearPlaintext();
+      result.identity = existing;
+      result.conflict = !sameKey;
+      result.stored = true;
+      return result;
+    }
+    if (shouldPersist) {
+      try {
+        await keyStore.put(identity);
+        result.stored = true;
+        identity.storedIn = 'indexeddb';
+      } catch { /* 存不下：内存身份 + 清明文，如实标注 stored=false */ }
+    }
+  }
+  clearPlaintext();
+  result.identity = identity;
+  result.migrated = true;
+  return result;
 }

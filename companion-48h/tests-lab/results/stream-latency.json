@@ -1,0 +1,853 @@
+{
+  "kind": "stream-latency-loopback",
+  "measuredAt": "2026-12-18T02:07:53.665Z",
+  "node": "v24.22.1",
+  "platform": "linux/x64",
+  "caveats": [
+    "loopback 127.0.0.1, host+relay+guest in one Node process: RTT~0, no Wi-Fi/NAT/TLS, shared-CPU contention inflates CPU cost",
+    "pre-render ready = reassembled/parsed + Blob created; phone JPEG decode + paint not measured",
+    "rate limits raised for bench; production buckets evaluated analytically",
+    "synthetic filler frames (JPEG markers only); base64/JSON/WS cost is content-independent"
+  ],
+  "params": {
+    "frameSizesKiB": [
+      30,
+      65,
+      140
+    ],
+    "chunkRawBytes": 32768,
+    "pacingMs": 400,
+    "captureFps": 15,
+    "quick": false
+  },
+  "signalingRelay": {
+    "status-small (~200B)": {
+      "reps": 300,
+      "wireBytes": 212,
+      "oneWayHostToGuest": {
+        "count": 300,
+        "meanMs": 0.342,
+        "p50Ms": 0.181,
+        "p95Ms": 1.305,
+        "p99Ms": 2.648,
+        "maxMs": 3.559
+      },
+      "serverAckRtt": {
+        "count": 300,
+        "meanMs": 0.378,
+        "p50Ms": 0.2,
+        "p95Ms": 1.403,
+        "p99Ms": 2.827,
+        "maxMs": 3.86
+      }
+    },
+    "signal-sdp-like (~4KiB)": {
+      "reps": 300,
+      "wireBytes": 4079,
+      "oneWayHostToGuest": {
+        "count": 300,
+        "meanMs": 0.477,
+        "p50Ms": 0.169,
+        "p95Ms": 0.498,
+        "p99Ms": 1.746,
+        "maxMs": 65.559
+      },
+      "serverAckRtt": {
+        "count": 300,
+        "meanMs": 0.496,
+        "p50Ms": 0.186,
+        "p95Ms": 0.56,
+        "p99Ms": 1.786,
+        "maxMs": 65.599
+      }
+    },
+    "frame-chunk single (32KiB raw)": {
+      "reps": 200,
+      "wireBytes": 43983,
+      "oneWayHostToGuest": {
+        "count": 200,
+        "meanMs": 3.155,
+        "p50Ms": 0.587,
+        "p95Ms": 5.539,
+        "p99Ms": 66.997,
+        "maxMs": 70.037
+      },
+      "serverAckRtt": {
+        "count": 200,
+        "meanMs": 3.212,
+        "p50Ms": 0.637,
+        "p95Ms": 5.615,
+        "p99Ms": 67.127,
+        "maxMs": 70.09
+      }
+    }
+  },
+  "headOfLine": {
+    "reps": 50,
+    "burstFrameKiB": 140,
+    "chunksPerBurst": 5,
+    "controlIdle": {
+      "count": 50,
+      "meanMs": 2.143,
+      "p50Ms": 0.385,
+      "p95Ms": 2.15,
+      "p99Ms": 47.68,
+      "maxMs": 47.68
+    },
+    "controlBehindChunkBurst": {
+      "count": 50,
+      "meanMs": 10.589,
+      "p50Ms": 4.737,
+      "p95Ms": 56.566,
+      "p99Ms": 74.125,
+      "maxMs": 74.125
+    }
+  },
+  "frameChunkE2E": {
+    "30KiB": {
+      "reps": 120,
+      "frameBytes": 30720,
+      "chunks": 1,
+      "wireBytes": 41251,
+      "wireOverheadPct": 34.3,
+      "hostPrepChunkBase64Json": {
+        "count": 120,
+        "meanMs": 0.124,
+        "p50Ms": 0.077,
+        "p95Ms": 0.155,
+        "p99Ms": 1.848,
+        "maxMs": 3.051
+      },
+      "sendToFirstChunk": {
+        "count": 120,
+        "meanMs": 0.963,
+        "p50Ms": 0.518,
+        "p95Ms": 2.624,
+        "p99Ms": 8.444,
+        "maxMs": 16.036
+      },
+      "firstChunkToReassembled": {
+        "count": 120,
+        "meanMs": 1.261,
+        "p50Ms": 0.163,
+        "p95Ms": 0.324,
+        "p99Ms": 56.721,
+        "maxMs": 66.564
+      },
+      "sendToPreRenderReady": {
+        "count": 120,
+        "meanMs": 2.224,
+        "p50Ms": 0.679,
+        "p95Ms": 4.007,
+        "p99Ms": 57.18,
+        "maxMs": 67.377
+      },
+      "reassemblerAddCpuTotal": {
+        "count": 120,
+        "meanMs": 1.173,
+        "p50Ms": 0.1,
+        "p95Ms": 0.185,
+        "p99Ms": 56.621,
+        "maxMs": 66.455
+      },
+      "sendToGuestFrameAckBackAtHost": {
+        "count": 120,
+        "meanMs": 3.578,
+        "p50Ms": 0.873,
+        "p95Ms": 6.623,
+        "p99Ms": 65.29,
+        "maxMs": 68.19
+      },
+      "errors": 0
+    },
+    "65KiB": {
+      "reps": 120,
+      "frameBytes": 66560,
+      "chunks": 3,
+      "wireBytes": 89625,
+      "wireOverheadPct": 34.7,
+      "hostPrepChunkBase64Json": {
+        "count": 120,
+        "meanMs": 0.338,
+        "p50Ms": 0.179,
+        "p95Ms": 0.442,
+        "p99Ms": 2.587,
+        "maxMs": 9.421
+      },
+      "sendToFirstChunk": {
+        "count": 120,
+        "meanMs": 6.89,
+        "p50Ms": 1.772,
+        "p95Ms": 57.515,
+        "p99Ms": 70.126,
+        "maxMs": 80.192
+      },
+      "firstChunkToReassembled": {
+        "count": 120,
+        "meanMs": 2.623,
+        "p50Ms": 0.454,
+        "p95Ms": 3.712,
+        "p99Ms": 57.046,
+        "maxMs": 66.79
+      },
+      "sendToPreRenderReady": {
+        "count": 120,
+        "meanMs": 9.513,
+        "p50Ms": 2.527,
+        "p95Ms": 63.712,
+        "p99Ms": 71.003,
+        "maxMs": 80.934
+      },
+      "reassemblerAddCpuTotal": {
+        "count": 120,
+        "meanMs": 1.849,
+        "p50Ms": 0.255,
+        "p95Ms": 2.537,
+        "p99Ms": 54.589,
+        "maxMs": 66.478
+      },
+      "sendToGuestFrameAckBackAtHost": {
+        "count": 120,
+        "meanMs": 11.592,
+        "p50Ms": 3.141,
+        "p95Ms": 68.227,
+        "p99Ms": 83.615,
+        "maxMs": 86.363
+      },
+      "errors": 0
+    },
+    "140KiB": {
+      "reps": 120,
+      "frameBytes": 143360,
+      "chunks": 5,
+      "wireBytes": 192607,
+      "wireOverheadPct": 34.4,
+      "hostPrepChunkBase64Json": {
+        "count": 120,
+        "meanMs": 0.416,
+        "p50Ms": 0.311,
+        "p95Ms": 0.706,
+        "p99Ms": 2.509,
+        "maxMs": 3.343
+      },
+      "sendToFirstChunk": {
+        "count": 120,
+        "meanMs": 8.773,
+        "p50Ms": 2.361,
+        "p95Ms": 64.418,
+        "p99Ms": 72.24,
+        "maxMs": 79.266
+      },
+      "firstChunkToReassembled": {
+        "count": 120,
+        "meanMs": 3.834,
+        "p50Ms": 0.779,
+        "p95Ms": 8.951,
+        "p99Ms": 62.449,
+        "maxMs": 62.457
+      },
+      "sendToPreRenderReady": {
+        "count": 120,
+        "meanMs": 12.607,
+        "p50Ms": 3.797,
+        "p95Ms": 67.35,
+        "p99Ms": 76.051,
+        "maxMs": 80.286
+      },
+      "reassemblerAddCpuTotal": {
+        "count": 120,
+        "meanMs": 2.37,
+        "p50Ms": 0.468,
+        "p95Ms": 3.76,
+        "p99Ms": 57.629,
+        "maxMs": 62.169
+      },
+      "sendToGuestFrameAckBackAtHost": {
+        "count": 120,
+        "meanMs": 13.704,
+        "p50Ms": 4.398,
+        "p95Ms": 69.234,
+        "p99Ms": 80.546,
+        "maxMs": 80.682
+      },
+      "errors": 0
+    }
+  },
+  "pacedTrickle": {
+    "frameKiB": 65,
+    "changes": 18,
+    "captureFps": 15,
+    "pacingMs": 400,
+    "framesSent": 42,
+    "elapsedSec": 18.09,
+    "achievedFps": 2.32,
+    "changeToPreRenderReady": {
+      "count": 18,
+      "meanMs": 232.834,
+      "p50Ms": 204.828,
+      "p95Ms": 484.75,
+      "p99Ms": 484.75,
+      "maxMs": 484.75
+    },
+    "modelNote": "capture wait U[0,66.7ms] + pacing wait U[0,400ms] + measured burst transfer; screen state persists so a dropped frame is superseded by the next capture"
+  },
+  "coldFirstFrameSignaling": {
+    "reps": 12,
+    "frameKiB": 65,
+    "note": "excludes QR scan + user action + Mac capture start; HTTP/WS all loopback, no TLS",
+    "pairingCreate": {
+      "count": 12,
+      "meanMs": 25.523,
+      "p50Ms": 7.269,
+      "p95Ms": 87.105,
+      "p99Ms": 87.105,
+      "maxMs": 87.105
+    },
+    "hostJoin": {
+      "count": 12,
+      "meanMs": 9.464,
+      "p50Ms": 4,
+      "p95Ms": 60.457,
+      "p99Ms": 60.457,
+      "maxMs": 60.457
+    },
+    "redeem": {
+      "count": 12,
+      "meanMs": 16.994,
+      "p50Ms": 6.257,
+      "p95Ms": 77.974,
+      "p99Ms": 77.974,
+      "maxMs": 77.974
+    },
+    "guestJoin": {
+      "count": 12,
+      "meanMs": 3.223,
+      "p50Ms": 1.353,
+      "p95Ms": 9.696,
+      "p99Ms": 9.696,
+      "maxMs": 9.696
+    },
+    "firstFrameTransfer": {
+      "count": 12,
+      "meanMs": 16.538,
+      "p50Ms": 3.739,
+      "p95Ms": 60.329,
+      "p99Ms": 60.329,
+      "maxMs": 60.329
+    },
+    "total": {
+      "count": 12,
+      "meanMs": 71.743,
+      "p50Ms": 74.361,
+      "p95Ms": 157.119,
+      "p99Ms": 157.119,
+      "maxMs": 157.119
+    }
+  },
+  "coldFirstFrameLan": {
+    "reps": 12,
+    "frameKiB": 65,
+    "note": "TCP+WS handshake + first XI frame parsed; excludes capture start",
+    "handshake": {
+      "count": 12,
+      "meanMs": 6.375,
+      "p50Ms": 1.125,
+      "p95Ms": 56.389,
+      "p99Ms": 56.389,
+      "maxMs": 56.389
+    },
+    "connectToPreRenderReady": {
+      "count": 12,
+      "meanMs": 12.82,
+      "p50Ms": 1.818,
+      "p95Ms": 56.966,
+      "p99Ms": 56.966,
+      "maxMs": 56.966
+    }
+  },
+  "lanBinaryStream": {
+    "30KiB@15fps": {
+      "frames": 30,
+      "frameBytes": 30720,
+      "wireBytesPerFrame": 30898,
+      "bitrateMbps": 3.71,
+      "achievedFps": 15.15,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 1.564,
+        "p50Ms": 0.443,
+        "p95Ms": 8.67,
+        "p99Ms": 13.981,
+        "maxMs": 13.981
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.215,
+        "p50Ms": 0.135,
+        "p95Ms": 0.265,
+        "p99Ms": 2.176,
+        "maxMs": 2.176
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 66.642,
+        "p50Ms": 69.409,
+        "p95Ms": 103.993,
+        "p99Ms": 105.139,
+        "maxMs": 105.139
+      },
+      "errors": 0
+    },
+    "65KiB@15fps": {
+      "frames": 30,
+      "frameBytes": 66560,
+      "wireBytesPerFrame": 66738,
+      "bitrateMbps": 8.01,
+      "achievedFps": 15.51,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 0.822,
+        "p50Ms": 0.471,
+        "p95Ms": 3.096,
+        "p99Ms": 4.525,
+        "maxMs": 4.525
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.126,
+        "p50Ms": 0.124,
+        "p95Ms": 0.168,
+        "p99Ms": 0.175,
+        "maxMs": 0.175
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 66.683,
+        "p50Ms": 67.037,
+        "p95Ms": 103.844,
+        "p99Ms": 118.573,
+        "maxMs": 118.573
+      },
+      "errors": 0
+    },
+    "140KiB@15fps": {
+      "frames": 30,
+      "frameBytes": 143360,
+      "wireBytesPerFrame": 143538,
+      "bitrateMbps": 17.22,
+      "achievedFps": 15.28,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 4.105,
+        "p50Ms": 1.033,
+        "p95Ms": 22.058,
+        "p99Ms": 57.134,
+        "maxMs": 57.134
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.262,
+        "p50Ms": 0.232,
+        "p95Ms": 0.42,
+        "p99Ms": 0.805,
+        "maxMs": 0.805
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 66.902,
+        "p50Ms": 88.375,
+        "p95Ms": 100.855,
+        "p99Ms": 101.39,
+        "maxMs": 101.39
+      },
+      "errors": 0
+    },
+    "65KiB@5fps": {
+      "frames": 30,
+      "frameBytes": 66560,
+      "wireBytesPerFrame": 66738,
+      "bitrateMbps": 2.67,
+      "achievedFps": 5.17,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 0.718,
+        "p50Ms": 0.581,
+        "p95Ms": 1.892,
+        "p99Ms": 2.893,
+        "maxMs": 2.893
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.142,
+        "p50Ms": 0.14,
+        "p95Ms": 0.191,
+        "p99Ms": 0.219,
+        "maxMs": 0.219
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 199.878,
+        "p50Ms": 199.995,
+        "p95Ms": 205.802,
+        "p99Ms": 210.142,
+        "maxMs": 210.142
+      },
+      "errors": 0
+    },
+    "65KiB@10fps": {
+      "frames": 30,
+      "frameBytes": 66560,
+      "wireBytesPerFrame": 66738,
+      "bitrateMbps": 5.34,
+      "achievedFps": 10.34,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 1.095,
+        "p50Ms": 0.586,
+        "p95Ms": 5.028,
+        "p99Ms": 5.869,
+        "maxMs": 5.869
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.359,
+        "p50Ms": 0.138,
+        "p95Ms": 0.757,
+        "p99Ms": 5.496,
+        "maxMs": 5.496
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 100.017,
+        "p50Ms": 99.928,
+        "p95Ms": 107.159,
+        "p99Ms": 115.722,
+        "maxMs": 115.722
+      },
+      "errors": 0
+    },
+    "65KiB@20fps": {
+      "frames": 30,
+      "frameBytes": 66560,
+      "wireBytesPerFrame": 66738,
+      "bitrateMbps": 10.68,
+      "achievedFps": 20.14,
+      "sendToPreRenderReady": {
+        "count": 27,
+        "meanMs": 0.778,
+        "p50Ms": 0.554,
+        "p95Ms": 2.793,
+        "p99Ms": 4.535,
+        "maxMs": 4.535
+      },
+      "guestParsePlusBlobCpu": {
+        "count": 27,
+        "meanMs": 0.134,
+        "p50Ms": 0.132,
+        "p95Ms": 0.175,
+        "p99Ms": 0.245,
+        "maxMs": 0.245
+      },
+      "interArrivalGap": {
+        "count": 27,
+        "meanMs": 51.468,
+        "p50Ms": 50.726,
+        "p95Ms": 90.252,
+        "p99Ms": 90.961,
+        "maxMs": 90.961
+      },
+      "errors": 0
+    }
+  },
+  "lanBinaryBurst": {
+    "30KiB": {
+      "frames": 200,
+      "wallMs": 106.1,
+      "framesPerSec": 1885,
+      "goodputMbps": 463.4,
+      "sendToPreRenderReadyInclQueueing": {
+        "count": 200,
+        "meanMs": 14.056,
+        "p50Ms": 12.396,
+        "p95Ms": 30.257,
+        "p99Ms": 32.28,
+        "maxMs": 32.347
+      }
+    },
+    "65KiB": {
+      "frames": 200,
+      "wallMs": 308.6,
+      "framesPerSec": 648,
+      "goodputMbps": 345.1,
+      "sendToPreRenderReadyInclQueueing": {
+        "count": 200,
+        "meanMs": 157.83,
+        "p50Ms": 179.088,
+        "p95Ms": 192.259,
+        "p99Ms": 192.569,
+        "maxMs": 192.681
+      }
+    },
+    "140KiB": {
+      "frames": 200,
+      "wallMs": 311.8,
+      "framesPerSec": 641,
+      "goodputMbps": 735.7,
+      "sendToPreRenderReadyInclQueueing": {
+        "count": 200,
+        "meanMs": 105.171,
+        "p50Ms": 96.45,
+        "p95Ms": 160.865,
+        "p99Ms": 208.798,
+        "maxMs": 211.572
+      }
+    }
+  },
+  "cpuMicrobench": {
+    "30KiB": {
+      "reps": 400,
+      "hostChunkBase64Json": {
+        "count": 400,
+        "meanMs": 0.447,
+        "p50Ms": 0.057,
+        "p95Ms": 0.555,
+        "p99Ms": 4.47,
+        "maxMs": 63.137
+      },
+      "guestJsonParseReassembleBlob": {
+        "count": 400,
+        "meanMs": 0.726,
+        "p50Ms": 0.168,
+        "p95Ms": 1.828,
+        "p99Ms": 5.164,
+        "maxMs": 58.469
+      },
+      "guestBinaryParseBlob": {
+        "count": 400,
+        "meanMs": 0.009,
+        "p50Ms": 0.007,
+        "p95Ms": 0.008,
+        "p99Ms": 0.024,
+        "maxMs": 0.404
+      }
+    },
+    "65KiB": {
+      "reps": 400,
+      "hostChunkBase64Json": {
+        "count": 400,
+        "meanMs": 0.559,
+        "p50Ms": 0.135,
+        "p95Ms": 0.413,
+        "p99Ms": 2.144,
+        "maxMs": 72.203
+      },
+      "guestJsonParseReassembleBlob": {
+        "count": 400,
+        "meanMs": 0.787,
+        "p50Ms": 0.215,
+        "p95Ms": 1.248,
+        "p99Ms": 5.145,
+        "maxMs": 57.416
+      },
+      "guestBinaryParseBlob": {
+        "count": 400,
+        "meanMs": 0.053,
+        "p50Ms": 0.009,
+        "p95Ms": 0.014,
+        "p99Ms": 0.183,
+        "maxMs": 9.483
+      }
+    },
+    "140KiB": {
+      "reps": 400,
+      "hostChunkBase64Json": {
+        "count": 400,
+        "meanMs": 1.688,
+        "p50Ms": 0.282,
+        "p95Ms": 7.782,
+        "p99Ms": 34.742,
+        "maxMs": 53.686
+      },
+      "guestJsonParseReassembleBlob": {
+        "count": 400,
+        "meanMs": 1.816,
+        "p50Ms": 0.462,
+        "p95Ms": 4.637,
+        "p99Ms": 48.994,
+        "maxMs": 65.987
+      },
+      "guestBinaryParseBlob": {
+        "count": 400,
+        "meanMs": 0.226,
+        "p50Ms": 0.014,
+        "p95Ms": 0.024,
+        "p99Ms": 2.809,
+        "maxMs": 54.351
+      }
+    }
+  },
+  "analytic": {
+    "note": "wire bytes measured from real envelopes; serialization = wireBits/bandwidth, excludes RTT, pacing wait, capture wait, decode",
+    "pacingWaitModel": {
+      "captureWaitMs": {
+        "mean": 33.3,
+        "p95": 63.3
+      },
+      "pacingWaitMs": {
+        "mean": 200,
+        "p50": 200,
+        "p95": 380
+      }
+    },
+    "byFrameSize": {
+      "30KiB": {
+        "frameBytes": 30720,
+        "chunksPerFrame": 1,
+        "chunkWireBytes": 41236,
+        "lanWireBytes": 30898,
+        "bitrateMbps": {
+          "5": {
+            "lan": 1.24,
+            "chunk": 1.65
+          },
+          "10": {
+            "lan": 2.47,
+            "chunk": 3.3
+          },
+          "15": {
+            "lan": 3.71,
+            "chunk": 4.95
+          },
+          "20": {
+            "lan": 4.94,
+            "chunk": 6.6
+          },
+          "2.5": {
+            "lan": 0.62,
+            "chunk": 0.82
+          }
+        },
+        "chunkMsgsPerMinAtPacing2_5fps": 150,
+        "chunkBucket1800PerMinUtilizationPct": 8,
+        "maxFpsUnderChunkBucket": 30,
+        "serializationMs": {
+          "1Mbps": {
+            "lan": 247.2,
+            "chunk": 329.9
+          },
+          "5Mbps": {
+            "lan": 49.4,
+            "chunk": 66
+          },
+          "10Mbps": {
+            "lan": 24.7,
+            "chunk": 33
+          },
+          "50Mbps": {
+            "lan": 4.9,
+            "chunk": 6.6
+          }
+        }
+      },
+      "65KiB": {
+        "frameBytes": 66560,
+        "chunksPerFrame": 3,
+        "chunkWireBytes": 89580,
+        "lanWireBytes": 66738,
+        "bitrateMbps": {
+          "5": {
+            "lan": 2.67,
+            "chunk": 3.58
+          },
+          "10": {
+            "lan": 5.34,
+            "chunk": 7.17
+          },
+          "15": {
+            "lan": 8.01,
+            "chunk": 10.75
+          },
+          "20": {
+            "lan": 10.68,
+            "chunk": 14.33
+          },
+          "2.5": {
+            "lan": 1.33,
+            "chunk": 1.79
+          }
+        },
+        "chunkMsgsPerMinAtPacing2_5fps": 450,
+        "chunkBucket1800PerMinUtilizationPct": 25,
+        "maxFpsUnderChunkBucket": 10,
+        "serializationMs": {
+          "1Mbps": {
+            "lan": 533.9,
+            "chunk": 716.6
+          },
+          "5Mbps": {
+            "lan": 106.8,
+            "chunk": 143.3
+          },
+          "10Mbps": {
+            "lan": 53.4,
+            "chunk": 71.7
+          },
+          "50Mbps": {
+            "lan": 10.7,
+            "chunk": 14.3
+          }
+        }
+      },
+      "140KiB": {
+        "frameBytes": 143360,
+        "chunksPerFrame": 5,
+        "chunkWireBytes": 192532,
+        "lanWireBytes": 143538,
+        "bitrateMbps": {
+          "5": {
+            "lan": 5.74,
+            "chunk": 7.7
+          },
+          "10": {
+            "lan": 11.48,
+            "chunk": 15.4
+          },
+          "15": {
+            "lan": 17.22,
+            "chunk": 23.1
+          },
+          "20": {
+            "lan": 22.97,
+            "chunk": 30.81
+          },
+          "2.5": {
+            "lan": 2.87,
+            "chunk": 3.85
+          }
+        },
+        "chunkMsgsPerMinAtPacing2_5fps": 750,
+        "chunkBucket1800PerMinUtilizationPct": 42,
+        "maxFpsUnderChunkBucket": 6,
+        "serializationMs": {
+          "1Mbps": {
+            "lan": 1148.3,
+            "chunk": 1540.3
+          },
+          "5Mbps": {
+            "lan": 229.7,
+            "chunk": 308.1
+          },
+          "10Mbps": {
+            "lan": 114.8,
+            "chunk": 154
+          },
+          "50Mbps": {
+            "lan": 23,
+            "chunk": 30.8
+          }
+        }
+      }
+    }
+  },
+  "pass": true
+}

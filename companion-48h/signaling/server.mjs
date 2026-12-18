@@ -9,6 +9,13 @@
 //      direct/DataChannel path exists) and control relay (window list /
 //      capture / text injection). Frame chunks and control are never queued:
 //      a stale frame is useless and a stale injectText must not fire later.
+//   5. Guest-token scopes (protocol v2.1): the host grants view / approve /
+//      inject at pairing creation; redeem issues the guest token bound to
+//      that grant (a guest may only self-restrict, never escalate). Every
+//      relayed message is scope-checked in both directions; violations get
+//      `forbidden_scope` and an audit record (no token, no payload).
+//      Pairings created without an explicit grant (legacy hosts) downgrade
+//      to the minimal scope ["view"] instead of the old full control.
 // The service never decrypts payloads (frame data stays opaque base64), and
 // keeps all state
 // in memory. Restarting it invalidates pairings and rooms by design.
@@ -124,6 +131,136 @@ function isQueueable(msg) {
     && !nestedLiveKind(msg.payload);
 }
 
+// ---------------------------------------------------------------------------
+// guest-token scopes (protocol v2.1)
+//
+// Three independent scopes, granted by the host when the pairing is
+// created and bound to the guest token at redeem:
+//   view    — see the screen: window list, capture control, frame acks,
+//             SDP/ICE negotiation, hello / snapshot / media requests.
+//   approve — receive approval requests and send signed decisions
+//             (approve / deny / modify-params). A decision that carries
+//             injectable text (answer / modify with text) ALSO needs
+//             inject: approving must not smuggle a text injection.
+//   inject  — injectText / text into the frontmost app.
+// A pairing created without `guestScopes` (legacy host) is downgraded to
+// LEGACY_GUEST_SCOPES (view only) — the old "guest token = full control"
+// default is gone. Operators whose host cannot declare scopes yet may
+// widen the legacy grant via the legacyGuestScopes option /
+// LEGACY_GUEST_SCOPES env; that is an explicit, logged opt-in.
+
+export const GUEST_SCOPES = ["view", "approve", "inject"];
+export const LEGACY_GUEST_SCOPES = ["view"];
+
+/** Normalize a scope grant: array of names, or a space/comma string.
+    Returns the canonical-ordered array, or null when invalid (unknown
+    scope, wrong type). An explicit empty array is valid: the guest may
+    connect and ping, nothing else. */
+export function normalizeGuestScopes(input) {
+  let list;
+  if (Array.isArray(input)) list = input;
+  else if (typeof input === "string") list = input.split(/[\s,]+/).filter(Boolean);
+  else return null;
+  const wanted = new Set();
+  for (const entry of list) {
+    if (typeof entry !== "string" || !GUEST_SCOPES.includes(entry)) return null;
+    wanted.add(entry);
+  }
+  return GUEST_SCOPES.filter((scope) => wanted.has(scope));
+}
+
+const VIEW_CONTROL_KINDS = new Set([
+  "listWindows", "startCapture", "stopCapture", "setQuality",
+  "permissions", "ping", "hello", "request-status", "request-snapshot",
+  "request-media",
+]);
+const INJECT_CONTROL_KINDS = new Set(["injectText", "text"]);
+
+/** Peek (never trust) at a decision's shape for scope purposes only:
+    answer/modify carrying non-empty text triggers a host-side text
+    injection, so it requires inject on top of approve. The peek only
+    ever adds a requirement; the host still verifies the signature. */
+function decisionCarriesText(payload) {
+  if (!isPlainObject(payload)) return false;
+  const inner = isPlainObject(payload.envelope) && isPlainObject(payload.envelope.payload)
+    ? payload.envelope.payload
+    : payload;
+  if (inner.kind !== "answer" && inner.kind !== "modify") return false;
+  const text = typeof inner.text === "string" ? inner.text
+    : isPlainObject(inner.params) && typeof inner.params.text === "string"
+      ? inner.params.text
+      : "";
+  return text.length > 0;
+}
+
+function nestedKindOf(payload) {
+  if (!isPlainObject(payload)) return null;
+  return payload.kind ?? payload.action ?? null;
+}
+
+/** Scopes the guest must hold for this message to be relayed.
+    role "guest": what the sender needs. role "host": what the receiving
+    guest needs (frames / window lists / approval cards must not flow to
+    a guest that was never granted them). Unknown guest control kinds
+    require inject (the highest scope) so a view/approve-only guest
+    cannot smuggle a novel control past the table. */
+export function requiredGuestScopes(role, msg) {
+  const payload = isPlainObject(msg.payload) ? msg.payload : {};
+  if (role === "guest") {
+    if (msg.type === "signal") return ["view"];
+    if (msg.type === "ack") return msg.kind === "approval" ? ["approve"] : ["view"];
+    if (msg.type === "control") {
+      if (INJECT_CONTROL_KINDS.has(msg.kind)) return ["inject"];
+      if (VIEW_CONTROL_KINDS.has(msg.kind)) return ["view"];
+      return ["inject"];
+    }
+    if (msg.type === "status") {
+      if (msg.kind === "approval-result") {
+        return decisionCarriesText(payload) ? ["approve", "inject"] : ["approve"];
+      }
+      if (msg.kind === "path-probe") return []; // sanitized kind+RTT telemetry
+      // notice / control / ack wrappers: judge by the nested app kind.
+      if (payload.envelope && isPlainObject(payload.envelope)) {
+        return decisionCarriesText(payload) ? ["approve", "inject"] : ["approve"];
+      }
+      const nested = nestedKindOf(payload);
+      if (nested === "approval-decision" || payload.type === "approval") {
+        return decisionCarriesText(payload) ? ["approve", "inject"] : ["approve"];
+      }
+      if (INJECT_CONTROL_KINDS.has(nested)) return ["inject"];
+      if (VIEW_CONTROL_KINDS.has(nested)) return ["view"];
+      if (payload.type === "control") return ["inject"]; // unknown wrapped control
+      if (payload.type === "ack") return payload.kind === "approval" ? ["approve"] : ["view"];
+      if (nested === null && typeof payload.text === "string" && payload.text) {
+        return ["inject"]; // kind-less text is injected by the host router
+      }
+      if (nested !== null) return ["inject"]; // unrecognized app kind: highest gate
+      return []; // plain notice without an app kind
+    }
+    return ["inject"];
+  }
+  // host -> guest: gate by what the guest was granted to receive.
+  if (msg.type === "signal" || msg.type === "frame") return ["view"];
+  if (msg.type === "control") {
+    if (msg.kind === "injected") return ["inject"];
+    return ["view"]; // windows / window-list
+  }
+  if (msg.type === "status") {
+    if (msg.kind === "frame-chunk") return ["view"];
+    if (msg.kind === "approval-request" || msg.kind === "approval-resolved") {
+      return ["approve"];
+    }
+    const nested = nestedKindOf(payload);
+    if (nested === "frame-chunk" || nested === "windows" || nested === "window-list") {
+      return ["view"];
+    }
+    if (nested === "approval-request" || nested === "approval-resolved") return ["approve"];
+    if (nested === "injected") return ["inject"];
+    return []; // progress / state / notice (incl. error receipts)
+  }
+  return [];
+}
+
 const DEFAULTS = {
   pairingTtlMs: 5 * 60_000, // QR token lifetime
   sessionTtlMs: 24 * 60 * 60_000, // room / session-token lifetime
@@ -142,6 +279,9 @@ const DEFAULTS = {
   heartbeatMs: 30_000,
   sweepMs: 30_000,
   trustProxy: false,
+  // Grant for pairings created without guestScopes (legacy hosts).
+  // Minimal by default; widening it is an explicit operator opt-in.
+  legacyGuestScopes: LEGACY_GUEST_SCOPES,
   iceServers: null, // null = public STUN defaults; [] disables hole-punching
   corsOrigin: "*",
   rateLimits: {
@@ -424,11 +564,31 @@ export function createSignalingServer(options = {}) {
     ...options,
     rateLimits: { ...DEFAULTS.rateLimits, ...(options.rateLimits ?? {}) },
   };
+  const legacyGuestScopes = normalizeGuestScopes(config.legacyGuestScopes);
+  if (!legacyGuestScopes) {
+    throw new TypeError(
+      `legacyGuestScopes must be a subset of: ${GUEST_SCOPES.join(", ")}`);
+  }
+  config.legacyGuestScopes = legacyGuestScopes;
   const startedAt = now();
   const pairings = new Map(); // pairingId -> pairing
   const rooms = new Map(); // roomId -> room
   const connections = new Set(); // WsConnection with .room/.role attached
   const limiter = new RateLimiter();
+  let scopeDenials = 0;
+
+  // Audit trail for scope violations: structured, and deliberately free
+  // of tokens and payloads. Operators may collect it via onScopeDenied;
+  // the default is one JSON line on stderr per denial (the per-connection
+  // message rate limiter bounds how fast these can be produced).
+  function recordScopeDenial(record) {
+    scopeDenials += 1;
+    if (typeof config.onScopeDenied === "function") {
+      try { config.onScopeDenied(record); } catch { /* audit must not break relay */ }
+      return;
+    }
+    console.warn(JSON.stringify({ event: "scope_denied", ...record }));
+  }
 
   function clientIp(req) {
     if (config.trustProxy) {
@@ -515,6 +675,22 @@ export function createSignalingServer(options = {}) {
     if (keyError || nameError) {
       return sendError(res, 400, "invalid_request", keyError ?? nameError);
     }
+    // Scope grant (v2.1): the host declares what the guest token may do.
+    // Absent = legacy host: downgrade to the minimal legacy grant rather
+    // than silently restoring the old full-control default.
+    let guestScopes;
+    let guestScopesSource;
+    if (body.guestScopes === undefined) {
+      guestScopes = [...config.legacyGuestScopes];
+      guestScopesSource = "legacy-minimal";
+    } else {
+      guestScopes = normalizeGuestScopes(body.guestScopes);
+      if (!guestScopes) {
+        return sendError(res, 400, "invalid_request",
+          `guestScopes must be an array subset of: ${GUEST_SCOPES.join(", ")}`);
+      }
+      guestScopesSource = "host-grant";
+    }
     const pairingId = randomId(12);
     const roomId = randomId(16);
     const token = randomId(24); // one-time QR token, shown exactly once
@@ -540,6 +716,9 @@ export function createSignalingServer(options = {}) {
       hostTokenHash: sha256Hex(hostToken),
       guestTokenHash: null,
       status: "pending", // pending | redeemed | expired | cancelled
+      guestScopes, // host grant (or legacy-minimal downgrade)
+      effectiveGuestScopes: null, // bound to the guest token at redeem
+      guestScopesSource,
       createdAt,
       expiresAt,
       sessionExpiresAt: room.expiresAt,
@@ -558,6 +737,9 @@ export function createSignalingServer(options = {}) {
       token,
       expiresAt: iso(expiresAt),
       redeemPath: `/v1/pairings/${pairingId}/redeem`,
+      // Informational copy for the guest UI; the server-side grant is
+      // authoritative and the guest cannot widen it at redeem.
+      guestScopes,
       ...(config.publicBaseUrl ? { server: config.publicBaseUrl } : {}),
     };
 
@@ -567,6 +749,8 @@ export function createSignalingServer(options = {}) {
       token,
       hostToken,
       expiresAt: iso(expiresAt),
+      guestScopes,
+      guestScopesSource,
       qrPayload,
       qrText: JSON.stringify(qrPayload),
       wsPath: `/v1/rooms/${roomId}/ws`,
@@ -580,6 +764,12 @@ export function createSignalingServer(options = {}) {
       roomId: pairing.roomId,
       status: expired ? "expired" : pairing.status,
       expiresAt: iso(pairing.expiresAt),
+      // Effective scopes bound to the guest token (the grant itself
+      // before redeem). The mac-host reads these to enforce the same
+      // scopes on the DataChannel path, which bypasses this relay.
+      guestScopes: pairing.effectiveGuestScopes ?? pairing.guestScopes,
+      grantedGuestScopes: pairing.guestScopes,
+      guestScopesSource: pairing.guestScopesSource,
       host: pairing.host,
       device: pairing.device,
     };
@@ -621,6 +811,18 @@ export function createSignalingServer(options = {}) {
     if (typeof body.token !== "string" || !body.token) {
       return sendError(res, 400, "invalid_request", "token is required");
     }
+    // A guest may ask for less than the grant (self-restriction, e.g. a
+    // view-only tablet) but never more: the effective scopes bound to
+    // the issued guest token are the intersection with the host grant.
+    const requestedRaw = body.requestedScopes ?? body.guestScopes;
+    let requestedScopes = null;
+    if (requestedRaw !== undefined) {
+      requestedScopes = normalizeGuestScopes(requestedRaw);
+      if (!requestedScopes) {
+        return sendError(res, 400, "invalid_request",
+          `requestedScopes must be an array subset of: ${GUEST_SCOPES.join(", ")}`);
+      }
+    }
     if (pairing.status === "redeemed") {
       return sendError(res, 409, "already_redeemed", "pairing token has already been used");
     }
@@ -638,6 +840,9 @@ export function createSignalingServer(options = {}) {
     const guestToken = randomId(32);
     pairing.status = "redeemed";
     pairing.guestTokenHash = sha256Hex(guestToken);
+    pairing.effectiveGuestScopes = requestedScopes
+      ? pairing.guestScopes.filter((scope) => requestedScopes.includes(scope))
+      : [...pairing.guestScopes];
     pairing.device = {
       name: body.deviceName ?? "",
       publicKey: body.devicePublicKey.trim(),
@@ -651,6 +856,9 @@ export function createSignalingServer(options = {}) {
       pairingId: pairing.id,
       roomId: pairing.roomId,
       guestToken,
+      guestScopes: pairing.effectiveGuestScopes,
+      grantedGuestScopes: pairing.guestScopes,
+      guestScopesSource: pairing.guestScopesSource,
       host: pairing.host,
       device: pairing.device,
       sessionExpiresAt: room ? iso(room.expiresAt) : null,
@@ -680,6 +888,16 @@ export function createSignalingServer(options = {}) {
     return null;
   }
 
+  /** Effective scopes bound to this room's guest token. Read live from
+      the pairing record so enforcement always matches what redeem
+      issued, never anything the guest claims on the wire. */
+  function guestScopesForRoom(room) {
+    const pairing = pairings.get(room.pairingId);
+    if (!pairing) return [...LEGACY_GUEST_SCOPES];
+    return pairing.effectiveGuestScopes ?? pairing.guestScopes
+      ?? [...LEGACY_GUEST_SCOPES];
+  }
+
   function handleWsMessage(room, role, conn, text) {
     let msg;
     try {
@@ -691,8 +909,8 @@ export function createSignalingServer(options = {}) {
       return;
     }
     const id = typeof msg?.id === "string" && msg.id.length <= 64 ? msg.id : undefined;
-    const fail = (code, message) =>
-      conn.sendJson({ type: "error", code, message, ...(id ? { id } : {}) });
+    const fail = (code, message, extra = {}) =>
+      conn.sendJson({ type: "error", code, message, ...(id ? { id } : {}), ...extra });
 
     // Rate-limit after parsing so frame chunks draw from their own bucket
     // and can neither be throttled by, nor starve, approval/control traffic.
@@ -755,6 +973,32 @@ export function createSignalingServer(options = {}) {
       return fail("forbidden_direction", `${msg.type}/${msg.kind} is not accepted from ${role}`);
     }
 
+    // Scope gate (v2.1), both directions: a guest may only send what its
+    // token was granted, and the host may only push frames / window
+    // lists / approval cards to a guest granted to receive them. Checked
+    // before queueing so a denied message is never replayed later.
+    const guestScopes = guestScopesForRoom(room);
+    const required = requiredGuestScopes(role, msg);
+    const missing = required.filter((scope) => !guestScopes.includes(scope));
+    if (missing.length) {
+      recordScopeDenial({
+        roomId: room.id,
+        pairingId: room.pairingId,
+        role,
+        type: msg.type,
+        kind: msg.kind,
+        required,
+        granted: guestScopes,
+        ts: iso(now()),
+      });
+      return fail(
+        "forbidden_scope",
+        `${msg.type}/${msg.kind} requires guest scope ${missing.join(", ")}`
+          + ` (granted: ${guestScopes.join(", ") || "none"})`,
+        { requiredScopes: required, grantedScopes: guestScopes },
+      );
+    }
+
     room.lastActivityAt = now();
     const peerRole = role === "host" ? "guest" : "host";
     const envelope = {
@@ -771,6 +1015,11 @@ export function createSignalingServer(options = {}) {
         ? { sessionId: msg.sessionId }
         : {}),
       ...(Number.isInteger(msg.seq) ? { seq: msg.seq } : {}),
+      // Server-asserted scopes on guest traffic: the mac-host enforces
+      // the same grant again (defense in depth) and must never have to
+      // trust a scope claim inside the guest-controlled payload. Any
+      // guest-supplied top-level guestScopes is overwritten here.
+      ...(role === "guest" ? { guestScopes } : {}),
       ts: iso(now()),
     };
     const peer = room.peers[peerRole];
@@ -872,6 +1121,10 @@ export function createSignalingServer(options = {}) {
       roomId: room.id,
       role,
       peerPresent: Boolean(peer && !peer.closed),
+      // Both sides learn the guest grant here: the PWA gates its UI on
+      // it, the mac-host enforces it on paths that bypass this relay
+      // (DataChannel). Absent on pre-v2.1 servers = legacy-minimal.
+      guestScopes: guestScopesForRoom(room),
       sessionExpiresAt: iso(room.expiresAt),
       // Zero-relay path policy: LAN / IPv6 / STUN hole-punch, then
       // frame-chunk, then state mode. No TURN is offered, ever.
@@ -887,7 +1140,12 @@ export function createSignalingServer(options = {}) {
       },
       ts: iso(now()),
     });
-    peer?.sendJson({ type: "peer-joined", role, ts: iso(now()) });
+    peer?.sendJson({
+      type: "peer-joined",
+      role,
+      ...(role === "guest" ? { guestScopes: guestScopesForRoom(room) } : {}),
+      ts: iso(now()),
+    });
 
     // Flush queued status messages for this role, dropping expired ones.
     const queue = room.queues[role];
@@ -1017,7 +1275,12 @@ export function createSignalingServer(options = {}) {
       return new Promise((resolve) => server.close(() => resolve()));
     },
     stats() {
-      return { rooms: rooms.size, connections: connections.size, pairings: pairings.size };
+      return {
+        rooms: rooms.size,
+        connections: connections.size,
+        pairings: pairings.size,
+        scopeDenials,
+      };
     },
   };
 }
@@ -1038,6 +1301,10 @@ if (isMain) {
     pairingTtlMs: envInt("PAIRING_TTL_MS", DEFAULTS.pairingTtlMs),
     sessionTtlMs: envInt("SESSION_TTL_MS", DEFAULTS.sessionTtlMs),
     trustProxy: process.env.TRUST_PROXY === "1",
+    // Explicit operator opt-in only: widening the legacy (no-grant)
+    // guest scopes beyond view restores part of the old full-control
+    // default for hosts that cannot declare guestScopes yet.
+    legacyGuestScopes: process.env.LEGACY_GUEST_SCOPES ?? DEFAULTS.legacyGuestScopes,
     corsOrigin: process.env.CORS_ORIGIN ?? DEFAULTS.corsOrigin,
     publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
   });

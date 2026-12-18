@@ -4,13 +4,19 @@
 这里是一套种子化、可复现的连接损伤模拟，用来把「陪伴/远程审批通道
 在弱网下必须满足什么语义」钉成可执行规格，供生产实现对照验收。
 
-零依赖，Node ≥ 20 即可运行。
+语义模型零依赖，Node ≥ 20 即可运行。唯一例外是 WebRTC 端到端用例：
+它用纯 JS WebRTC 栈 **werift 0.29.4**（MIT，`devDependencies` exact 锁定，
+仅实验室、不进任何生产代码；零依赖约束只绑 mac-host/signaling/pwa），
+需要 Node ≥ 22 且先 `npm install`；没装时该文件 7 项 e2e 明确 skip、
+5 项 SDP/ICE 结构单测照常跑。
 
 ## 快速开始
 
 ```bash
 cd companion-48h/tests-lab
-npm test              # 35 项测试（node:test，含端到端桥接模拟）
+npm install           # 仅 WebRTC e2e 需要（werift devDependency）
+npm test              # 全部测试（node:test，含端到端桥接 + WebRTC 协商）
+npm run test:webrtc   # 只跑 WebRTC SDP/ICE/DTLS/SRTP 端到端
 npm run stress        # 信令压测 + 状态通道压测
 npm run stress:signaling -- --rooms 1000 --ice 20 --churn 5000
 npm run stress:state -- --channels 20 --messages 500 --loss 0.2 --jitter 100
@@ -34,6 +40,8 @@ node scripts/stress-state.mjs --json > results/stress-state.json
 | `src/sim.mjs` | 种子 PRNG、虚拟时钟、损伤链路、延迟分位数统计 |
 | `src/channel.mjs` | `ReliableEndpoint` 可靠通道（序号 + 累积 ACK + **SACK** + 退避重传 + 去重 + 断线检出/重连/resume + 心跳）；`LatestStateSync` 版本化快照同步（latest-wins、离线合并）；`FallbackManager` 降级梯子 direct → relay → degraded 排队 |
 | `src/signaling.mjs` | `SignalingHub` 信令面模型：房间隔离、offer/answer/ICE 转发、跨房/未知 peer 拒绝、重连重加入、空房回收 |
+| `src/webrtc-sdp.mjs` | SDP/ICE 结构校验（零依赖）：JSEP 拓扑（video sendonly/recvonly + SCTP DC、BUNDLE、rtcp-mux、fingerprint/setup 互补、H264 首选与 packetization-mode=1）、RFC 8445 candidate 语法、Swift `preferringVideoCodec` 的 JS 移植 |
+| `src/webrtc-sim.mjs` | werift 真实栈模拟 host/guest：协商逻辑镜像 Swift `WebRTCSession`/`SignalingClient`（host offerer、撞车不礼貌、pending candidate、hello 能力位、unsupported 通知、媒体通时暂停 frame-chunk）与 PWA（礼貌回滚、pending ICE、降级）；帧处理直接 import 真实 `pwa/bridge-v2.mjs` |
 
 核心语义分工：**审批事件走可靠通道（恰好一次、有序、断线排队）；
 会话状态走快照同步（latest-wins、离线只留最新一份）**，两者不混用。
@@ -55,8 +63,29 @@ node scripts/stress-state.mjs --json > results/stress-state.json
   决定含重放拒绝、收 inject 回 injected 回执）与模拟 guest/PWA（redeem、
   进房间、收帧重组校验 JPEG 魔数、发 ack、发带 sessionId 的签名决定、
   发 injectText），全链路逐步断言；另钉 payload 上限（帧片 64KB / 其余
-  8KB）。这是本实验室唯一走真实 socket 的用例；TCC 授权与真手机扫码仍在
-  人工清单，不在此冒充完成。
+  8KB）。TCC 授权与真手机扫码仍在人工清单，不在此冒充完成。
+- `webrtc-e2e.test.mjs`（12 项，5 单测 + 7 e2e）：真实 signaling 房间 +
+  werift 双端真实 SDP/ICE/DTLS 1.2/SRTP/SCTP。覆盖 host-offer 主路径
+  （hello 能力位 → offer/answer/双向 trickle → ICE connected → H264 RTP
+  帧 seq/sessionId/PT/NAL 校验 → DataChannel XI 帧信封 + ack 回程 →
+  媒体通时 frame-chunk 暂停）、ICE restart（ufrag 轮换、媒体恢复）、
+  guest-offer 兜底、glare 撞车礼貌回滚、门控关（hello enabled=false →
+  degraded → webrtc-unsupported 只发一次 → 70KB frame-chunk 重组 + 信令
+  ack）、ICE 不可达（candidate 永不到达 → 媒体超时 degraded →
+  frame-chunk 接管）、畸形信令（坏 offer/坏 candidate/抢跑 answer 不
+  卡死后续协商）。**诚实边界**：host 是 werift 不是 Swift+libwebrtc，
+  guest 是 werift 不是浏览器 PWA，媒体是合成 H264 NAL/JPEG 魔数字节
+  不是真屏幕，ICE 只走 loopback host candidate（沙盒 UDP 全拦，实际
+  选中的是 ICE-TCP pair，协议从 getStats 断言不预设）——证明的是
+  信令信封 + 协商逻辑 + 传输栈互通，**不证明** libwebrtc/Safari
+  互通、NAT 穿透与真机画面。零中转口径保持：`iceServers: []` 且显式
+  关掉 werift 内置公共 STUN 兜底（`iceUseDefaultStunServer: false`，
+  不关它会自己去连 stun.l.google.com）。实验室还抓到两个栈行为差异：
+  werift 在 gathering 完成时就报 `iceConnectionState=completed`
+  （checking 之前），媒体连通判定必须以 DTLS 的
+  `connectionState=connected` 为准；werift ICE restart 的 ufrag/pwd
+  是 base64url（含 `-`/`_`），严格 RFC 8445 ice-char 校验会误杀真实
+  协商，`webrtc-sdp.mjs` 已放行并注明。
 
 ## 压测脚本（scripts/）
 

@@ -190,7 +190,9 @@ after(async () => {
 test('e2e bridge: pairing -> frame -> ack -> signed decision -> inject', async (t) => {
   await t.test('host creates pairing, joins room, peer absent', async () => {
     const r = await httpJson(base, 'POST', '/v1/pairings', {
-      body: { hostName: 'Mac', hostPublicKey: publicKeyB64() },
+      // v2.1 scope: full flow needs explicit grant (legacy default is view-only)
+      body: { hostName: 'Mac', hostPublicKey: publicKeyB64(),
+        guestScopes: ['view', 'approve', 'inject'] },
     });
     assert.equal(r.status, 201);
     pairing = r.json;

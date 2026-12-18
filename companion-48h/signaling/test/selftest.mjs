@@ -174,7 +174,8 @@ try {
 
   await check("create pairing returns one-time token + QR payload", async () => {
     const r = await httpJson(base, "POST", "/v1/pairings", {
-      body: { hostName: "Mac", hostPublicKey: HOST_KEY },
+      body: { hostName: "Mac", hostPublicKey: HOST_KEY,
+        guestScopes: ["view", "approve", "inject"] },
     });
     assert.equal(r.status, 201);
     pairing = r.json;
@@ -583,7 +584,7 @@ const secAddr = await sec.listen(0);
 const secBase = `http://127.0.0.1:${secAddr.port}`;
 try {
   const created = await httpJson(secBase, "POST", "/v1/pairings", {
-    body: { hostPublicKey: HOST_KEY },
+    body: { hostPublicKey: HOST_KEY, guestScopes: ["view", "approve", "inject"] },
   });
   const redeemedSec = await httpJson(
     secBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
@@ -635,6 +636,155 @@ try {
   sGuest.close();
 } finally {
   await sec.close();
+}
+
+// --- guest-token scopes (protocol v2.1) ---------------------------------------
+
+const denials = [];
+const scoped = createSignalingServer({
+  heartbeatMs: 60_000, sweepMs: 60_000,
+  onScopeDenied: (record) => denials.push(record),
+});
+const scopedAddr = await scoped.listen(0);
+const scopedBase = `http://127.0.0.1:${scopedAddr.port}`;
+async function scopedPair(grant, requested) {
+  const created = await httpJson(scopedBase, "POST", "/v1/pairings", {
+    body: { hostPublicKey: HOST_KEY, ...(grant ? { guestScopes: grant } : {}) },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const redeemedScoped = await httpJson(
+    scopedBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+    { body: { token: created.json.token, devicePublicKey: DEVICE_KEY,
+        ...(requested ? { requestedScopes: requested } : {}) } });
+  assert.equal(redeemedScoped.status, 200, JSON.stringify(redeemedScoped.json));
+  const sHost = await connectWs(scopedAddr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${created.json.hostToken}`);
+  const sGuest = await connectWs(scopedAddr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${redeemedScoped.json.guestToken}`);
+  await sGuest.waitFor((m) => m.type === "welcome", "scoped guest welcome");
+  return { created: created.json, redeemed: redeemedScoped.json, host: sHost, guest: sGuest };
+}
+try {
+  await check("legacy pairing without grant downgrades to view-only, redeem cannot escalate", async () => {
+    const { created, redeemed: r, host: h, guest: g } =
+      await scopedPair(null, ["view", "approve", "inject"]);
+    assert.deepEqual(created.guestScopes, ["view"]);
+    assert.equal(created.guestScopesSource, "legacy-minimal");
+    assert.deepEqual(JSON.parse(created.qrText).guestScopes, ["view"]);
+    assert.deepEqual(r.guestScopes, ["view"], "requested escalation must be intersected away");
+    const welcome = g.messages.find((m) => m.type === "welcome");
+    assert.deepEqual(welcome.guestScopes, ["view"]);
+
+    g.send({ v: 2, type: "control", kind: "injectText", id: "sc-inject",
+      payload: { text: "rm -rf", submit: true } });
+    const e1 = await g.waitFor((m) => m.type === "error" && m.id === "sc-inject", "inject denied");
+    assert.equal(e1.code, "forbidden_scope");
+    assert.deepEqual(e1.requiredScopes, ["inject"]);
+    assert.deepEqual(e1.grantedScopes, ["view"]);
+
+    g.send({ type: "status", kind: "approval-result", id: "sc-approve",
+      payload: { requestId: "r1", envelope: { payload: { kind: "approve" } } } });
+    const e2 = await g.waitFor((m) => m.type === "error" && m.id === "sc-approve", "approve denied");
+    assert.equal(e2.code, "forbidden_scope");
+
+    // Notice-wrapped injection cannot smuggle past the scope gate either.
+    g.send({ v: 2, type: "status", kind: "notice", id: "sc-wrap",
+      payload: { v: 2, type: "control", kind: "injectText", text: "stale" } });
+    const e3 = await g.waitFor((m) => m.type === "error" && m.id === "sc-wrap", "wrapped denied");
+    assert.equal(e3.code, "forbidden_scope");
+
+    // View traffic still flows, stamped with server-asserted scopes.
+    g.send({ v: 2, type: "control", kind: "listWindows", id: "sc-list", payload: {} });
+    const ctl = await h.waitFor((m) => m.type === "control" && m.id === "sc-list", "listWindows");
+    assert.deepEqual(ctl.guestScopes, ["view"]);
+
+    // Host cannot push approval cards to a view-only guest, frames are fine.
+    h.send({ type: "status", kind: "approval-request", id: "sc-card",
+      payload: { requestId: "r1", title: "Allow?" } });
+    const e4 = await h.waitFor((m) => m.type === "error" && m.id === "sc-card", "card denied");
+    assert.equal(e4.code, "forbidden_scope");
+    h.send({ type: "status", kind: "frame-chunk", id: "sc-frame",
+      payload: { seq: 1, index: 0, count: 1, data: "AAAA" } });
+    await g.waitFor((m) => m.kind === "frame-chunk" && m.id === "sc-frame", "frame flows");
+
+    // Audit trail: every denial recorded, no payload/token in the record.
+    assert.equal(denials.length, 4);
+    assert.ok(denials.every((d) => d.granted.join() === "view" && !("payload" in d)));
+    assert.equal(scoped.stats().scopeDenials, 4);
+    h.close(); g.close();
+  });
+
+  await check("approve-only guest: decisions flow, text-carrying answer and frames do not", async () => {
+    const { redeemed: r, host: h, guest: g } =
+      await scopedPair(["approve"], ["approve", "inject", "view"]);
+    assert.deepEqual(r.guestScopes, ["approve"]);
+
+    g.send({ type: "status", kind: "approval-result", id: "ap-ok",
+      payload: { requestId: "r1", envelope: { payload: { kind: "approve" } } } });
+    await h.waitFor((m) => m.kind === "approval-result" && m.id === "ap-ok", "decision flows");
+
+    // answer + text would inject on the host: needs inject on top of approve.
+    g.send({ type: "status", kind: "approval-result", id: "ap-text",
+      payload: { requestId: "r1",
+        envelope: { payload: { kind: "answer", text: "yes\n" } } } });
+    const e1 = await g.waitFor((m) => m.type === "error" && m.id === "ap-text", "answer-text denied");
+    assert.equal(e1.code, "forbidden_scope");
+    assert.deepEqual(e1.requiredScopes, ["approve", "inject"]);
+
+    g.send({ v: 2, type: "control", kind: "listWindows", id: "ap-list", payload: {} });
+    const e2 = await g.waitFor((m) => m.type === "error" && m.id === "ap-list", "list denied");
+    assert.equal(e2.code, "forbidden_scope");
+
+    h.send({ type: "status", kind: "approval-request", id: "ap-card",
+      payload: { requestId: "r2", title: "Allow?" } });
+    await g.waitFor((m) => m.kind === "approval-request" && m.id === "ap-card", "card flows");
+    h.send({ type: "status", kind: "frame-chunk", id: "ap-frame",
+      payload: { seq: 1, index: 0, count: 1, data: "AAAA" } });
+    const e3 = await h.waitFor((m) => m.type === "error" && m.id === "ap-frame", "frame denied");
+    assert.equal(e3.code, "forbidden_scope");
+    h.close(); g.close();
+  });
+
+  await check("guest self-restriction at redeem narrows a full grant", async () => {
+    const { redeemed: r, host: h, guest: g } =
+      await scopedPair(["view", "approve", "inject"], ["view"]);
+    assert.deepEqual(r.guestScopes, ["view"]);
+    assert.deepEqual(r.grantedGuestScopes, ["view", "approve", "inject"]);
+    g.send({ v: 2, type: "control", kind: "injectText", id: "sr-inject",
+      payload: { text: "x" } });
+    const e = await g.waitFor((m) => m.type === "error" && m.id === "sr-inject", "inject denied");
+    assert.equal(e.code, "forbidden_scope");
+    // Host poll reports the effective (narrowed) scopes for mac-host enforcement.
+    const poll = await httpJson(scopedBase, "GET", `/v1/pairings/${r.pairingId}`,
+      { token: (await httpJson(scopedBase, "POST", "/v1/pairings",
+          { body: { hostPublicKey: HOST_KEY } })).json.hostToken });
+    assert.equal(poll.status, 401, "another pairing's host token must not read this one");
+    h.close(); g.close();
+  });
+
+  await check("invalid scope grants are 400 and do not burn the pairing token", async () => {
+    const bad = await httpJson(scopedBase, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY, guestScopes: ["view", "root"] },
+    });
+    assert.equal(bad.status, 400);
+    const created = await httpJson(scopedBase, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY, guestScopes: "view approve" },
+    });
+    assert.equal(created.status, 201);
+    assert.deepEqual(created.json.guestScopes, ["view", "approve"]);
+    const badRedeem = await httpJson(
+      scopedBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+      { body: { token: created.json.token, devicePublicKey: DEVICE_KEY,
+          requestedScopes: ["everything"] } });
+    assert.equal(badRedeem.status, 400);
+    const goodRedeem = await httpJson(
+      scopedBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+      { body: { token: created.json.token, devicePublicKey: DEVICE_KEY } });
+    assert.equal(goodRedeem.status, 200, "token must survive the invalid redeem");
+    assert.deepEqual(goodRedeem.json.guestScopes, ["view", "approve"]);
+  });
+} finally {
+  await scoped.close();
 }
 
 console.log(`\nselftest passed: ${passed} checks`);

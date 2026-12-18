@@ -138,6 +138,7 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 - host → guest：窗口列表/状态/审批回执经 v2 信封转发；捕获帧拆 `frame-chunk`（`payload={seq,index,count,data:base64,…}`，单片原始 32KB、base64 后整消息 ≤48KB），最新帧优先、400ms 节流（房间服务 600 条/分钟限速），guest 不在场直接丢帧不排队。
 - SDP/ICE：WebRTC 未开启（默认）时收到回 `webrtc-unsupported` notice（每连接一次），PWA 据此立刻走帧流降级；开启时见下节「WebRTC 媒体轨」。
 - 出站形状与房间服务白名单对齐：帧 `frame/frame-chunk`、窗口/注入回执 `control/windows|injected`、审批 `status/approval-result`、其余状态 `status/state`、错误以 `status/notice` 承载 v2 error 信封（服务无 error type）；payload 内镜像 kind/type/sessionId，防 relay 剥顶层字段。旧版服务若以 `invalid_message/invalid_kind` 拒绝，自动切换白名单外层封装并按 id 重发被拒消息一次。
+- **guest scope（协议 v2.1，`GuestScopes.swift`）**：host 建配对授权 `view/approve/inject`，redeem 绑定 guest token；本机从 welcome/peer-joined/配对状态/信封盖章学授权（guest 载荷里的 scope 字段不信），入站 control/审批/ack/signal 与出站帧/窗口/审批卡双向查表，DataChannel 直连同样门禁。越权回 `forbidden_scope` 并日志留痕 `scope_denied …`；approve 无 inject 时带 text 的决定照记、文字不注入。授权未知（旧信令）降级 `view`，`--guest-scopes view,approve,inject` 可显式恢复/收窄（与服务端授权取交集）。本地 LAN token 直连不做 scope 门禁。
 
 ### 审批决定验签
 

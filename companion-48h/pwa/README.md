@@ -13,6 +13,7 @@
 | `app.js` | 配对解析、扫码、WebRTC、帧流降级、审批、状态模式、演示模式 |
 | `bridge-v2.mjs` | Bridge Protocol v2 纯逻辑：签名信封、frame-chunk 重组、二进制帧解析、统一 ack、Mixed Content 防护（无 DOM，Node 可测） |
 | `test-bridge-v2.mjs` | 上述逻辑自测，含与 `../approval/src/signing.mjs` 的签名互验 |
+| `test-signing-storage.mjs` | 私钥存储自测：不可导出 CryptoKey 存 IndexedDB、旧明文迁移清除 |
 | `manifest.webmanifest` | PWA 安装信息（standalone、192/512/maskable 图标） |
 | `sw.js` | 离线外壳缓存（不缓存令牌 URL 与任何业务数据） |
 | `icons/` | `icon.svg` + 192 / 512 / maskable PNG |
@@ -122,10 +123,14 @@ host 发来（查看端渲染）：
   与 `approval/src/signing.mjs` 一致，可被其 `verifyEnvelope` 直接验），
   `kid = deviceFingerprint` 前 16 位。
   优先 Ed25519：PWA 本机生成密钥对，公钥（SPKI DER、标准 base64）经 redeem 的
-  `devicePublicKey` 注册，host 从配对状态取公钥验签；私钥 PKCS8 存 localStorage
-  仅本机、绝不发送（「清除配对」一并清掉，下次配对重新生成身份）。
-  Ed25519 不可用时 HS256：密钥 = `SHA-256(UTF-8 配对二维码 token)` 原始字节
-  （host 创建配对时已知 token、guest 扫码已知；派生密钥存本机，token 本身不落盘）。
+  `devicePublicKey` 注册，host 从配对状态取公钥验签；私钥不可导出
+  （`extractable:false` CryptoKey 存 IndexedDB，协议 v2.1），绝不发送、
+  脚本也导不出来（「清除配对」一并删掉，下次配对重新生成身份；旧版
+  localStorage 明文 PKCS8 启动时自动迁移进 IndexedDB 并清除明文）。
+  Ed25519 不可用时 HS256 降级：密钥 = `SHA-256(UTF-8 配对二维码 token)` 原始字节
+  （host 创建配对时已知 token、guest 扫码已知；token 本身不落盘，派生密钥
+  是对称降级材料——安全上下文且 Ed 可用时只留内存不落盘，非安全上下文才
+  带 `downgrade` 标注存签名记录）。
   **非安全上下文降级**：局域网 HTTP 无 WebCrypto `subtle` 时，HS256 派生与签名
   走 bridge-v2.mjs 内纯 JS SHA-256/HMAC（clean-room 自研零依赖，标准向量已测，
   与服务端验签互通）；redeem 前先 `probeSigningCapability()` 探测并预派生，
@@ -145,12 +150,17 @@ host 发来（查看端渲染）：
   （房间降级时整包进 `notice` payload）；解码失败/旧帧不 ack。
 - **注入**：文字输入发 `control/injectText` 并带 `sessionId`（最近活跃会话，
   由状态/审批/hello 上报更新；审批决定永远用审批项自己的 `sessionId`）。
+- **guest scope（v2.1）**：配对授权 `view/approve/inject` 以 redeem/welcome
+  下发为准（旧服务端降级 `view`）；无 `approve` 审批按钮禁用、无 `inject`
+  文字与带 text 的回答发不出、无 `view` 不协商画面。服务端与 mac-host
+  还会再验，越权回 `forbidden_scope` 并留痕，改前端绕不过。
 - **Mixed Content**：页面 HTTPS 时禁止 `ws://`/`http://` 局域网直连（loopback 除外），
   连接前拦截并提示改用 mac-host 同源入口或 `wss://` 信令；同源模式默认连
   `location.host` 的 `/ws`（协议随页面）。
 
 自测：`node test-bridge-v2.mjs`（canonicalize 一致性、HS256/Ed25519 与 approval
-互验、chunk 重组/超时、二进制帧、ack 形状、Mixed Content）；
+互验、chunk 重组/超时、二进制帧、ack 形状、Mixed Content、guest scope 表）；
+`node test-signing-storage.mjs`（不可导出私钥 IndexedDB 存取、旧明文迁移清除）；
 `node test-webrtc-signaling.mjs`（真实信令房间跑 host offer / PWA answer /
 双向 ICE / ice-restart 形状，含 >8KB SDP 不被状态载荷上限误杀）。
 

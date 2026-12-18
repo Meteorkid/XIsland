@@ -31,6 +31,7 @@ npm test
 | `PUBLIC_BASE_URL` | 无 | 设置后写入二维码载荷的 `server` 字段，如 `https://signal.example.com` |
 | `CORS_ORIGIN` | `*` | HTTP CORS 来源；生产建议收紧到 PWA 域名 |
 | `TRUST_PROXY` | 关 | `=1` 时用 `X-Forwarded-For` 首个 IP 做限流键（仅在可信反代后开启） |
+| `LEGACY_GUEST_SCOPES` | `view` | 旧 host 建配对未带 `guestScopes` 时的默认授权（协议 v2.1 最小权限降级）；放宽属显式 opt-in |
 
 生产部署请置于 HTTPS/WSS 反向代理之后：`hostToken` / `guestToken` 是房间凭证，明文 HTTP 下会被窃听。服务本身不打日志记录任何令牌。
 
@@ -71,12 +72,14 @@ Mac (host)                    信令服务                     手机 (guest)
 | 方法与路径 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `GET /healthz`（别名 `/readyz`） | 无 | `{ok, uptimeSec, rooms, connections, pairingsPending}` |
-| `POST /v1/pairings` | 无（限流） | body `{hostName?, hostPublicKey}` → `201 {pairingId, roomId, token, hostToken, expiresAt, qrPayload, qrText, wsPath}` |
-| `POST /v1/pairings/:id/redeem` | 一次性 `token`（body） | body `{token, deviceName?, devicePublicKey}` → `200 {pairingId, roomId, guestToken, host, device, sessionExpiresAt, wsPath}` |
+| `POST /v1/pairings` | 无（限流） | body `{hostName?, hostPublicKey, guestScopes?}` → `201 {pairingId, roomId, token, hostToken, expiresAt, guestScopes, guestScopesSource, qrPayload, qrText, wsPath}`；`guestScopes` 为 `view/approve/inject` 子集，缺省降级 `view` |
+| `POST /v1/pairings/:id/redeem` | 一次性 `token`（body） | body `{token, deviceName?, devicePublicKey, requestedScopes?}` → `200 {pairingId, roomId, guestToken, guestScopes, grantedGuestScopes, host, device, sessionExpiresAt, wsPath}`；有效 scope = 授权 ∩ 请求，永不放大 |
 | `GET /v1/pairings/:id` | `Bearer hostToken` | 轮询状态：`pending / redeemed / expired / cancelled`，含双方公钥与指纹 |
 | `DELETE /v1/pairings/:id` | `Bearer hostToken` | 取消配对并关闭房间 |
 
-二维码载荷 `qrText` 是 JSON 字符串：`{v:1, type:"x-island-pairing", pairingId, token, expiresAt, redeemPath, server?}`。host 直接渲染 `qrText` 即可；guest 扫码后拼 `server`（或预置的服务地址）+ `redeemPath` 兑换。
+二维码载荷 `qrText` 是 JSON 字符串：`{v:1, type:"x-island-pairing", pairingId, token, expiresAt, redeemPath, guestScopes, server?}`（`guestScopes` 只是给 guest UI 的副本，服务端授权为准）。
+
+**guest scope（协议 v2.1）**：`view`=看画面/窗口/采集，`approve`=收审批卡+签决定（带 text 的 answer/modify 还需 `inject`），`inject`=文字注入。转发双向查表，越权回 `forbidden_scope`（带 `requiredScopes/grantedScopes`）并写结构化审计日志（无令牌/载荷）；guest 转发信封顶层盖章服务端断言的 `guestScopes` 供 mac-host 二次校验。详见 `../docs/bridge-protocol-v2.md` §八。host 直接渲染 `qrText` 即可；guest 扫码后拼 `server`（或预置的服务地址）+ `redeemPath` 兑换。
 
 错误统一为 `{error:{code, message}}`。请求体上限 16 KB。
 

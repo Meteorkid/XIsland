@@ -51,6 +51,54 @@ final class SignalingClient: NSObject {
     private var reconnectAttempt = 0
     private var legacyWrap = false
     private var webrtcNoticeSent = false
+    private var scopeFrameNoticeSent = false
+    /// Guest scope grant reported by the signaling server (welcome /
+    /// peer-joined / pairing status / server-stamped relay envelope).
+    /// Nil until known; effectiveGuestScopes downgrades unknown to
+    /// view-only (protocol v2.1 legacy rule).
+    private var serverGuestScopes: GuestScopes?
+
+    /// Scopes enforced for this room's guest: server grant intersected
+    /// with the operator --guest-scopes cap; cap alone restores scopes
+    /// against a pre-v2.1 server; neither known = view-only.
+    var effectiveGuestScopes: GuestScopes {
+        switch (serverGuestScopes, config.guestScopeCap) {
+        case let (server?, cap?): return server.intersection(cap)
+        case let (server?, nil): return server
+        case let (nil, cap?): return cap
+        case (nil, nil): return .legacyMinimal
+        }
+    }
+
+    /// Record a server-reported grant. Only ever called with objects
+    /// that came from the signaling server itself (welcome, peer-joined,
+    /// pairing status, or the outermost relay envelope whose
+    /// guestScopes stamp the server overwrites) — never with
+    /// guest-controlled payload, where the field could be forged.
+    private func noteGuestScopes(from object: [String: Any]) {
+        guard let parsed = GuestScopes.parse(wire: object["guestScopes"]) else { return }
+        if serverGuestScopes != parsed {
+            serverGuestScopes = parsed
+            Self.log("guest scopes: \(effectiveGuestScopes.description) "
+                     + "(server grant \(parsed.description))")
+        }
+    }
+
+    /// Scope gate with audit trail: denial is logged (action + required
+    /// + granted, never payload/token) and answered with
+    /// forbidden_scope so the guest UI can explain, not silently dropped.
+    private func scopeAllowed(_ required: GuestScopes, action: String,
+                              sessionId: String?) -> Bool {
+        let granted = effectiveGuestScopes
+        if granted.isSuperset(of: required) { return true }
+        Self.log("scope_denied action=\(action) "
+                 + "required=\(required.description) granted=\(granted.description)")
+        sendError(code: "forbidden_scope",
+                  message: "\(action) requires guest scope \(required.description) "
+                      + "(granted: \(granted.description))",
+                  sessionId: sessionId)
+        return false
+    }
     private var lastFrameSentAt: Date?
     private var pendingChunkSends = 0
     private var recentOutbound: [String: [String: Any]] = [:]
@@ -154,7 +202,10 @@ final class SignalingClient: NSObject {
             Self.log("dropping room-lifecycle type \(type) from DataChannel")
             return
         }
-        route(object)
+        // DataChannel traffic is guest-controlled end to end: a
+        // guestScopes field here is a claim, not a server stamp, and
+        // must never widen the grant (see noteGuestScopes).
+        route(object, transport: .dataChannel)
     }
 
     // MARK: Lifecycle
@@ -165,6 +216,13 @@ final class SignalingClient: NSObject {
             guard self.config.signalingEnabled else {
                 Self.log("signaling not configured; bridge disabled")
                 return
+            }
+            if let cap = self.config.guestScopeCap {
+                Self.log("guest scope cap from --guest-scopes: \(cap.description) "
+                         + "(intersects with the signaling grant)")
+            } else {
+                Self.log("guest scopes from signaling grant; unknown grant "
+                         + "downgrades to \(GuestScopes.legacyMinimal.description)")
             }
             self.core.register(self)
             if let webrtc = self.webrtc {
@@ -380,19 +438,34 @@ extension SignalingClient: URLSessionWebSocketDelegate {
 // MARK: - Inbound routing (guest -> host)
 
 extension SignalingClient {
+    /// Which wire a guest message arrived on. Only the room relay
+    /// carries a server-asserted guestScopes stamp; DataChannel
+    /// messages are guest-controlled and their scope fields are ignored.
+    enum Transport {
+        case room
+        case dataChannel
+    }
+
     private func handleIncoming(_ data: Data) {
         guard let object = (try? JSONSerialization.jsonObject(with: data))
                 as? [String: Any] else {
             Self.log("dropping non-JSON signaling message")
             return
         }
-        route(object)
+        route(object, transport: .room)
     }
 
-    private func route(_ object: [String: Any]) {
+    private func route(_ object: [String: Any], transport: Transport,
+                       outermost: Bool = true) {
         let type = object["type"] as? String ?? ""
         let kind = object["kind"] as? String ?? ""
         let payload = object["payload"] as? [String: Any]
+        // Server-asserted scope stamp: outermost room envelope only.
+        // A wrapped v2 payload is guest-controlled; its guestScopes
+        // field (if any) is forged by construction and ignored.
+        if transport == .room && outermost {
+            noteGuestScopes(from: object)
+        }
 
         switch type {
         case "welcome":
@@ -405,7 +478,11 @@ extension SignalingClient {
             if peerPresent {
                 core.sendHello(to: self)
                 core.replayPendingApprovals(to: self)
-                webrtc?.startAsOfferer()
+                // No view scope, no media offer: an approve-only guest
+                // gets approval cards over the room, never the screen.
+                if effectiveGuestScopes.contains(.view) {
+                    webrtc?.startAsOfferer()
+                }
             }
             return
         case "peer-joined":
@@ -415,7 +492,9 @@ extension SignalingClient {
             fetchPairingStatus()
             core.sendHello(to: self)
             core.replayPendingApprovals(to: self)
-            webrtc?.startAsOfferer()
+            if effectiveGuestScopes.contains(.view) {
+                webrtc?.startAsOfferer()
+            }
             return
         case "peer-left":
             peerPresent = false
@@ -431,13 +510,18 @@ extension SignalingClient {
             // Frame ack (v2 or legacy) drives RTT adaptation; the room
             // service's delivery ack {delivered,queued,id} has no seq
             // and is not a frame ack.
-            if let seq = Self.ackSeq(from: object) {
+            if let seq = Self.ackSeq(from: object),
+               scopeAllowed(.view, action: "ack/frame",
+                            sessionId: object["sessionId"] as? String) {
                 core.handle(ClientMessage(type: "ack", seq: seq), from: self)
             }
             return
         case "signal":
             if let payload = payload, (payload["v"] as? NSNumber)?.intValue == 2 {
-                route(payload) // wrapped v2 envelope
+                route(payload, transport: transport, outermost: false) // wrapped v2 envelope
+            } else if !scopeAllowed(.view, action: "signal/\(kind)",
+                                    sessionId: object["sessionId"] as? String) {
+                return
             } else if let webrtc = webrtc, WebRTCSignal.kinds.contains(kind) {
                 webrtc.handleSignal(kind: kind, payload: payload ?? [:])
             } else {
@@ -447,7 +531,7 @@ extension SignalingClient {
         case "status":
             if let payload = payload {
                 if (payload["v"] as? NSNumber)?.intValue == 2 {
-                    route(payload)
+                    route(payload, transport: transport, outermost: false)
                 } else if kind == "approval-result" {
                     handleApprovalPayload(payload,
                                           outerSessionId: object["sessionId"] as? String)
@@ -486,7 +570,11 @@ extension SignalingClient {
                 routeAppMessage(object)
             } else if let data = JSONWire.encodeObject(object),
                       let message = JSONWire.decodeControlMessage(data) {
-                core.handle(message, from: self)
+                if scopeAllowed(GuestScopes.required(forControlKind: message.type),
+                                action: "control/\(message.type)",
+                                sessionId: object["sessionId"] as? String) {
+                    core.handle(message, from: self)
+                }
             } else {
                 sendError(code: "unknown_message",
                           message: "unrecognized signaling message type: \(type)",
@@ -532,6 +620,10 @@ extension SignalingClient {
     /// Register device public key / fingerprint when a message carries
     /// them (welcome may grow a device field; pairing status has it now).
     private func registerDevice(from object: [String: Any]) {
+        // Scope grant rides the same server objects (welcome /
+        // peer-joined / pairing status); record it even when no
+        // approval key provider is configured.
+        noteGuestScopes(from: object)
         guard let provider = pairingKeyProvider,
               let device = object["device"] as? [String: Any] else { return }
         let registered = provider.registerDevice(
@@ -609,8 +701,14 @@ extension SignalingClient {
 
     /// Guest control kinds from bridge-protocol-v2 §四 plus the PWA's
     /// app-level kinds. Unknown kinds get an error, never silent drops.
+    /// Scope gate first (v2.1): view for window/capture/hello kinds,
+    /// inject for text kinds, inject for anything unrecognized.
     private func handleControl(kind: String, payload: [String: Any],
                                sessionId: String?) {
+        guard scopeAllowed(GuestScopes.required(forControlKind: kind),
+                           action: "control/\(kind)", sessionId: sessionId) else {
+            return
+        }
         switch kind {
         case "hello", "request-status":
             core.sendHello(to: self)
@@ -701,6 +799,16 @@ extension SignalingClient {
         let envelope = (payload["envelope"] as? [String: Any])
             ?? (payload["decisionEnvelope"] as? [String: Any])
             ?? payload
+        // Scope gate before signature work (v2.1): a guest without
+        // approve cannot decide at all, and denying here does not burn
+        // the decision nonce. Text-carrying decisions additionally
+        // need inject for the injection side effect (handled below:
+        // the decision is recorded, the text is not typed).
+        guard scopeAllowed(.approve, action: "approval-decision",
+                           sessionId: outerSessionId
+                               ?? (payload["sessionId"] as? String)) else {
+            return
+        }
         guard envelope["sig"] is String, envelope["alg"] is String else {
             sendError(code: "approval_unsigned",
                       message: "approval decision must carry a signed envelope",
@@ -718,7 +826,19 @@ extension SignalingClient {
                                expectedSessionId: outerSessionId) {
         case .success(let decision):
             Self.log("verified approval decision \(decision.kind) for request \(decision.requestId)")
-            core.applyApprovalDecision(decision, from: self)
+            let decisionText = (decision.payload["text"] as? String)
+                ?? ((decision.payload["params"] as? [String: Any])?["text"] as? String)
+            let required = GuestScopes.required(forDecisionKind: decision.kind,
+                                                text: decisionText)
+            let allowTextInjection = effectiveGuestScopes.isSuperset(of: required)
+            if !allowTextInjection {
+                Self.log("scope_denied action=approval-decision-text "
+                         + "required=\(required.description) "
+                         + "granted=\(effectiveGuestScopes.description) "
+                         + "(decision recorded, text not injected)")
+            }
+            core.applyApprovalDecision(decision, from: self,
+                                       allowTextInjection: allowTextInjection)
         case .failure(let error):
             Self.log("rejected approval decision: \(error.description)")
             let inner = envelope["payload"] as? [String: Any]
@@ -738,6 +858,21 @@ extension SignalingClient: ClientSink {
     func sendText(_ data: Data) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            guard let object = (try? JSONSerialization.jsonObject(with: data))
+                    as? [String: Any] else { return }
+            let legacyKind = (object["kind"] as? String)
+                ?? (object["type"] as? String) ?? "notice"
+            // Outbound scope gate (v2.1), before either transport:
+            // frames/windows need view, approval cards need approve,
+            // inject receipts need inject. The signaling relay checks
+            // the same table; this copy covers the DataChannel path.
+            if let required = GuestScopes.requiredToReceive(kind: legacyKind),
+               !self.effectiveGuestScopes.isSuperset(of: required) {
+                Self.log("scope_denied action=send/\(legacyKind) "
+                         + "required=\(required.description) "
+                         + "granted=\(self.effectiveGuestScopes.description)")
+                return
+            }
             // Direct path first: when the DataChannel is open, app
             // messages (hello/windows/approval/stats) ride it as the
             // native v2 object the PWA already parses there. The
@@ -748,10 +883,6 @@ extension SignalingClient: ClientSink {
                 return
             }
             guard self.connected, self.peerPresent else { return }
-            guard let object = (try? JSONSerialization.jsonObject(with: data))
-                    as? [String: Any] else { return }
-            let legacyKind = (object["kind"] as? String)
-                ?? (object["type"] as? String) ?? "notice"
             var payload = (object["payload"] as? [String: Any]) ?? object
             // Payload mirrors kind/type/sessionId: receivers route on
             // payload.kind, and the relay may strip top-level fields.
@@ -789,6 +920,16 @@ extension SignalingClient: ClientSink {
     func sendBinary(_ data: Data) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            // Frames are view-scope traffic on every transport
+            // (video track, DataChannel binary, frame-chunk relay).
+            guard self.effectiveGuestScopes.contains(.view) else {
+                if !self.scopeFrameNoticeSent {
+                    self.scopeFrameNoticeSent = true
+                    Self.log("scope_denied action=send/frame required=view "
+                             + "granted=\(self.effectiveGuestScopes.description)")
+                }
+                return
+            }
             if let webrtc = self.webrtc {
                 // Video track is carrying the picture: relaying JPEG
                 // chunks as well would double the bandwidth for a
@@ -893,6 +1034,15 @@ extension SignalingClient: ClientSink {
         ]
         if let requestId = requestId { payload["requestId"] = requestId }
         if let sessionId = sessionId { payload["sessionId"] = sessionId }
+        // Direct path first (same as sendText): a scope denial for a
+        // DataChannel command must reach the guest even if the room
+        // socket is momentarily down.
+        if let webrtc = webrtc, webrtc.isDataChannelOpen,
+           let data = JSONWire.encodeObject(payload),
+           let text = String(data: data, encoding: .utf8),
+           webrtc.sendDataChannelText(text) {
+            return
+        }
         sendEnvelope(Self.envelope(type: "status", kind: "notice",
                                    sessionId: sessionId, payload: payload))
     }

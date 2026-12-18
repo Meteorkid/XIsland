@@ -1,0 +1,315 @@
+{
+  "kind": "jpeg-decode-proxy",
+  "caveats": [
+    "PIL/libjpeg on sandbox CPU; phone browser decode+paint not measured",
+    "synthetic content denser than a real editor window (frame bytes biased large)"
+  ],
+  "rows": {
+    "code 840x664 q=0.5": {
+      "jpegBytes": 67662,
+      "encode": {
+        "count": 40,
+        "meanMs": 5.806,
+        "p50Ms": 2.26,
+        "p95Ms": 10.027,
+        "maxMs": 71.929
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 6.642,
+        "p50Ms": 2.111,
+        "p95Ms": 56.276,
+        "maxMs": 64.266
+      }
+    },
+    "code 840x664 q=0.62": {
+      "jpegBytes": 73437,
+      "encode": {
+        "count": 40,
+        "meanMs": 6.813,
+        "p50Ms": 2.313,
+        "p95Ms": 54.484,
+        "maxMs": 66.365
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 5.149,
+        "p50Ms": 2.215,
+        "p95Ms": 5.788,
+        "maxMs": 58.28
+      }
+    },
+    "code 840x664 q=0.75": {
+      "jpegBytes": 84118,
+      "encode": {
+        "count": 40,
+        "meanMs": 7.279,
+        "p50Ms": 2.322,
+        "p95Ms": 62.434,
+        "maxMs": 65.367
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 5.542,
+        "p50Ms": 2.333,
+        "p95Ms": 3.267,
+        "maxMs": 66.393
+      }
+    },
+    "code 1280x800 q=0.5": {
+      "jpegBytes": 74685,
+      "encode": {
+        "count": 40,
+        "meanMs": 17.77,
+        "p50Ms": 4.893,
+        "p95Ms": 67.153,
+        "maxMs": 76.391
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 9.654,
+        "p50Ms": 4.24,
+        "p95Ms": 64.034,
+        "maxMs": 68.433
+      }
+    },
+    "code 1280x800 q=0.62": {
+      "jpegBytes": 80407,
+      "encode": {
+        "count": 40,
+        "meanMs": 12.779,
+        "p50Ms": 5.065,
+        "p95Ms": 61.897,
+        "maxMs": 71.208
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 14.693,
+        "p50Ms": 4.737,
+        "p95Ms": 64.721,
+        "maxMs": 77.128
+      }
+    },
+    "code 1280x800 q=0.75": {
+      "jpegBytes": 91360,
+      "encode": {
+        "count": 40,
+        "meanMs": 9.435,
+        "p50Ms": 4.116,
+        "p95Ms": 60.364,
+        "maxMs": 72.318
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 13.201,
+        "p50Ms": 3.653,
+        "p95Ms": 62.377,
+        "maxMs": 76.197
+      }
+    },
+    "code 1440x900 q=0.5": {
+      "jpegBytes": 82296,
+      "encode": {
+        "count": 40,
+        "meanMs": 14.526,
+        "p50Ms": 4.627,
+        "p95Ms": 68.064,
+        "maxMs": 78.163
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 10.98,
+        "p50Ms": 3.795,
+        "p95Ms": 59.922,
+        "maxMs": 67.726
+      }
+    },
+    "code 1440x900 q=0.62": {
+      "jpegBytes": 88095,
+      "encode": {
+        "count": 40,
+        "meanMs": 13.365,
+        "p50Ms": 5.226,
+        "p95Ms": 60.835,
+        "maxMs": 66.288
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 11.856,
+        "p50Ms": 4.242,
+        "p95Ms": 61.709,
+        "maxMs": 65.968
+      }
+    },
+    "code 1440x900 q=0.75": {
+      "jpegBytes": 99352,
+      "encode": {
+        "count": 40,
+        "meanMs": 10.011,
+        "p50Ms": 4.627,
+        "p95Ms": 65.918,
+        "maxMs": 68.06
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 14.648,
+        "p50Ms": 3.819,
+        "p95Ms": 64.099,
+        "maxMs": 64.921
+      }
+    },
+    "photo 840x664 q=0.5": {
+      "jpegBytes": 51901,
+      "encode": {
+        "count": 40,
+        "meanMs": 6.866,
+        "p50Ms": 2.921,
+        "p95Ms": 13.423,
+        "maxMs": 61.507
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 10.679,
+        "p50Ms": 3.127,
+        "p95Ms": 60.248,
+        "maxMs": 63.939
+      }
+    },
+    "photo 840x664 q=0.62": {
+      "jpegBytes": 61207,
+      "encode": {
+        "count": 40,
+        "meanMs": 10.834,
+        "p50Ms": 3.368,
+        "p95Ms": 56.282,
+        "maxMs": 66.941
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 9.07,
+        "p50Ms": 4.004,
+        "p95Ms": 63.366,
+        "maxMs": 66.296
+      }
+    },
+    "photo 840x664 q=0.75": {
+      "jpegBytes": 78111,
+      "encode": {
+        "count": 40,
+        "meanMs": 13.195,
+        "p50Ms": 6.303,
+        "p95Ms": 51.583,
+        "maxMs": 77.504
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 18.946,
+        "p50Ms": 6.924,
+        "p95Ms": 65.646,
+        "maxMs": 89.618
+      }
+    },
+    "photo 1280x800 q=0.5": {
+      "jpegBytes": 76190,
+      "encode": {
+        "count": 40,
+        "meanMs": 7.92,
+        "p50Ms": 4.684,
+        "p95Ms": 10.361,
+        "maxMs": 64.283
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 17.056,
+        "p50Ms": 4.943,
+        "p95Ms": 67.409,
+        "maxMs": 76.592
+      }
+    },
+    "photo 1280x800 q=0.62": {
+      "jpegBytes": 89103,
+      "encode": {
+        "count": 40,
+        "meanMs": 16.499,
+        "p50Ms": 5.599,
+        "p95Ms": 66.797,
+        "maxMs": 71.905
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 13.501,
+        "p50Ms": 5.147,
+        "p95Ms": 60.112,
+        "maxMs": 67.897
+      }
+    },
+    "photo 1280x800 q=0.75": {
+      "jpegBytes": 114063,
+      "encode": {
+        "count": 40,
+        "meanMs": 10.045,
+        "p50Ms": 4.963,
+        "p95Ms": 62.777,
+        "maxMs": 73.687
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 17.268,
+        "p50Ms": 5.435,
+        "p95Ms": 65.061,
+        "maxMs": 67.638
+      }
+    },
+    "photo 1440x900 q=0.5": {
+      "jpegBytes": 87649,
+      "encode": {
+        "count": 40,
+        "meanMs": 13.05,
+        "p50Ms": 5.514,
+        "p95Ms": 62.714,
+        "maxMs": 66.658
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 14.329,
+        "p50Ms": 5.977,
+        "p95Ms": 59.873,
+        "maxMs": 63.776
+      }
+    },
+    "photo 1440x900 q=0.62": {
+      "jpegBytes": 102228,
+      "encode": {
+        "count": 40,
+        "meanMs": 16.409,
+        "p50Ms": 5.972,
+        "p95Ms": 68.65,
+        "maxMs": 70.302
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 13.731,
+        "p50Ms": 5.544,
+        "p95Ms": 66.229,
+        "maxMs": 74.157
+      }
+    },
+    "photo 1440x900 q=0.75": {
+      "jpegBytes": 131308,
+      "encode": {
+        "count": 40,
+        "meanMs": 18.185,
+        "p50Ms": 6.091,
+        "p95Ms": 68.514,
+        "maxMs": 89.09
+      },
+      "decode": {
+        "count": 40,
+        "meanMs": 19.893,
+        "p50Ms": 6.372,
+        "p95Ms": 70.968,
+        "maxMs": 90.41
+      }
+    }
+  }
+}

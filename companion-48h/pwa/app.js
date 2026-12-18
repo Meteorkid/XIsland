@@ -11,6 +11,11 @@ import {
   b64Encode, b64urlEncode, b64DecodeToBytes,
   FrameChunkReassembler, parseBinaryFrame,
   buildFrameAck, mixedContentGuard, MIXED_CONTENT_HINT, sameOriginWsUrl,
+  normalizeGuestScopes, hasGuestScope, requiredScopesForDecision,
+  describeGuestScopes, GUEST_SCOPE_LABELS, LEGACY_GUEST_SCOPES,
+  makeHs256Record, readHs256KeyB64url, stripLegacySigningSecrets,
+  createSigningKeyStore, loadStoredEd25519Identity,
+  migrateLegacySigningIdentity,
 } from './bridge-v2.mjs';
 import { PathSelector, classifyCandidate, DEFAULT_STUN_SERVERS, PATH_LABELS as PROBE_LABELS } from './path-probe.mjs';
 
@@ -33,7 +38,9 @@ const els = {
 };
 
 const LS_KEY = 'xisland-pwa-pairing-v1';
-// 签名身份仅存本机：Ed25519 私钥 PKCS8 / HS256 派生密钥，绝不发送
+// 签名材料仅存本机，绝不发送（协议 v2.1）：Ed25519 私钥是不可导出
+// CryptoKey，存 IndexedDB；这里只放 HS256 降级记录（带 downgrade
+// 标注，且仅在确需降级时写）。旧版明文 PKCS8 在启动时迁移并清除。
 const LS_SIGNING = 'xisland-pwa-signing-v1';
 const PATH_LABELS = PROBE_LABELS; // lan/ipv6/stun/relay-chunk/state，只露类型+RTT
 const pathSelector = new PathSelector(); // 首帧优先：state 起步，分片先出帧，直连通了再切
@@ -51,6 +58,11 @@ const S = {
   room: '', token: '', signal: '', iceServers: null,
   // companion-48h/signaling 约定：一次性令牌兑换 guestToken 后进 WS 房间
   pairingId: '', server: '', redeemPath: '', guestToken: '', wsPath: '',
+  // guest token scope（v2.1）：null=本地直连不限；数组=房间配对授权
+  // （view/approve/inject），redeem/welcome 以服务端下发为准，
+  // 旧服务端无此字段时降级 ['view']。UI 与发送双重门禁，服务端与
+  // mac-host 还会再验一遍，改这里骗不过它们。
+  guestScopes: null,
   signalingMode: 'generic', // 'room' = signaling 服务约定；'generic' = 通用 join 房间兜底
   deviceFingerprint: '', hostFingerprint: '',
   // 本次配对注册的签名方式：'EdDSA'（公钥已随 redeem 注册）| 'HS256'（配对 token 派生）
@@ -172,6 +184,7 @@ function normalizePairing(j) {
     deviceFingerprint: String(j.deviceFingerprint || '').trim(),
     signingAlg: String(j.signingAlg || '').trim(),
     hs256KeyB64url: String(j.hs256KeyB64url || '').trim(),
+    guestScopes: Array.isArray(j.guestScopes) ? j.guestScopes : undefined,
   };
   if (Array.isArray(j.iceServers)) out.iceServers = j.iceServers;
   return out;
@@ -189,6 +202,9 @@ function applyPairing(p) {
   if (p.deviceFingerprint) S.deviceFingerprint = p.deviceFingerprint;
   if (p.signingAlg) S.signingAlg = p.signingAlg;
   if (p.hs256KeyB64url) S.hs256KeyB64url = p.hs256KeyB64url;
+  if (Array.isArray(p.guestScopes)) {
+    S.guestScopes = normalizeGuestScopes(p.guestScopes) || [...LEGACY_GUEST_SCOPES];
+  }
   if (p.iceServers) S.iceServers = p.iceServers;
   return Boolean(p.room || p.token || p.pairingId);
 }
@@ -203,7 +219,10 @@ function savePairing() {
       server: S.server, guestToken: S.guestToken, wsPath: S.wsPath,
       // 指纹不是密钥，存下来保证重连后签名 kid 不变（kid=指纹前 16 位）
       deviceFingerprint: S.deviceFingerprint,
-      signingAlg: S.signingAlg, hs256KeyB64url: S.hs256KeyB64url,
+      signingAlg: S.signingAlg,
+      // HS256 降级密钥不再进配对记录（最小暴露）：只在确需降级时
+      // 带标注存签名记录，见 redeemPairing。scope 不是密钥，可存。
+      ...(Array.isArray(S.guestScopes) ? { guestScopes: S.guestScopes } : {}),
     }));
   } catch { /* 私密模式下忽略 */ }
 }
@@ -212,6 +231,23 @@ function loadSavedPairing() {
     const raw = localStorage.getItem(LS_KEY);
     if (!raw) return false;
     const p = JSON.parse(raw);
+    // 旧版把 HS256 派生密钥明文存在配对记录里：搬到带降级标注的
+    // 签名记录，并把配对记录重写干净（私钥字段同理，一并剔除）。
+    if (p.hs256KeyB64url || p.edPrivatePkcs8) {
+      if (p.hs256KeyB64url && !S.hs256KeyB64url) S.hs256KeyB64url = p.hs256KeyB64url;
+      try {
+        const saved = readSigningRecord() || {};
+        if (p.hs256KeyB64url && !readHs256KeyB64url(saved)) {
+          saved.hs256 = makeHs256Record(p.hs256KeyB64url);
+          // 已存配对即勾过记住：直接写 local，不走 signingStorage()
+          // （此时复选框还没恢复勾选，会误写 session 并删 local 记录）
+          localStorage.setItem(LS_SIGNING,
+            JSON.stringify(stripLegacySigningSecrets(saved)));
+        }
+        const { hs256KeyB64url, edPrivatePkcs8, edPublicSpki, ...clean } = p;
+        localStorage.setItem(LS_KEY, JSON.stringify(clean));
+      } catch { /* 清理尽力而为 */ }
+    }
     if (applyPairing(p)) { els.inRemember.checked = true; return true; }
   } catch { /* ignore */ }
   return false;
@@ -319,6 +355,16 @@ function sendFrameAck(meta) {
   return sendV2(ack, 'notice', ack);
 }
 async function sendApprovalDecision(approval, kind, extra = {}) {
+  // scope 门禁（v2.1）：approve 必备，带 text 的 answer/modify 还要
+  // inject。本地直连 guestScopes=null 不限；房间配对按授权拦截，
+  // 服务端与 mac-host 还会再验，这里只是不让用户白点。
+  for (const scope of requiredScopesForDecision(kind, extra)) {
+    if (!hasGuestScope(S.guestScopes, scope)) {
+      throw new Error('这次配对没有「' + (GUEST_SCOPE_LABELS[scope] || scope)
+        + '」权限（当前：' + describeGuestScopes(S.guestScopes)
+        + '），在 Mac 上重新配对并授权后再试');
+    }
+  }
   // payload 原样回传 requestId/sessionId，决定不得落到别的会话
   const payload = {
     requestId: approval.requestId,
@@ -335,8 +381,10 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
   // 新生成的身份没注册过，签了 host 也验不过——直接提示重新配对。
   // 非安全上下文（局域网 HTTP）无 WebCrypto：Ed 私钥在手也签不了，
   // 自动落 HS256（纯 JS，host 侧 HS256 路径始终可用）。
+  // HS256 降级密钥：内存优先，其次带标注的签名记录（旧扁平字段兼容读）
+  if (!S.hs256KeyB64url) S.hs256KeyB64url = readHs256KeyB64url(readSigningRecord());
   const hs256KeyBytes = S.hs256KeyB64url ? b64DecodeToBytes(S.hs256KeyB64url) : undefined;
-  const useEd = S.signingAlg === 'EdDSA' && identity
+  const useEd = S.signingAlg === 'EdDSA' && identity && identity.privateKey
     && (identity.fromStorage || identity.registered)
     && Boolean(globalThis.crypto?.subtle);
   if (S.signingAlg === 'EdDSA' && !useEd && !hs256KeyBytes && !S.token) {
@@ -348,7 +396,8 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
   const { envelope } = await signDecisionEnvelope(payload, {
     deviceFingerprint: S.deviceFingerprint,
     forceAlg: useEd ? 'EdDSA' : 'HS256',
-    ed25519PrivatePkcs8: useEd ? identity.privatePkcs8 : undefined,
+    // 不可导出 CryptoKey 直接签名，私钥字节从不出现在 JS 里
+    ed25519PrivateKey: useEd ? identity.privateKey : undefined,
     hs256KeyBytes,
     pairingToken: S.token || undefined,
   });
@@ -368,6 +417,11 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
   return sendV2(msg, 'approval-result', roomPayload);
 }
 function sendInjectText(text) {
+  if (!hasGuestScope(S.guestScopes, 'inject')) {
+    toast('这次配对没有「注入」权限（当前：' + describeGuestScopes(S.guestScopes)
+      + '），在 Mac 上重新配对并授权后再发', 4500);
+    return '';
+  }
   const sessionId = S.activeSessionId || undefined;
   const msg = {
     v: 2, type: 'control', kind: 'injectText', id: uid('inject'),
@@ -381,44 +435,69 @@ function sendInjectText(text) {
 }
 
 /* ---------- 连接主流程 ---------- */
-/* 签名身份：Ed25519 密钥对本机生成，私钥 PKCS8 存 localStorage 仅本机；
-   公钥 SPKI 经 redeem 的 devicePublicKey 注册，host 从配对状态取公钥验签，
-   kid=deviceFingerprint 前 16 位。Ed25519 不可用返回 null，落 HS256 兜底。 */
+/* 签名身份（协议 v2.1）：Ed25519 私钥不可导出，以 CryptoKey 存
+   IndexedDB；公钥 SPKI 经 redeem 的 devicePublicKey 注册，host 从
+   配对状态取公钥验签，kid=deviceFingerprint 前 16 位。旧版
+   localStorage 明文 PKCS8 启动即迁移进 IndexedDB 并清除明文。
+   IndexedDB 不可用（非安全上下文等）时身份只留内存，绝不回退
+   明文落盘；Ed25519 不可用返回 null，落 HS256 降级。 */
 let signingIdentityPromise = null;
-/* 签名材料（Ed 私钥 / HS256 派生密钥）与配对同待遇：勾了「记住」才落
-   localStorage，否则只进 sessionStorage，关标签页即清。读时两处都查
-   （记住的优先），写时按当前勾选走。 */
+const signingKeyStore = createSigningKeyStore();
+function safeStorage(name) {
+  try { return window[name]; } catch { return null; }
+}
+/* HS256 降级记录与配对同待遇：勾了「记住」才落 localStorage，
+   否则只进 sessionStorage，关标签页即清。读时两处都查。 */
 function signingStorage() {
   return els.inRemember && els.inRemember.checked ? localStorage : sessionStorage;
 }
-function readSigningRaw() {
-  try { return localStorage.getItem(LS_SIGNING) || sessionStorage.getItem(LS_SIGNING); }
-  catch { return null; }
+function readSigningRecord() {
+  try {
+    const raw = localStorage.getItem(LS_SIGNING) || sessionStorage.getItem(LS_SIGNING);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch { return null; }
+}
+function writeSigningRecord(record) {
+  const cleaned = stripLegacySigningSecrets(record);
+  if (Object.keys(cleaned).length) {
+    signingStorage().setItem(LS_SIGNING, JSON.stringify(cleaned));
+  } else {
+    signingStorage().removeItem(LS_SIGNING);
+  }
+  if (signingStorage() === sessionStorage) {
+    try { localStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
+  }
+}
+let signingMigrationPromise = null;
+function ensureSigningMigration() {
+  if (!signingMigrationPromise) {
+    signingMigrationPromise = migrateLegacySigningIdentity({
+      local: safeStorage('localStorage'),
+      session: safeStorage('sessionStorage'),
+      storageKey: LS_SIGNING,
+      keyStore: signingKeyStore,
+    }).catch(() => null);
+  }
+  return signingMigrationPromise;
 }
 function loadSigningIdentity() {
   if (!signingIdentityPromise) {
     signingIdentityPromise = (async () => {
-      try {
-        const raw = readSigningRaw();
-        if (raw) {
-          const saved = JSON.parse(raw);
-          if (saved.edPrivatePkcs8 && saved.edPublicSpki) {
-            return {
-              privatePkcs8: b64DecodeToBytes(saved.edPrivatePkcs8),
-              publicSpki: b64DecodeToBytes(saved.edPublicSpki),
-              fromStorage: true,
-            };
-          }
-        }
-      } catch { /* 损坏则重新生成 */ }
+      const migration = await ensureSigningMigration();
+      const stored = await loadStoredEd25519Identity(signingKeyStore);
+      if (stored) return stored;
+      if (migration && migration.identity) return migration.identity;
       try {
         const identity = await generateEd25519Identity();
-        try {
-          signingStorage().setItem(LS_SIGNING, JSON.stringify({
-            edPrivatePkcs8: b64urlEncode(identity.privatePkcs8),
-            edPublicSpki: b64urlEncode(identity.publicSpki),
-          }));
-        } catch { /* 私密模式存不下：本次会话内仍可用，重连需重新配对 */ }
+        // 勾了记住才持久化到 IndexedDB；没勾只留内存，关页即弃，
+        // 下次配对重新生成并注册新公钥。
+        if (els.inRemember && els.inRemember.checked) {
+          try {
+            await signingKeyStore.put(identity);
+            identity.storedIn = 'indexeddb';
+          } catch { /* 私密模式存不下：本次会话内仍可用，重连需重新配对 */ }
+        }
         return identity;
       } catch {
         return null; // WebCrypto 无 Ed25519 / 非安全上下文
@@ -481,21 +560,28 @@ async function redeemPairing() {
   S.deviceFingerprint = (data.device && data.device.fingerprint) || '';
   S.hostFingerprint = (data.host && data.host.fingerprint) || '';
   if (!S.room || !S.guestToken) throw new Error('配对响应不完整，重新扫码试试');
-  // 记录本次配对注册的签名方式：Ed25519 公钥已注册；否则 HS256。
-  // HS256 派生密钥（redeem 前已预派生）无论哪条路径都存本机：
-  // 之后在非安全上下文重连时 Ed 签不了，还能纯 JS HS256 兜底。
+  // scope 以 redeem 下发为准（host 建配对时授权）；旧服务端不下发
+  // 时降级最小权限 view，不默认全权。
+  S.guestScopes = normalizeGuestScopes(data.guestScopes) || [...LEGACY_GUEST_SCOPES];
+  // 记录本次配对注册的签名方式：Ed25519 公钥已注册；否则 HS256 降级。
+  // HS256 派生密钥最小暴露：安全上下文且 Ed 身份可用时只留内存、
+  // 不落盘（同源脚本偷不到对称密钥）；非安全上下文/无 Ed 时才带
+  // downgrade 标注落签名记录，否则重连后签不了名。
   // token 本身一次性兑换后即失效，不落盘。
   S.signingAlg = identity ? 'EdDSA' : 'HS256';
   if (identity) identity.registered = true;
   S.hs256KeyB64url = hs256KeyB64url;
   try {
-    const saved = JSON.parse(readSigningRaw() || '{}');
-    saved.hs256KeyB64url = S.hs256KeyB64url;
-    signingStorage().setItem(LS_SIGNING, JSON.stringify(saved));
-    if (signingStorage() === sessionStorage) {
-      try { localStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
+    const saved = readSigningRecord() || {};
+    if (!identity || !globalThis.crypto?.subtle) {
+      saved.hs256 = makeHs256Record(hs256KeyB64url);
+    } else {
+      delete saved.hs256;
     }
+    writeSigningRecord(saved);
   } catch { /* 存不下则仅本次会话可用 */ }
+  addMessage('sys', '本次配对权限：' + describeGuestScopes(S.guestScopes)
+    + (S.signingAlg === 'HS256' ? '；签名走 HS256 降级（当前入口不支持 Ed25519）' : ''));
   if (S.deviceFingerprint) {
     addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
       + '… 与 Mac 上显示的一致再信任这次配对');
@@ -524,8 +610,14 @@ async function connect() {
     if (!S.server) S.server = location.origin;
     if (!S.guestToken && !S.pairingId) S.pairingId = roomInput;
     if (S.guestToken && !S.room) S.room = roomInput;
+    // 已存 guestToken 重连且本地没存 scope（旧版配对）：先按最小
+    // 权限 view 门禁 UI，welcome 下发真实授权后再更新。
+    if (S.guestToken && !Array.isArray(S.guestScopes)) {
+      S.guestScopes = [...LEGACY_GUEST_SCOPES];
+    }
   } else {
     S.room = roomInput;
+    S.guestScopes = null; // 本地直连 / 通用房间：非 guest token，不限
   }
   S.mode = 'connecting';
   resetProgress();
@@ -721,8 +813,7 @@ function bindDataChannel(dc) {
   dc.binaryType = 'arraybuffer';
   dc.onopen = () => {
     setStep('media', 'is-done');
-    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
-    sendApp({ kind: 'request-status' });
+    sendHelloAndStatus();
     if (S.mode === 'connecting') onMediaLive();
     else if (S.mode === 'degraded') exitDegraded();
   };
@@ -738,6 +829,7 @@ function bindDataChannel(dc) {
 }
 async function makeOffer(iceRestart) {
   if (!S.wsOpen) return;
+  if (!hasGuestScope(S.guestScopes, 'view')) return; // 无查看权限不协商画面
   // 非安全上下文可能无 RTCPeerConnection：不抛未捕获异常，状态模式兜底
   if (typeof RTCPeerConnection === 'undefined') {
     enterDegraded('当前入口不支持 WebRTC 画面通道');
@@ -873,8 +965,10 @@ function enterDegraded(reason) {
   }
   if (first) {
     toast('已切到状态模式：审批和文字仍可用', 4200);
-    sendApp({ kind: 'request-status' });
-    sendApp({ kind: 'request-snapshot' });
+    if (hasGuestScope(S.guestScopes, 'view')) {
+      sendApp({ kind: 'request-status' });
+      sendApp({ kind: 'request-snapshot' });
+    }
   }
   updateSendHint();
 }
@@ -885,19 +979,29 @@ function exitDegraded() {
 }
 
 /* ---------- 信令消息路由（容错解析多种信封） ---------- */
+/* hello/request-status 是 view scope 流量：approve-only 配对不发，
+   免得吃 forbidden_scope；审批卡由 host 主动推送/重放。 */
+function sendHelloAndStatus() {
+  if (!hasGuestScope(S.guestScopes, 'view')) return;
+  sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+  sendApp({ kind: 'request-status' });
+}
 async function handleSignalMessage(msg) {
   // companion-48h/signaling 房间信封优先
   if (msg && msg.type === 'welcome') {
     S.joined = true;
     S.peerPresent = Boolean(msg.peerPresent);
+    // scope 以服务端 welcome 下发为准；旧服务端无此字段降级 view
+    S.guestScopes = normalizeGuestScopes(msg.guestScopes) || [...LEGACY_GUEST_SCOPES];
+    updateSendHint();
+    renderApprovals();
     setStep('signal', 'is-done');
     setStep('negotiate', 'is-active');
     setPill('connecting', S.peerPresent ? 'Mac 在房间里，协商中…' : '已进房间，等 Mac…');
-    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
-    sendApp({ kind: 'request-status' });
+    sendHelloAndStatus();
     // 首帧优先：不等直连探测，先要一张分片帧/状态，永不黑屏
     setPathType('state');
-    sendApp({ kind: 'request-snapshot' });
+    if (hasGuestScope(S.guestScopes, 'view')) sendApp({ kind: 'request-snapshot' });
     return;
   }
   if (msg && (msg.type === 'ack' || msg.type === 'pong')) return;
@@ -976,7 +1080,14 @@ async function handleSignalMessage(msg) {
       if (S.mode === 'live') enterDegraded('Mac 端暂时不在房间');
       return;
     }
-    if (code === 'rate_limited' || code === 'invalid_kind' || code === 'payload_too_large') {
+    if (code === 'forbidden_scope') {
+      // 越权被服务端拒绝并留痕：提示权限不足，不断开连接
+      toast('权限不足：这次配对是「' + describeGuestScopes(S.guestScopes)
+        + '」，该操作不在授权内。在 Mac 上重新配对并授权。', 4500);
+      return;
+    }
+    if (code === 'rate_limited' || code === 'invalid_kind' || code === 'payload_too_large'
+        || code === 'forbidden_direction') {
       toast('信令提示：' + (msg.message || code), 3600);
       return;
     }
@@ -994,16 +1105,14 @@ async function handleSignalMessage(msg) {
     setStep('signal', 'is-done');
     setStep('negotiate', 'is-active');
     if (Array.isArray(body.iceServers) && body.iceServers.length) S.iceServers = body.iceServers;
-    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
-    sendApp({ kind: 'request-status' });
+    sendHelloAndStatus();
     return;
   }
   if (type === 'peer-joined' || type === 'peer' || type === 'host-joined') {
     if (body.role && body.role !== 'host') return;
     S.peerPresent = true;
     setPill('connecting', 'Mac 已进房间，协商中…');
-    sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
-    sendApp({ kind: 'request-status' });
+    sendHelloAndStatus();
     if (!S.gotOffer && S.mode !== 'live') {
       clearTimeout(S.timers.offerFallback);
       S.timers.offerFallback = setTimeout(() => {
@@ -1243,6 +1352,8 @@ function renderApprovals() {
             : '回答已发送，等待 Mac 继续…';
       card.appendChild(p);
     } else {
+      const canApprove = hasGuestScope(S.guestScopes, 'approve');
+      const canInject = hasGuestScope(S.guestScopes, 'inject');
       const actions = document.createElement('div');
       actions.className = 'approval-actions';
       const approve = document.createElement('button');
@@ -1251,26 +1362,38 @@ function renderApprovals() {
       const armed = S.confirmArm.get(a.id);
       approve.textContent = armed ? '再点一次确认批准' : '批准';
       if (armed) approve.classList.add('is-confirming');
+      approve.disabled = !canApprove;
       approve.addEventListener('click', () => decideApproval(a, 'approve'));
       const deny = document.createElement('button');
       deny.type = 'button';
       deny.className = 'btn btn-deny';
       deny.textContent = '拒绝';
+      deny.disabled = !canApprove;
       deny.addEventListener('click', () => decideApproval(a, 'deny'));
       actions.append(approve, deny);
       card.appendChild(actions);
+      if (!canApprove) {
+        const note = document.createElement('p');
+        note.className = 'fine-print';
+        note.textContent = '这次配对没有「审批」权限（当前：'
+          + describeGuestScopes(S.guestScopes) + '），只能看不能拍板。';
+        card.appendChild(note);
+      }
       if (a.answerable) {
         const row = document.createElement('div');
         row.className = 'approval-answer';
         const input = document.createElement('input');
         input.type = 'text';
         input.maxLength = 2000;
-        input.placeholder = '输入回答…';
+        // 回答带 text 会在 Mac 上注入，需要 approve+inject 双权限
+        input.placeholder = canInject ? '输入回答…' : '无注入权限，不能文字回答';
+        input.disabled = !canApprove || !canInject;
         input.setAttribute('aria-label', '回答内容');
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-answer';
         btn.textContent = '回答';
+        btn.disabled = !canApprove || !canInject;
         btn.addEventListener('click', () => {
           const text = input.value.trim();
           if (!text) { toast('先写回答再发送'); return; }
@@ -1290,6 +1413,7 @@ function renderApprovals() {
         btn.type = 'button';
         btn.className = 'btn btn-answer';
         btn.textContent = '改参数批准';
+        btn.disabled = !canApprove;
         btn.addEventListener('click', () => {
           let params;
           try { params = JSON.parse(input.value); } catch { toast('参数不是合法 JSON'); return; }
@@ -1461,6 +1585,12 @@ function addMessage(who, text) {
   els.msgLog.scrollTop = els.msgLog.scrollHeight;
 }
 function updateSendHint() {
+  if (Array.isArray(S.guestScopes) && !hasGuestScope(S.guestScopes, 'inject')
+      && S.mode !== 'demo') {
+    els.sendHint.textContent = '这次配对没有「注入」权限（当前：'
+      + describeGuestScopes(S.guestScopes) + '），文字发不出去。';
+    return;
+  }
   els.sendHint.textContent = S.mode === 'live'
     ? '回车发送，Shift+回车换行。文字直达 Mac。'
     : S.mode === 'degraded'
@@ -1481,7 +1611,10 @@ els.composer.addEventListener('submit', (ev) => {
   }
   // 注入消息带 sessionId（最近活跃会话），host 据此注入对应代理会话
   const via = sendInjectText(text);
-  if (!via) { toast('还没连上，先配对连接'); return; }
+  if (!via) {
+    if (hasGuestScope(S.guestScopes, 'inject')) toast('还没连上，先配对连接');
+    return; // 无注入权限时 sendInjectText 已提示，不叠第二条
+  }
   addMessage('me', text);
   els.textInput.value = '';
 });
@@ -1619,16 +1752,23 @@ $('btnPaste').addEventListener('click', async () => {
 els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect(); });
 $('btnForget').addEventListener('click', () => {
   localStorage.removeItem(LS_KEY);
-  localStorage.removeItem(LS_SIGNING); // 私钥/派生材料一并清，下次配对重新生成身份
+  localStorage.removeItem(LS_SIGNING); // HS256 降级记录一并清
   try { sessionStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
+  // IndexedDB 里的不可导出私钥也删，下次配对重新生成身份
+  signingKeyStore.delete().catch(() => { /* ignore */ });
   signingIdentityPromise = null;
   S.signingAlg = ''; S.hs256KeyB64url = ''; S.deviceFingerprint = '';
+  S.guestScopes = null; S.guestToken = '';
   els.inRemember.checked = false;
   els.inToken.value = '';
   toast('已清除这台手机上存的配对');
 });
 els.btnDisconnect.addEventListener('click', () => { disconnect(true); toast('已断开'); });
 $('btnRetryMedia').addEventListener('click', async () => {
+  if (!hasGuestScope(S.guestScopes, 'view')) {
+    toast('这次配对没有「查看」权限，没有画面可重试', 4000);
+    return;
+  }
   if (!S.wsOpen) { connect(); return; }
   toast('重新协商画面…');
   sendApp({ kind: 'request-media' });
@@ -1690,6 +1830,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 (function init() {
   resetProgress();
   updateSendHint();
+  // 旧版明文私钥不等配对、启动即迁移进 IndexedDB 并清除明文
+  ensureSigningMigration();
   const fromUrl = parsePairingText(location.href);
   const hasUrlPairing = fromUrl && fromUrl.token && (fromUrl.room || fromUrl.pairingId);
   // 只要地址里带令牌类参数就立刻抹掉（配对 ID 链接、guestToken 链接

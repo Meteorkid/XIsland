@@ -28,6 +28,12 @@ struct HostConfig {
     /// Directory holding the built PWA; when set, HTTPServer serves it
     /// same-origin at / (bridge-protocol-v2 §五) instead of the smoke page.
     var pwaDirectory: String? = nil
+    /// Operator scope cap for the room guest (protocol v2.1), from
+    /// --guest-scopes. Intersects with the signaling grant when both
+    /// are known; on its own it is the explicit opt-in that restores
+    /// scopes against a pre-v2.1 signaling server (which otherwise
+    /// downgrades the guest to view-only).
+    var guestScopeCap: GuestScopes? = nil
 
     var signalingEnabled: Bool {
         signalingURL != nil && roomID != nil && hostToken != nil
@@ -61,6 +67,12 @@ struct HostConfig {
                         key for Ed25519 approval verification
       --pairing-token <t> pairing QR token; derives the HS256 approval
                         key (or set XISLAND_PAIRING_TOKEN instead)
+      --guest-scopes <list>
+                        cap room-guest scopes, comma list of
+                        view,approve,inject (protocol v2.1). Intersects
+                        with the signaling grant; without a grant from
+                        the server the guest is view-only unless this
+                        flag explicitly restores more
       --pwa-dir <path>  serve the PWA in this directory same-origin at /
       --help            show this help
 
@@ -140,6 +152,11 @@ struct HostConfig {
             case "--pairing-token":
                 guard let v = nextValue(), !v.isEmpty else { return .error("--pairing-token needs a value") }
                 config.pairingToken = v
+            case "--guest-scopes":
+                guard let v = nextValue(), let scopes = GuestScopes.parse(flag: v) else {
+                    return .error("--guest-scopes needs a comma list of view,approve,inject")
+                }
+                config.guestScopeCap = scopes
             case "--pwa-dir":
                 guard let v = nextValue(), !v.isEmpty else { return .error("--pwa-dir needs a path") }
                 config.pwaDirectory = (v as NSString).expandingTildeInPath

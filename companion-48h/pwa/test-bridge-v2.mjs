@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 import { createHash, createPublicKey } from 'node:crypto';
 import {
   canonicalize, signDecisionEnvelope, deriveHs256KeyBytes, deriveKid,
-  generateEd25519Identity, importEd25519Private, b64Encode, b64DecodeToBytes,
+  generateEd25519Identity, b64Encode,
   FrameChunkReassembler, parseBinaryFrame, buildFrameAck,
   mixedContentGuard, sameOriginWsUrl, b64urlEncode,
   sha256Pure, hmacSha256Pure, probeSigningCapability, randomBytes,
+  normalizeGuestScopes, hasGuestScope, requiredScopesForDecision,
+  makeHs256Record, readHs256KeyB64url, stripLegacySigningSecrets,
 } from './bridge-v2.mjs';
 import {
   canonicalize as approvalCanonicalize, verifyEnvelope, ReplayGuard,
@@ -63,17 +65,20 @@ const payload = { requestId: 'req-1', sessionId: 'sess-9', kind: 'approve' };
   ok('HS256（SHA-256(配对 token)）与 approval verifyEnvelope 互验（篡改被拒）');
 }
 
-// Ed25519 优先：PWA 生成密钥对，公钥 SPKI 经 redeem devicePublicKey 注册
-// （标准 base64），私钥 PKCS8 存 localStorage；host 取注册公钥验签
+// Ed25519 优先（v2.1）：私钥不可导出、无 PKCS8 明文，公钥 SPKI 经
+// redeem devicePublicKey 注册（标准 base64）；host 取注册公钥验签。
+// IndexedDB 存取与旧明文迁移在 test-signing-storage.mjs。
 {
   try {
     const identity = await generateEd25519Identity();
-    // 模拟 localStorage 往返：私钥 PKCS8 base64url 存取后导入签名
-    const storedPrivate = b64urlEncode(identity.privatePkcs8);
-    const restored = await importEd25519Private(b64DecodeToBytes(storedPrivate));
+    assert.equal(identity.privateKey.extractable, false);
+    assert.equal(identity.privatePkcs8, null, '不得再产出明文私钥字节');
+    await assert.rejects(
+      () => crypto.subtle.exportKey('pkcs8', identity.privateKey),
+      '不可导出私钥必须拒绝 exportKey');
     const { envelope } = await signDecisionEnvelope(
       { ...payload, kind: 'answer', text: '好的，继续' },
-      { ed25519PrivateKey: restored, pairingToken, deviceFingerprint },
+      { ed25519PrivateKey: identity.privateKey, pairingToken, deviceFingerprint },
     );
     assert.equal(envelope.alg, 'EdDSA'); // 两材料齐备时优先 Ed25519
     assert.equal(envelope.kid, deviceFingerprint.slice(0, 16));
@@ -83,15 +88,52 @@ const payload = { requestId: 'req-1', sessionId: 'sess-9', kind: 'approve' };
     });
     const verified = verifyEnvelope(envelope, { keys: { [envelope.kid]: pub } });
     assert.equal(verified.text, '好的，继续');
-    // 直接喂 PKCS8 字节也能签
-    const viaBytes = await signDecisionEnvelope(payload, {
-      ed25519PrivatePkcs8: identity.privatePkcs8, deviceFingerprint,
-    });
-    verifyEnvelope(viaBytes.envelope, { keys: { [viaBytes.envelope.kid]: pub } });
-    ok('Ed25519 密钥对生成/私钥存取往返与 approval verifyEnvelope 互验');
+    ok('Ed25519 不可导出私钥生成/签名与 approval verifyEnvelope 互验');
   } catch (err) {
+    if (err instanceof assert.AssertionError) throw err;
     console.log('skip - Ed25519 在此 Node 不可用:', err.message);
   }
+}
+
+// guest scope（v2.1）：规范化、旧 token 降级最小权限、决定 scope 表
+{
+  assert.deepEqual(normalizeGuestScopes(['inject', 'view', 'view']), ['view', 'inject']);
+  assert.deepEqual(normalizeGuestScopes('approve view'), ['view', 'approve']);
+  assert.deepEqual(normalizeGuestScopes([]), []);
+  assert.equal(normalizeGuestScopes(['root']), null);
+  assert.equal(normalizeGuestScopes(42), null);
+  assert.deepEqual(normalizeGuestScopes(undefined), ['view'], '旧 token 降级最小权限');
+  assert.deepEqual(normalizeGuestScopes(null), ['view']);
+  assert.equal(hasGuestScope(null, 'inject'), true, '本地直连不限');
+  assert.equal(hasGuestScope(['view'], 'inject'), false);
+  assert.equal(hasGuestScope([], 'view'), false);
+  assert.deepEqual(requiredScopesForDecision('approve'), ['approve']);
+  assert.deepEqual(requiredScopesForDecision('answer', { text: '好' }), ['approve', 'inject']);
+  assert.deepEqual(requiredScopesForDecision('modify', { params: { text: 'x' } }),
+    ['approve', 'inject']);
+  assert.deepEqual(requiredScopesForDecision('modify', { params: { n: 1 } }), ['approve']);
+  ok('guest scope 规范化 / 旧 token 降级 / 决定 scope 表');
+}
+
+// HS256 降级记录：标注、旧扁平字段兼容、明文私钥清除
+{
+  const record = makeHs256Record('abc123', 1234);
+  assert.equal(record.downgrade, true);
+  assert.equal(record.alg, 'HS256');
+  assert.match(record.warning, /冒充审批/);
+  assert.equal(readHs256KeyB64url({ hs256: record }), 'abc123');
+  assert.equal(readHs256KeyB64url({ hs256KeyB64url: 'old' }), 'old');
+  assert.equal(readHs256KeyB64url({}), '');
+  const cleaned = stripLegacySigningSecrets({
+    edPrivatePkcs8: 'SECRET', edPublicSpki: 'pub', hs256KeyB64url: 'old', keep: 1,
+  });
+  assert.equal(cleaned.edPrivatePkcs8, undefined);
+  assert.equal(cleaned.edPublicSpki, undefined);
+  assert.equal(cleaned.hs256KeyB64url, undefined);
+  assert.equal(cleaned.hs256.keyB64url, 'old');
+  assert.equal(cleaned.hs256.downgrade, true);
+  assert.equal(cleaned.keep, 1);
+  ok('HS256 降级标注记录 / 旧字段兼容 / 明文清除');
 }
 
 // Ed25519 材料损坏时落 HS256；无材料直接报错；无指纹 kid 退化派生
