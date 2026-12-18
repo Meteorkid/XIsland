@@ -596,8 +596,8 @@ function renderWindows() {
     const thumb = document.createElement('div');
     thumb.className = 'window-thumb';
     thumb.style.aspectRatio = String(win.aspect);
-    thumb.style.background = 'linear-gradient(150deg, hsl(' + win.hue + ' 62% 42%), hsl('
-      + ((win.hue + 46) % 360) + ' 58% 24%))';
+    thumb.style.background = 'linear-gradient(160deg, hsl(' + win.hue + ' 18% 26%), hsl('
+      + win.hue + ' 14% 17%))';
     const dots = document.createElement('span');
     dots.className = 'window-dots';
     dots.innerHTML = '<i></i><i></i><i></i>';
@@ -2004,18 +2004,18 @@ function drawDemoFrame(win) {
   c.width = 960; c.height = 600;
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 0, 960, 600);
-  grad.addColorStop(0, '#16283f'); grad.addColorStop(1, '#0a1224');
+  grad.addColorStop(0, '#2c2c2e'); grad.addColorStop(1, '#161618');
   g.fillStyle = grad; g.fillRect(0, 0, 960, 600);
   g.fillStyle = 'rgba(255,255,255,.10)';
   g.beginPath(); g.roundRect(70, 80, 820, 440, 36); g.fill();
   g.fillStyle = 'rgba(255,255,255,.16)';
   g.beginPath(); g.roundRect(70, 80, 820, 64, 32); g.fill();
-  ['#ff6b7a', '#ffc24d', '#3ddc97'].forEach((col, i) => {
+  ['#ff5f57', '#febc2e', '#28c840'].forEach((col, i) => {
     g.fillStyle = col; g.beginPath(); g.arc(116 + i * 40, 112, 11, 0, 7); g.fill();
   });
-  g.fillStyle = '#f4f7ff'; g.font = '600 40px -apple-system, sans-serif';
+  g.fillStyle = '#ffffff'; g.font = '600 40px -apple-system, sans-serif';
   g.fillText(win ? win.title.slice(0, 26) : '演示画面', 120, 230);
-  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(226,235,255,.72)';
+  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(235,235,245,.6)';
   g.fillText('演示画面 · 配对真实 Mac 后这里是实时画面；', 120, 300);
   g.fillText('双指捏合试试缩放，打不通时自动降级状态模式。', 120, 352);
   els.frameImg.src = c.toDataURL('image/png');
@@ -2462,4 +2462,21 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     toast('已填好上次的配对，点「连接」即可');
   }
   if (new URLSearchParams(location.search).get('demo') === '1') startDemo();
+})();
+
+/* ---------- 底部导航选中态 ---------- */
+(function initTabbar() {
+  const links = [...document.querySelectorAll('.tabbar a[data-tab]')];
+  if (!links.length || !('IntersectionObserver' in window)) return;
+  const byId = new Map(links.map((a) => [a.getAttribute('href').slice(1), a]));
+  const seen = new Map();
+  const io = new IntersectionObserver((entries) => {
+    for (const e of entries) seen.set(e.target.id, e.intersectionRatio);
+    let best = null, bestRatio = 0;
+    for (const [id, r] of seen) if (r > bestRatio) { bestRatio = r; best = id; }
+    if (!best) return;
+    for (const a of links) a.classList.toggle('is-active', a === byId.get(best));
+  }, { threshold: [0, .25, .5, .75] });
+  for (const id of byId.keys()) { const el = document.getElementById(id); if (el) io.observe(el); }
+  links[0].classList.add('is-active');
 })();

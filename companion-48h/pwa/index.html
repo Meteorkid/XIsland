@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#070b14">
+  <meta name="theme-color" content="#000000">
   <meta name="description" content="XIsland 手机查看端：配对、远程画面、结构化审批与状态查看。">
   <meta name="referrer" content="no-referrer">
   <!-- 本页存有签名私钥/guestToken（localStorage），CSP 把脚本面收死：
@@ -273,10 +273,10 @@
   </footer>
 
   <nav class="tabbar" aria-label="页面导航">
-    <a href="#stage" data-tab="stage">画面</a>
-    <a href="#windowsCard" data-tab="windows">窗口</a>
-    <a href="#approvalCard" data-tab="approval">审批<span class="tab-badge" id="tabApprovalBadge" hidden>0</span></a>
-    <a href="#settingsCard" data-tab="settings">设置</a>
+    <a href="#stage" data-tab="stage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6"/></svg><span>画面</span></a>
+    <a href="#windowsCard" data-tab="windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg><span>窗口</span></a>
+    <a href="#approvalCard" data-tab="approval"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/></svg><span>审批</span><span class="tab-badge" id="tabApprovalBadge" hidden>0</span></a>
+    <a href="#settingsCard" data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 12h3.5M12 12h8M4 17h11M19.5 17H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9.5" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg><span>设置</span></a>
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
