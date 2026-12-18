@@ -596,7 +596,6 @@ function renderWindows() {
     const thumb = document.createElement('div');
     thumb.className = 'window-thumb';
     thumb.style.aspectRatio = String(win.aspect);
-    thumb.style.background = 'linear-gradient(155deg, #eef2f5, #d9e1e8)';
     const dots = document.createElement('span');
     dots.className = 'window-dots';
     dots.innerHTML = '<i></i><i></i><i></i>';

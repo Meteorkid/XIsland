@@ -828,3 +828,32 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
 }
 /* 开关视觉 56×36，命中区扩到 44pt 高（HIG） */
 .switch::after { content: ""; position: absolute; inset: -6px -4px; }
+
+/* v3.2.1 豆包复核 P1–P10 修复 */
+/* P1 舞台空态不裁切：空态时舞台按内容撑高 */
+.stage:has(.stage-empty:not([hidden])) { aspect-ratio: auto; min-height: 300px; }
+.stage-empty { position: relative; inset: auto; min-height: 300px; justify-content: flex-start; }
+.stage:has(.stage-empty:not([hidden])) .stage-media { display: none; }
+/* P6 HUD 对比度 */
+.chip, .zoom-controls { background: rgba(27,27,27,.68); }
+/* P7/P10 */
+.gesture-hint { opacity: 1; }
+.touchpad-hint { font-size: 13px; line-height: 18px; }
+.chip { line-height: 16px; }
+.toast { line-height: 20px; font-size: 15px; }
+.tabbar a span { line-height: 14px; }
+/* P9 左基线统一：舞台卡内文字与卡片内边距对齐 */
+.progress, .progress-detail, .gesture-hint, .stage-toolbar { margin-inline: 8px; }
+@media (prefers-color-scheme: dark) {
+  /* P2 横幅 */ .banner-degraded { background: rgba(255,159,10,.22); color: #ffd9a0; }
+  .banner strong { color: #ffa340; }
+  /* P3 虚拟键盘 */ .vkeyboard { background: rgba(255,255,255,.08); }
+  .vk-key { background: #3a3a3c; color: #f5f3ee; box-shadow: 0 1px 0 rgba(0,0,0,.6); }
+  .vk-key:active { background: #545458; }
+  .vk-key.is-wide, .vk-mods .vk-key { background: #2c2c2e; }
+  .vk-key.is-armed, .vk-mods .vk-key.is-armed { background: #f5f3ee; color: #141311; }
+  /* P4 触控板 */ .touchpad { background: rgba(255,255,255,.09); border-color: rgba(255,255,255,.14); }
+  .touchpad-dot { background: #f5f3ee; }
+  /* P8 risk 徽章 */ .risk { color: #f5f3ee; background: rgba(255,255,255,.14); }
+  .risk-low { color: #32d74b; } .risk-medium { color: #ffa340; } .risk-high { color: #ff6961; }
+}
