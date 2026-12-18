@@ -18,6 +18,11 @@ import {
   migrateLegacySigningIdentity,
 } from './bridge-v2.mjs';
 import { PathSelector, classifyCandidate, DEFAULT_STUN_SERVERS, PATH_LABELS as PROBE_LABELS } from './path-probe.mjs';
+import {
+  SETTINGS_KEY, QUALITY_PRESETS, PUSH_CATEGORIES, normalizeSettings, qualityPreset,
+  shouldNotify, normalizeWindows, filterWindows, identityView, clampView, zoomAt,
+  panBy, doubleTapView, KEY_ROWS, MODIFIER_KEYS, buildKeyEvent, interpretPadGesture,
+} from './ui-logic.mjs';
 import { initCompanionFeatures } from './features-ui.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -27,7 +32,7 @@ const els = {
   stageEmpty: $('stageEmpty'), stageTitle: $('stageTitle'), stageHint: $('stageHint'),
   hud: $('stageHud'), chipMode: $('chipMode'), chipQuality: $('chipQuality'), chipPath: $('chipPath'),
   degraded: $('degradedBanner'), degradedText: $('degradedText'),
-  progress: $('progress'), progressPath: $('progressPath'),
+  progress: $('progress'),
   approvalList: $('approvalList'), approvalCount: $('approvalCount'),
   statusList: $('statusList'), statusUpdated: $('statusUpdated'),
   msgLog: $('msgLog'), composer: $('composer'), textInput: $('textInput'), sendHint: $('sendHint'),
@@ -36,6 +41,20 @@ const els = {
   btnToggleFrame: $('btnToggleFrame'), btnMute: $('btnMute'),
   scanOverlay: $('scanOverlay'), scanVideo: $('scanVideo'), scanHint: $('scanHint'),
   toast: $('toast'), btnInstall: $('btnInstall'),
+  stageMedia: $('stageMedia'), hudBottom: $('stageHudBottom'), chipWindow: $('chipWindow'),
+  progressDetail: $('progressDetail'), gestureHint: $('gestureHint'),
+  btnZoomIn: $('btnZoomIn'), btnZoomOut: $('btnZoomOut'), btnZoomReset: $('btnZoomReset'),
+  windowGrid: $('windowGrid'), windowsNote: $('windowsNote'), windowSearch: $('windowSearch'),
+  btnRefreshWindows: $('btnRefreshWindows'),
+  touchpadCard: $('touchpadCard'), touchpad: $('touchpad'), touchpadDot: $('touchpadDot'),
+  touchpadNote: $('touchpadNote'), padCursor: $('padCursor'),
+  vkeyboard: $('vkeyboard'), vkMods: $('vkMods'), vkRows: $('vkRows'), vkNote: $('vkNote'),
+  btnToggleKeyboard: $('btnToggleKeyboard'),
+  vkModeDirect: $('vkModeDirect'), vkModeComposer: $('vkModeComposer'),
+  setTouchpad: $('setTouchpad'), setHaptics: $('setHaptics'),
+  qualitySeg: $('qualitySeg'), qualityHint: $('qualityHint'),
+  pushMuteRows: $('pushMuteRows'), btnNotifyPerm: $('btnNotifyPerm'), notifyState: $('notifyState'),
+  tabApprovalBadge: $('tabApprovalBadge'),
 };
 
 const LS_KEY = 'xisland-pwa-pairing-v1';
@@ -83,6 +102,10 @@ const S = {
   // 审批决定永远用审批项自己的 sessionId，不用这个兜底值。
   activeSessionId: '',
   chunkReassembler: new FrameChunkReassembler({ timeoutMs: 3000 }),
+  windows: [], selectedCaptureId: null, windowsLoading: false, lastWindowReqAt: 0,
+  view: identityView(), stickyMods: new Set(),
+  unsupported: { key: false, pointer: false },
+  prevStatusStates: new Map(), padCursorPos: { x: .5, y: .5 },
 };
 /* v2.2 功能（口述草稿/附件/关注推送/设备管理）：UI 注入与消息路由
    在 features-ui.mjs，纯逻辑在 features-v22.mjs。 */
@@ -110,17 +133,43 @@ function uid(prefix) {
   return prefix + '-' + Math.random().toString(36).slice(2, 9);
 }
 
+/* ---------- 设置（本机持久化；触控板默认关） ---------- */
+const settings = (() => {
+  try { return normalizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null')); }
+  catch { return normalizeSettings(null); }
+})();
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 私密模式忽略 */ }
+}
+function buzz(ms = 40) {
+  if (settings.haptics && navigator.vibrate) navigator.vibrate(ms);
+}
+/* 分类静音只关提醒（震动/系统通知），内容永远照常渲染。 */
+function notify(category, title, body) {
+  if (!shouldNotify(settings, category)) return;
+  buzz(category === 'approval' ? 70 : 35);
+  if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification(title, { body, tag: 'xisland-' + category }); } catch { /* iOS 需主屏 App */ }
+  }
+}
+
 /* ---------- 连接进度（只报阶段 + 路径类型） ---------- */
 function setStep(step, cls) {
   const li = els.progress.querySelector(`[data-step="${step}"]`);
   if (!li) return;
   li.classList.remove('is-active', 'is-done', 'is-failed');
   if (cls) li.classList.add(cls);
+  if (cls === 'is-active' && STEP_DETAIL[step]) setProgressDetail(STEP_DETAIL[step]);
 }
+const STEP_DETAIL = {
+  pair: '正在兑换配对…', signal: '正在进信令房间…',
+  negotiate: '正在协商画面通道…', media: '等第一帧画面…',
+};
+function setProgressDetail(text) { els.progressDetail.textContent = text; }
 function resetProgress() {
   ['pair', 'signal', 'negotiate', 'media', 'path'].forEach((s) => setStep(s, ''));
-  els.progressPath.textContent = '路径类型 · 待定';
   els.chipPath.textContent = '路径 · 未知';
+  setProgressDetail('尚未连接。进度只显示阶段、路径类型与延迟，不显示地址或编号。');
   S.pathType = '';
 }
 function setPill(kind, text) {
@@ -131,17 +180,17 @@ function setPathType(type, rttMs = null) {
   if (!type) return;
   const cur = pathSelector.report(type, rttMs);
   S.pathType = cur.kind;
-  const ui = pathSelector.uiState(); // 只有类型与 RTT，绝无 IP/端口
-  els.progressPath.textContent = '路径类型 · ' + ui.text;
+  const ui = pathSelector.uiState(); // 只有类型与 RTT，绝无 IP/编号
   els.chipPath.textContent = '路径 · ' + ui.text;
+  setProgressDetail('当前路径：' + ui.text + '（只显示类型与延迟）');
   setStep('path', cur.kind === 'state' ? 'is-active' : 'is-done');
 }
 function failPathType(type) {
   const cur = pathSelector.fail(type);
   S.pathType = cur.kind;
   const ui = pathSelector.uiState();
-  els.progressPath.textContent = '路径类型 · ' + ui.text;
   els.chipPath.textContent = '路径 · ' + ui.text;
+  setProgressDetail('当前路径：' + ui.text + '（只显示类型与延迟）');
 }
 
 /* ---------- 配对解析：URL / xisland:// / JSON / 查询串 ---------- */
@@ -361,16 +410,6 @@ function sendV2(msg, roomKind = 'notice', roomPayload = null) {
   if (wsSend(msg)) return 'signaling';
   return '';
 }
-/* 通用 control（v2.2 关注/设备等小载荷）：房间降级整包进
-   status/control，signaling 按 nested kind 做 scope 门禁。 */
-function sendControl(kind, fields = {}) {
-  const msg = {
-    v: 2, type: 'control', kind, id: uid(kind),
-    sessionId: S.activeSessionId || undefined, ts: Date.now(),
-    payload: { ...fields },
-  };
-  return sendV2(msg, 'control', msg);
-}
 /* v2.2 大载荷 control（附件分片 ~44KB/片）：绕过状态通道 8KB 上限，
    房间模式直发 control 信封（signaling 已白名单 + 独立速率桶），
    DataChannel/本地 WS 发原生 v2 信封。 */
@@ -454,22 +493,187 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
   };
   return sendV2(msg, 'approval-result', roomPayload);
 }
-function sendInjectText(text) {
+/* 窗口/画质/按键/指针等 control：v2 信封，房间降级整包进
+   status/control，signaling 按 nested kind 做 scope 门禁。 */
+function sendControl(kind, fields = {}) {
+  const msg = {
+    v: 2, type: 'control', kind, id: uid(kind),
+    sessionId: S.activeSessionId || undefined, ts: Date.now(),
+    payload: { ...fields },
+  };
+  return sendV2(msg, 'control', msg);
+}
+function sendInjectText(text, opts = {}) {
   if (!hasGuestScope(S.guestScopes, 'inject')) {
     toast('这次配对没有「注入」权限（当前：' + describeGuestScopes(S.guestScopes)
       + '），在 Mac 上重新配对并授权后再发', 4500);
     return '';
   }
   const sessionId = S.activeSessionId || undefined;
+  const extra = {
+    ...(opts.mode ? { mode: opts.mode } : {}),
+    ...(opts.submit != null ? { submit: opts.submit } : {}),
+  };
   const msg = {
     v: 2, type: 'control', kind: 'injectText', id: uid('inject'),
     sessionId, ts: Date.now(),
-    payload: { text, ...(sessionId ? { sessionId } : {}) },
+    payload: { text, ...extra, ...(sessionId ? { sessionId } : {}) },
   };
   return sendV2(msg, 'notice', {
     v: 2, type: 'control', kind: 'injectText', id: msg.id, ts: msg.ts,
-    text, ...(sessionId ? { sessionId } : {}),
+    text, ...extra, ...(sessionId ? { sessionId } : {}),
   });
+}
+
+/* ---------- 窗口列表 / 画质 ---------- */
+function requestWindows(force = false) {
+  if (S.mode === 'demo') { renderWindows(); return; }
+  if (!hasGuestScope(S.guestScopes, 'view')) return;
+  const now = Date.now();
+  if (!force && now - S.lastWindowReqAt < 1500) return; // hello 已触发一次，别叠发
+  S.lastWindowReqAt = now;
+  S.windowsLoading = true;
+  renderWindows();
+  if (!sendControl('listWindows')) S.windowsLoading = false;
+}
+function applyQuality(send = true) {
+  const q = qualityPreset(settings);
+  els.qualityHint.textContent = q.label + '：' + q.hint + '。帧率立即生效，宽度在下次选窗时生效。';
+  els.qualitySeg.querySelectorAll('[data-quality]').forEach((b) =>
+    b.setAttribute('aria-pressed', String(b.dataset.quality === settings.quality)));
+  if (send && S.mode !== 'demo' && hasGuestScope(S.guestScopes, 'view')) {
+    sendControl('setQuality', { fps: q.fps });
+  }
+}
+function selectWindow(win) {
+  S.selectedCaptureId = win.captureId;
+  renderWindows();
+  updateWindowChip();
+  buzz(25);
+  if (S.mode === 'demo') { drawDemoFrame(win); toast('演示：已切到「' + win.title + '」'); return; }
+  if (!hasGuestScope(S.guestScopes, 'view')) { toast('这次配对没有「查看」权限'); return; }
+  const q = qualityPreset(settings);
+  const via = sendControl('startCapture', {
+    windowID: win.captureId, maxWidth: q.maxWidth, fps: q.fps,
+  });
+  toast(via ? '正在切到「' + win.title + '」…' : '还没连上，先配对连接');
+}
+function updateWindowChip() {
+  const win = S.windows.find((w) => String(w.captureId) === String(S.selectedCaptureId));
+  els.chipWindow.hidden = !win;
+  if (win) els.chipWindow.textContent = win.appName + ' · ' + win.title;
+}
+function renderWindows() {
+  const list = filterWindows(S.windows, els.windowSearch.value);
+  els.windowsNote.textContent = S.windows.length
+    ? S.windows.length + ' 个窗口' + (S.mode === 'demo' ? '（演示）' : '') : '';
+  els.windowGrid.innerHTML = '';
+  if (S.windowsLoading && !S.windows.length) {
+    for (let i = 0; i < 4; i += 1) {
+      const sk = document.createElement('div');
+      sk.className = 'window-skeleton';
+      els.windowGrid.appendChild(sk);
+    }
+    return;
+  }
+  if (!list.length) {
+    const note = document.createElement('p');
+    note.className = 'empty-note';
+    note.textContent = S.windows.length
+      ? '没有匹配的窗口，换个关键词试试。'
+      : (S.mode === 'idle' || S.mode === 'error')
+        ? '配对后，Mac 上可看的窗口会列在这里，点一个就切过去看。'
+        : '暂时没拿到窗口列表。确认 Mac 已给屏幕录制权限，再点刷新。';
+    els.windowGrid.appendChild(note);
+    return;
+  }
+  for (const win of list) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'window-card'
+      + (String(win.captureId) === String(S.selectedCaptureId) ? ' is-selected' : '');
+    card.setAttribute('aria-label', '查看窗口：' + win.appName + ' ' + win.title);
+    const thumb = document.createElement('div');
+    thumb.className = 'window-thumb';
+    thumb.style.aspectRatio = String(win.aspect);
+    thumb.style.background = 'linear-gradient(150deg, hsl(' + win.hue + ' 62% 42%), hsl('
+      + ((win.hue + 46) % 360) + ' 58% 24%))';
+    const dots = document.createElement('span');
+    dots.className = 'window-dots';
+    dots.innerHTML = '<i></i><i></i><i></i>';
+    const ini = document.createElement('span');
+    ini.className = 'window-initials';
+    ini.textContent = win.initials;
+    thumb.append(dots, ini);
+    if (String(win.captureId) === String(S.selectedCaptureId)) {
+      const live = document.createElement('span');
+      live.className = 'window-live';
+      live.textContent = '正在看';
+      thumb.appendChild(live);
+    }
+    const title = document.createElement('div');
+    title.className = 'window-title';
+    title.textContent = win.title;
+    const meta = document.createElement('div');
+    meta.className = 'window-meta';
+    meta.textContent = win.appName + ' · ' + win.width + '×' + win.height
+      + (win.onScreen ? '' : ' · 不在当前屏');
+    card.append(thumb, title, meta);
+    card.addEventListener('click', () => selectWindow(win));
+    els.windowGrid.appendChild(card);
+  }
+}
+function handleWindows(list) {
+  S.windowsLoading = false;
+  S.windows = normalizeWindows(list);
+  if (S.selectedCaptureId != null
+      && !S.windows.some((w) => String(w.captureId) === String(S.selectedCaptureId))) {
+    S.selectedCaptureId = null;
+  }
+  renderWindows();
+  updateWindowChip();
+}
+
+/* ---------- 虚拟键盘 / 触控板发送 ---------- */
+function markUnsupported(kind) {
+  if (S.unsupported[kind]) return;
+  S.unsupported[kind] = true;
+  const note = kind === 'key' ? els.vkNote : els.touchpadNote;
+  note.hidden = false;
+  note.textContent = kind === 'key'
+    ? '当前 Mac 端还不支持特殊按键注入，文本键和下方发送照常可用。'
+    : '当前 Mac 端还不支持指针注入，触控板先留作界面预览。';
+}
+function sendKeyEvent(ev, label) {
+  buzz(18);
+  if (S.mode === 'demo') { addMessage('sys', '演示按键：' + label); return; }
+  if (!hasGuestScope(S.guestScopes, 'inject')) {
+    toast('这次配对没有「注入」权限（当前：' + describeGuestScopes(S.guestScopes) + '）', 4000);
+    return;
+  }
+  if (ev.kind === 'text') {
+    if (!settings.keyboardDirect) {
+      els.textInput.value += ev.text;
+      els.textInput.focus();
+      return;
+    }
+    if (!sendInjectText(ev.text, { mode: 'type', submit: false })) toast('还没连上，先配对连接');
+    return;
+  }
+  if (!settings.keyboardDirect && !ev.modifiers.length && ev.key.length === 1) {
+    els.textInput.value += ev.key;
+    return;
+  }
+  if (S.unsupported.key) { toast('当前 Mac 端还不支持特殊按键注入', 3200); return; }
+  if (!sendControl('injectKey', { key: ev.key, modifiers: ev.modifiers })) {
+    toast('还没连上，先配对连接');
+  }
+}
+function sendPointer(action) {
+  if (S.mode === 'demo') return; // 演示光标本地动，不发任何地方
+  if (!hasGuestScope(S.guestScopes, 'inject')) return;
+  if (S.unsupported.pointer) return;
+  sendControl('pointer', action);
 }
 
 /* ---------- 连接主流程 ---------- */
@@ -620,10 +824,7 @@ async function redeemPairing() {
   } catch { /* 存不下则仅本次会话可用 */ }
   addMessage('sys', '本次配对权限：' + describeGuestScopes(S.guestScopes)
     + (S.signingAlg === 'HS256' ? '；签名走 HS256 降级（当前入口不支持 Ed25519）' : ''));
-  if (S.deviceFingerprint) {
-    addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
-      + '… 与 Mac 上显示的一致再信任这次配对');
-  }
+  // 指纹不进 UI（进度/消息不露编号）；配对信任靠扫码当面完成。
 }
 function roomWsUrl() {
   const base = (S.server || location.origin)
@@ -788,7 +989,13 @@ function disconnect(notify = true) {
     setPill('idle', '未配对');
     resetProgress();
     els.degraded.hidden = true;
+    document.body.classList.remove('is-degraded');
     els.hud.hidden = true;
+    els.hudBottom.hidden = true;
+    els.gestureHint.hidden = true;
+    resetView();
+    S.windows = []; S.selectedCaptureId = null; S.windowsLoading = false;
+    renderWindows(); updateWindowChip();
     els.btnDisconnect.hidden = true;
     els.frameImg.hidden = true;
     els.stageEmpty.hidden = false;
@@ -854,6 +1061,8 @@ function bindDataChannel(dc) {
   dc.onopen = () => {
     setStep('media', 'is-done');
     sendHelloAndStatus();
+    requestWindows();
+    applyQuality();
     if (S.mode === 'connecting') onMediaLive();
     else if (S.mode === 'degraded') exitDegraded();
   };
@@ -976,8 +1185,11 @@ function onMediaLive() {
     setPill('live', '已连接');
   }
   els.degraded.hidden = true;
+  document.body.classList.remove('is-degraded');
   els.stageEmpty.hidden = true;
   els.hud.hidden = false;
+  els.hudBottom.hidden = false;
+  els.gestureHint.hidden = false;
   els.chipMode.textContent = S.frameMode ? '帧流显示' : '实时画面';
   updateSendHint();
   refreshPathType();
@@ -988,12 +1200,16 @@ function enterDegraded(reason) {
   if (S.mode === 'demo' || S.mode === 'idle' || !S.wsOpen) return;
   const first = S.mode !== 'degraded';
   S.mode = 'degraded';
+  document.body.classList.add('is-degraded');
+  if (first) notify('system', 'XIsland · 状态模式', reason);
   setPill('degraded', '状态模式');
   setStep('signal', 'is-done');
   setStep('media', 'is-failed');
   els.degraded.hidden = false;
   els.degradedText.textContent = reason + '。状态、审批和文字仍走信令通道，可以继续用；有快照帧时会在上方显示。';
   els.hud.hidden = false;
+  els.hudBottom.hidden = false;
+  els.gestureHint.hidden = false;
   els.chipMode.textContent = '状态模式';
   if (!S.lastFrameAt) {
     els.stageEmpty.hidden = false;
@@ -1042,7 +1258,11 @@ async function handleSignalMessage(msg) {
     sendHelloAndStatus();
     // 首帧优先：不等直连探测，先要一张分片帧/状态，永不黑屏
     setPathType('state');
-    if (hasGuestScope(S.guestScopes, 'view')) sendApp({ kind: 'request-snapshot' });
+    if (hasGuestScope(S.guestScopes, 'view')) {
+      sendApp({ kind: 'request-snapshot' });
+      requestWindows();
+      applyQuality();
+    }
     return;
   }
   if (msg && (msg.type === 'ack' || msg.type === 'pong')) return;
@@ -1077,6 +1297,10 @@ async function handleSignalMessage(msg) {
       S.timers.offerFallback = setTimeout(() => { if (!S.gotOffer) makeOffer(true); }, 2500);
       return;
     }
+    return;
+  }
+  if (msg && msg.type === 'control' && msg.payload && typeof msg.payload === 'object') {
+    handleAppMessage(Object.assign({ kind: msg.kind }, msg.payload));
     return;
   }
   if (msg && msg.type === 'status' && msg.payload && typeof msg.payload === 'object') {
@@ -1214,6 +1438,31 @@ function handleAppMessage(msg) {
       }
     }
     if (removed) renderApprovals();
+  } else if (kind === 'windows' || kind === 'window-list') {
+    handleWindows(msg.windows || msg.items || []);
+  } else if (kind === 'capturestarted' || kind === 'capture-started') {
+    if (msg.windowID != null) S.selectedCaptureId = msg.windowID;
+    if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
+    renderWindows(); updateWindowChip();
+    setProgressDetail('画面已切到所选窗口');
+  } else if (kind === 'capturestopped' || kind === 'capture-stopped') {
+    S.selectedCaptureId = null;
+    renderWindows(); updateWindowChip();
+  } else if (kind === 'quality') {
+    if (typeof msg.fps === 'number') {
+      els.chipQuality.textContent = Math.round(msg.fps) + ' fps · ' + qualityPreset(settings).label;
+    }
+  } else if (kind === 'error') {
+    const code = String(msg.code || '');
+    const message = String(msg.message || '');
+    if (code === 'unknown_control' && /injectKey/.test(message)) markUnsupported('key');
+    else if (code === 'unknown_control' && /pointer/.test(message)) markUnsupported('pointer');
+    else if (code === 'listwindowsfailed' || /listWindows/i.test(message)) {
+      S.windowsLoading = false; renderWindows();
+      toast('窗口列表没拿到：确认 Mac 屏幕录制权限', 4200);
+    } else if (message) toast('Mac 提示：' + message, 4000);
+  } else if (kind === 'injected') {
+    if (msg.ok === false) toast('文字没注入成功，确认 Mac 辅助功能权限', 4200);
   } else if (kind === 'text' || kind === 'message' || kind === 'chat') {
     const text = String(msg.text || msg.message || '').trim();
     if (text && msg.from !== 'viewer') addMessage('host', text);
@@ -1288,6 +1537,16 @@ function upsertStatus(item) {
   });
 }
 function renderStatuses() {
+  for (const it of S.statuses.values()) {
+    const prev = S.prevStatusStates.get(it.id);
+    if (prev && prev !== it.state && S.mode !== 'demo') {
+      if (it.state === 'completed') notify('completion', 'XIsland · 已完成', it.title);
+      else if (it.state === 'failed' || it.state === 'approval') {
+        notify('status', 'XIsland · ' + STATE_META[it.state].label, it.title);
+      }
+    }
+    S.prevStatusStates.set(it.id, it.state);
+  }
   const items = [...S.statuses.values()].sort((a, b) =>
     (STATE_META[a.state].order - STATE_META[b.state].order) || (b.updatedAt - a.updatedAt));
   els.statusUpdated.textContent = items.length ? '更新于 ' + nowTime() : '';
@@ -1347,16 +1606,18 @@ function upsertApproval(a) {
     expiresAt: (typeof a.expiresAt === 'string' ? Date.parse(a.expiresAt) : a.expiresAt)
       || (a.deadline ? Date.parse(a.deadline) : 0)
       || (a.timeoutSec ? Date.now() + a.timeoutSec * 1000 : 0),
-    sent: '',
+    sent: '', createdAt: Date.now(),
   });
   renderApprovals();
-  if (navigator.vibrate) navigator.vibrate(60);
+  notify('approval', 'XIsland · 待审批', S.approvals.get(id)?.title || '有新的待审批');
   toast('有新的待审批', 2600);
 }
 function renderApprovals() {
   const items = [...S.approvals.values()];
   els.approvalCount.hidden = items.length === 0;
   els.approvalCount.textContent = String(items.length);
+  els.tabApprovalBadge.hidden = items.length === 0;
+  els.tabApprovalBadge.textContent = String(items.length);
   els.approvalList.innerHTML = '';
   if (!items.length) {
     els.approvalList.innerHTML =
@@ -1366,7 +1627,7 @@ function renderApprovals() {
   const riskLabel = { low: '低风险', medium: '中风险', high: '高风险' };
   for (const a of items) {
     const card = document.createElement('article');
-    card.className = 'approval';
+    card.className = 'approval risk-' + a.risk + '-card';
     const top = document.createElement('div');
     top.className = 'approval-top';
     const h = document.createElement('h3');
@@ -1387,6 +1648,14 @@ function renderApprovals() {
     if (a.source) meta.appendChild(spanText('来自 ' + a.source));
     if (a.expiresAt) meta.appendChild(spanText('', 'data-expires', a.id));
     if (meta.childNodes.length) card.appendChild(meta);
+    if (a.expiresAt && !a.sent) {
+      const bar = document.createElement('div');
+      bar.className = 'approval-countdown';
+      const fill = document.createElement('i');
+      fill.setAttribute('data-countdown', a.id);
+      bar.appendChild(fill);
+      card.appendChild(bar);
+    }
 
     if (a.sent) {
       const p = document.createElement('p');
@@ -1524,6 +1793,12 @@ function tickApprovalExpiry() {
     const sec = Math.max(0, Math.round((a.expiresAt - Date.now()) / 1000));
     node.textContent = sec > 90 ? '约 ' + Math.round(sec / 60) + ' 分钟后超时' : sec + ' 秒后超时';
   });
+  document.querySelectorAll('[data-countdown]').forEach((node) => {
+    const a = S.approvals.get(node.getAttribute('data-countdown'));
+    if (!a || !a.expiresAt) return;
+    const total = Math.max(1, a.expiresAt - (a.createdAt || a.expiresAt - 60000));
+    node.style.width = Math.max(0, Math.min(100, ((a.expiresAt - Date.now()) / total) * 100)) + '%';
+  });
 }
 setInterval(tickApprovalExpiry, 1000);
 
@@ -1550,6 +1825,8 @@ function showFrameBlob(blob, meta) {
   els.frameImg.src = url;
   els.stageEmpty.hidden = true;
   els.hud.hidden = false;
+  els.hudBottom.hidden = false;
+  els.gestureHint.hidden = false;
   if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
 }
 function acceptFrameSeq(seq) {
@@ -1721,23 +1998,8 @@ function stopScan() {
 }
 
 /* ---------- 演示模式（只看界面，不冒充已连接） ---------- */
-function startDemo() {
-  disconnect(false);
-  S.mode = 'demo';
-  S.manualClose = true;
-  setPill('degraded', '演示模式');
-  resetProgress();
-  setStep('pair', 'is-done'); setStep('signal', 'is-done');
-  setStep('negotiate', 'is-done'); setStep('media', 'is-done');
-  els.progressPath.textContent = '路径类型 · 演示（无真实连接）';
-  els.chipPath.textContent = '路径 · 演示';
-  els.btnDisconnect.hidden = false;
-  els.degraded.hidden = true;
-  els.stageEmpty.hidden = true;
-  els.hud.hidden = false;
-  els.chipMode.textContent = '演示画面';
-  els.chipQuality.textContent = '帧流预览';
-  // 本地生成的演示帧（非真实画面）
+function drawDemoFrame(win) {
+  // 本地生成的演示帧（非真实画面），标题随所选演示窗口变
   const c = document.createElement('canvas');
   c.width = 960; c.height = 600;
   const g = c.getContext('2d');
@@ -1746,13 +2008,47 @@ function startDemo() {
   g.fillStyle = grad; g.fillRect(0, 0, 960, 600);
   g.fillStyle = 'rgba(255,255,255,.10)';
   g.beginPath(); g.roundRect(70, 80, 820, 440, 36); g.fill();
-  g.fillStyle = '#f4f7ff'; g.font = '600 44px -apple-system, sans-serif';
-  g.fillText('演示画面', 120, 190);
-  g.font = '30px -apple-system, sans-serif'; g.fillStyle = 'rgba(226,235,255,.72)';
-  g.fillText('配对真实 Mac 后，这里是实时画面；', 120, 260);
-  g.fillText('打不通时自动降级为帧流 / 状态模式。', 120, 312);
+  g.fillStyle = 'rgba(255,255,255,.16)';
+  g.beginPath(); g.roundRect(70, 80, 820, 64, 32); g.fill();
+  ['#ff6b7a', '#ffc24d', '#3ddc97'].forEach((col, i) => {
+    g.fillStyle = col; g.beginPath(); g.arc(116 + i * 40, 112, 11, 0, 7); g.fill();
+  });
+  g.fillStyle = '#f4f7ff'; g.font = '600 40px -apple-system, sans-serif';
+  g.fillText(win ? win.title.slice(0, 26) : '演示画面', 120, 230);
+  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(226,235,255,.72)';
+  g.fillText('演示画面 · 配对真实 Mac 后这里是实时画面；', 120, 300);
+  g.fillText('双指捏合试试缩放，打不通时自动降级状态模式。', 120, 352);
   els.frameImg.src = c.toDataURL('image/png');
   S.lastFrameAt = Date.now();
+}
+function startDemo() {
+  disconnect(false);
+  S.mode = 'demo';
+  S.manualClose = true;
+  setPill('degraded', '演示模式');
+  resetProgress();
+  setStep('pair', 'is-done'); setStep('signal', 'is-done');
+  setStep('negotiate', 'is-done'); setStep('media', 'is-done');
+  setProgressDetail('演示模式：无真实连接，路径与延迟均为示意。');
+  els.chipPath.textContent = '路径 · 演示 · 18ms';
+  els.btnDisconnect.hidden = false;
+  els.degraded.hidden = true;
+  document.body.classList.remove('is-degraded');
+  els.stageEmpty.hidden = true;
+  els.hud.hidden = false;
+  els.hudBottom.hidden = false;
+  els.gestureHint.hidden = false;
+  els.chipMode.textContent = '演示画面';
+  els.chipQuality.textContent = '帧流预览';
+  S.windows = normalizeWindows([
+    { id: 1, title: 'XIsland — companion-48h', appName: 'Code', width: 1512, height: 945 },
+    { id: 2, title: 'zsh — Mac', appName: '终端', width: 980, height: 640 },
+    { id: 3, title: '予安的博客 · 技术', appName: 'Safari', width: 1280, height: 800 },
+    { id: 4, title: '备忘录', appName: '备忘录', width: 760, height: 920 },
+  ]);
+  S.selectedCaptureId = S.windows[0]?.captureId ?? null;
+  renderWindows(); updateWindowChip();
+  drawDemoFrame(S.windows[0]);
   showFrameMode(true);
   S.statuses.clear();
   [
@@ -1771,8 +2067,278 @@ function startDemo() {
   toast('演示模式：没有连接任何设备');
 }
 
+/* ---------- 画面手势：捏合缩放 / 平移 / 双击 ---------- */
+function applyView() {
+  const r = els.stage.getBoundingClientRect();
+  S.view = clampView(S.view, r.width, r.height);
+  els.stageMedia.style.transform =
+    'translate(' + S.view.x + 'px,' + S.view.y + 'px) scale(' + S.view.scale + ')';
+  els.stage.classList.toggle('is-zoomed', S.view.scale > 1.01);
+  els.btnZoomReset.textContent = Math.round(S.view.scale * 100) + '%';
+}
+function resetView() { S.view = identityView(); applyView(); }
+function stagePoint(ev) {
+  const r = els.stage.getBoundingClientRect();
+  return { x: ev.clientX - r.left - r.width / 2, y: ev.clientY - r.top - r.height / 2, r };
+}
+(function initGestures() {
+  const pointers = new Map();
+  let pinch = null, lastTap = 0, lastTapPos = null;
+  els.stage.addEventListener('pointerdown', (ev) => {
+    if (ev.target.closest('button, a, input, textarea, .scan-overlay, .stage-empty')) return;
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), view: { ...S.view } };
+    }
+    if (S.view.scale > 1.01) els.stage.setPointerCapture?.(ev.pointerId);
+  });
+  els.stage.addEventListener('pointermove', (ev) => {
+    if (!pointers.has(ev.pointerId)) return;
+    const prev = pointers.get(ev.pointerId);
+    pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    const r = els.stage.getBoundingClientRect();
+    if (pointers.size === 2 && pinch) {
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const mid = { x: (a.x + b.x) / 2 - r.left - r.width / 2, y: (a.y + b.y) / 2 - r.top - r.height / 2 };
+      S.view = zoomAt(pinch.view, pinch.view.scale * (dist / Math.max(1, pinch.dist)),
+        mid.x, mid.y, r.width, r.height);
+      applyView();
+    } else if (pointers.size === 1 && S.view.scale > 1.01) {
+      S.view = panBy(S.view, ev.clientX - prev.x, ev.clientY - prev.y, r.width, r.height);
+      applyView();
+    }
+  });
+  const endPointer = (ev) => {
+    const wasPinch = pointers.size >= 2;
+    pointers.delete(ev.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (wasPinch || ev.type === 'pointercancel') return;
+    // 双击/双点：放大到锚点或回全图
+    const now = Date.now();
+    const pos = stagePoint(ev);
+    if (now - lastTap < 320 && lastTapPos
+        && Math.hypot(pos.x - lastTapPos.x, pos.y - lastTapPos.y) < 48) {
+      S.view = doubleTapView(S.view, pos.x, pos.y, pos.r.width, pos.r.height);
+      applyView(); buzz(20);
+      lastTap = 0; lastTapPos = null;
+    } else { lastTap = now; lastTapPos = pos; }
+  };
+  els.stage.addEventListener('pointerup', endPointer);
+  els.stage.addEventListener('pointercancel', endPointer);
+  els.stage.addEventListener('wheel', (ev) => {
+    if (!ev.ctrlKey && !ev.metaKey) return; // 普通滚动仍滚页面
+    ev.preventDefault();
+    const pos = stagePoint(ev);
+    S.view = zoomAt(S.view, S.view.scale * (ev.deltaY < 0 ? 1.12 : 0.89),
+      pos.x, pos.y, pos.r.width, pos.r.height);
+    applyView();
+  }, { passive: false });
+  els.btnZoomIn.addEventListener('click', () => {
+    const r = els.stage.getBoundingClientRect();
+    S.view = zoomAt(S.view, S.view.scale * 1.4, 0, 0, r.width, r.height); applyView();
+  });
+  els.btnZoomOut.addEventListener('click', () => {
+    const r = els.stage.getBoundingClientRect();
+    S.view = zoomAt(S.view, S.view.scale / 1.4, 0, 0, r.width, r.height); applyView();
+  });
+  els.btnZoomReset.addEventListener('click', resetView);
+  window.addEventListener('resize', applyView);
+})();
+
+/* ---------- 虚拟键盘构建 ---------- */
+(function buildKeyboard() {
+  for (const mod of MODIFIER_KEYS) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'vk-key'; b.textContent = mod.label;
+    b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-label', '修饰键 ' + mod.id);
+    b.addEventListener('click', () => {
+      const on = !S.stickyMods.has(mod.id);
+      if (on) S.stickyMods.add(mod.id); else S.stickyMods.delete(mod.id);
+      b.classList.toggle('is-armed', on);
+      b.setAttribute('aria-pressed', String(on));
+      buzz(15);
+    });
+    els.vkMods.appendChild(b);
+  }
+  for (const row of KEY_ROWS) {
+    const div = document.createElement('div');
+    div.className = 'vk-row';
+    for (const keyDef of row) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'vk-key' + (keyDef.wide ? ' is-wide' : '');
+      b.textContent = keyDef.label;
+      b.addEventListener('click', () => {
+        sendKeyEvent(buildKeyEvent(keyDef, [...S.stickyMods]), keyDef.label);
+        S.stickyMods.clear();
+        els.vkMods.querySelectorAll('.vk-key').forEach((n) => {
+          n.classList.remove('is-armed'); n.setAttribute('aria-pressed', 'false');
+        });
+      });
+      div.appendChild(b);
+    }
+    els.vkRows.appendChild(div);
+  }
+  const syncMode = () => {
+    els.vkModeDirect.setAttribute('aria-pressed', String(settings.keyboardDirect));
+    els.vkModeComposer.setAttribute('aria-pressed', String(!settings.keyboardDirect));
+  };
+  els.vkModeDirect.addEventListener('click', () => {
+    settings.keyboardDirect = true; saveSettings(); syncMode();
+  });
+  els.vkModeComposer.addEventListener('click', () => {
+    settings.keyboardDirect = false; saveSettings(); syncMode();
+  });
+  syncMode();
+  els.btnToggleKeyboard.addEventListener('click', () => {
+    const open = els.vkeyboard.hidden;
+    els.vkeyboard.hidden = !open;
+    els.btnToggleKeyboard.setAttribute('aria-expanded', String(open));
+    els.btnToggleKeyboard.textContent = open ? '收起键盘' : '虚拟键盘';
+  });
+})();
+
+/* ---------- 虚拟触控板（开关打开才出现） ---------- */
+function applyTouchpadSetting() {
+  els.touchpadCard.hidden = !settings.touchpad;
+  els.setTouchpad.setAttribute('aria-checked', String(settings.touchpad));
+  els.padCursor.hidden = !settings.touchpad || els.hud.hidden;
+}
+(function initTouchpad() {
+  const active = new Map();
+  let start = null, lastSend = 0, pending = { dx: 0, dy: 0 };
+  const moveCursor = (dx, dy) => {
+    S.padCursorPos.x = Math.min(.97, Math.max(.03, S.padCursorPos.x + dx / 900));
+    S.padCursorPos.y = Math.min(.94, Math.max(.06, S.padCursorPos.y + dy / 620));
+    els.padCursor.style.left = (S.padCursorPos.x * 100) + '%';
+    els.padCursor.style.top = (S.padCursorPos.y * 100) + '%';
+    els.padCursor.hidden = !settings.touchpad;
+  };
+  els.touchpad.addEventListener('pointerdown', (ev) => {
+    active.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (!start) start = { at: Date.now(), moved: 0, pointers: active.size };
+    start.pointers = Math.max(start.pointers, active.size);
+    els.touchpad.setPointerCapture?.(ev.pointerId);
+    const r = els.touchpad.getBoundingClientRect();
+    els.touchpadDot.style.left = (ev.clientX - r.left) + 'px';
+    els.touchpadDot.style.top = (ev.clientY - r.top) + 'px';
+  });
+  els.touchpad.addEventListener('pointermove', (ev) => {
+    if (!active.has(ev.pointerId) || !start) return;
+    const prev = active.get(ev.pointerId);
+    const dx = ev.clientX - prev.x, dy = ev.clientY - prev.y;
+    active.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    start.moved += Math.hypot(dx, dy);
+    const r = els.touchpad.getBoundingClientRect();
+    els.touchpadDot.style.left = (ev.clientX - r.left) + 'px';
+    els.touchpadDot.style.top = (ev.clientY - r.top) + 'px';
+    const action = interpretPadGesture({
+      pointers: active.size, dx, dy, durationMs: 999, movedPx: 999,
+    });
+    if (action.kind === 'move') moveCursor(action.dx, action.dy);
+    pending.dx += action.dx || 0; pending.dy += action.dy || 0;
+    const now = Date.now();
+    if (now - lastSend > 50 && (pending.dx || pending.dy)) { // 20Hz 节流
+      sendPointer({ kind: action.kind, dx: pending.dx, dy: pending.dy });
+      pending = { dx: 0, dy: 0 }; lastSend = now;
+    }
+  });
+  const end = (ev) => {
+    active.delete(ev.pointerId);
+    if (active.size || !start) return;
+    const action = interpretPadGesture({
+      pointers: start.pointers, durationMs: Date.now() - start.at, movedPx: start.moved,
+    });
+    if (action.kind === 'click') { buzz(25); sendPointer(action); }
+    if (pending.dx || pending.dy) {
+      sendPointer({ kind: start.pointers >= 2 ? 'scroll' : 'move', ...pending });
+      pending = { dx: 0, dy: 0 };
+    }
+    start = null;
+  };
+  els.touchpad.addEventListener('pointerup', end);
+  els.touchpad.addEventListener('pointercancel', end);
+  $('btnPadLeft').addEventListener('click', () => { buzz(25); sendPointer({ kind: 'click', button: 'left' }); });
+  $('btnPadRight').addEventListener('click', () => { buzz(25); sendPointer({ kind: 'click', button: 'right' }); });
+})();
+
+/* ---------- 设置页构建 ---------- */
+(function buildSettings() {
+  els.setTouchpad.addEventListener('click', () => {
+    settings.touchpad = !settings.touchpad;
+    saveSettings(); applyTouchpadSetting(); buzz(20);
+    toast(settings.touchpad ? '虚拟触控板已打开，在画面下方' : '虚拟触控板已关闭');
+    if (settings.touchpad) els.touchpadCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+  els.setHaptics.setAttribute('aria-checked', String(settings.haptics));
+  els.setHaptics.addEventListener('click', () => {
+    settings.haptics = !settings.haptics;
+    saveSettings();
+    els.setHaptics.setAttribute('aria-checked', String(settings.haptics));
+    buzz(30);
+  });
+  els.qualitySeg.querySelectorAll('[data-quality]').forEach((b) => {
+    b.addEventListener('click', () => {
+      settings.quality = b.dataset.quality;
+      saveSettings(); applyQuality(); buzz(20);
+      toast('画质：' + QUALITY_PRESETS[settings.quality].label);
+    });
+  });
+  for (const cat of PUSH_CATEGORIES) {
+    const row = document.createElement('div');
+    row.className = 'push-row';
+    const text = document.createElement('div');
+    text.className = 'setting-text';
+    const strong = document.createElement('strong');
+    strong.textContent = cat.label + '静音';
+    const hint = document.createElement('span');
+    hint.textContent = cat.hint;
+    text.append(strong, hint);
+    const sw = document.createElement('button');
+    sw.type = 'button'; sw.className = 'switch';
+    sw.setAttribute('role', 'switch');
+    sw.setAttribute('aria-label', cat.label + '静音');
+    sw.setAttribute('aria-checked', String(settings.pushMute[cat.id]));
+    sw.innerHTML = '<span class="switch-knob"></span>';
+    sw.addEventListener('click', () => {
+      settings.pushMute[cat.id] = !settings.pushMute[cat.id];
+      saveSettings();
+      sw.setAttribute('aria-checked', String(settings.pushMute[cat.id]));
+      buzz(18);
+    });
+    row.append(text, sw);
+    els.pushMuteRows.appendChild(row);
+  }
+  const syncNotify = () => {
+    if (!('Notification' in window)) {
+      els.notifyState.textContent = '此浏览器不支持系统通知';
+      els.btnNotifyPerm.disabled = true;
+      return;
+    }
+    const map = { granted: '系统通知已开启', denied: '系统通知被浏览器拒绝', default: '系统通知未开启' };
+    els.notifyState.textContent = map[Notification.permission] || '';
+    els.btnNotifyPerm.hidden = Notification.permission === 'granted';
+  };
+  els.btnNotifyPerm.addEventListener('click', async () => {
+    try { await Notification.requestPermission(); } catch { /* ignore */ }
+    syncNotify();
+  });
+  syncNotify();
+  applyTouchpadSetting();
+  applyQuality(false);
+})();
+
 /* ---------- 事件绑定 ---------- */
 $('btnScan').addEventListener('click', startScan);
+els.btnRefreshWindows.addEventListener('click', () => {
+  if (S.mode === 'demo') { toast('演示窗口已是最新'); return; }
+  if (!S.wsOpen && !S.dc) { toast('还没连上，先配对连接'); return; }
+  requestWindows(true);
+});
+els.windowSearch.addEventListener('input', renderWindows);
 $('btnScanHero').addEventListener('click', startScan);
 $('btnScanStop').addEventListener('click', stopScan);
 $('btnDemo').addEventListener('click', startDemo);
@@ -1876,6 +2442,8 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 (function init() {
   resetProgress();
   updateSendHint();
+  renderWindows();
+  applyView();
   // 旧版明文私钥不等配对、启动即迁移进 IndexedDB 并清除明文
   ensureSigningMigration();
   const fromUrl = parsePairingText(location.href);

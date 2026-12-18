@@ -14,6 +14,9 @@
 | `features-v22.mjs` / `features-ui.mjs` | 协议 v2.2：口述草稿/附件分片/任务关注/设备列表纯逻辑与 UI 注入 |
 | `bridge-v2.mjs` | Bridge Protocol v2 纯逻辑：签名信封、frame-chunk 重组、二进制帧解析、统一 ack、Mixed Content 防护（无 DOM，Node 可测） |
 | `test-bridge-v2.mjs` | 上述逻辑自测，含与 `../approval/src/signing.mjs` 的签名互验 |
+| `ui-logic.mjs` | UI 纯逻辑：设置（触控板默认关）、窗口模型、手势变换、虚拟键盘、推送分类、画质档位 |
+| `test-ui-logic.mjs` | 上述 UI 逻辑自测 |
+| `screenshots/` | 演示模式手机尺寸截图（390×844，本地示例数据） |
 | `test-signing-storage.mjs` | 私钥存储自测：不可导出 CryptoKey 存 IndexedDB、旧明文迁移清除 |
 | `manifest.webmanifest` | PWA 安装信息（standalone、192/512/maskable 图标） |
 | `sw.js` | 离线外壳缓存（不缓存令牌 URL 与任何业务数据） |
@@ -170,6 +173,33 @@ WebRTC 协商口径：host 是 offerer（视频轨 + `companion` DataChannel）�
 （只 recvonly 视频，无音频轨）。host `hello` 带 `webrtc.enabled=false`
 或回 `webrtc-unsupported` 时立刻帧流降级，不等媒体超时。零中转：
 默认只有公共 STUN 做地址发现，直连失败落回 frame-chunk，不设 TURN。
+
+## 界面（手机优先，Liquid Glass）
+
+- **窗口列表**：配对后自动 `listWindows`，缩略卡（应用色块 + 首字母 + 标题 +
+  尺寸，在屏大窗优先）点选即 `startCapture`（带画质档位的 `maxWidth/fps`）；
+  可搜索、刷新。界面不显示 windowID/pid/bundleID，编号只在协议内部用。
+- **连接进度**：五段步进（配对/信令/协商/画面/路径）+ 一行详情，只报
+  **路径类型与 RTT**（如「NAT 穿透 · 42ms」），不露 IP、端口或任何编号。
+- **画面手势**：双指捏合以锚点缩放（1–4×）、放大后单指拖动平移（不露边）、
+  双击放大/回全图、HUD 缩放按钮与百分比；未放大时单指仍滚页面。
+- **虚拟键盘**：esc/tab/⌫/⏎、方向键、空格、⌘C/V/X/Z/A/S 与粘滞修饰键
+  （⌘⌥⌃⇧ 点一次对下一键生效）；可切换「直接发 Mac / 填到文本框」。
+  文本键走 `injectText`；特殊键发 `control/injectKey`，旧 host 回
+  `unknown_control` 时界面明确提示不支持并停止再发，不刷错误。
+- **虚拟触控板**：**可选开关、默认关，关着整卡不出现（不常驻）**；打开后在
+  画面下方，单指移动/轻点左键/双指轻点右键/双指滚动 + 左右键按钮，
+  20Hz 节流发 `control/pointer`，旧 host 不支持时同样明确提示。
+  演示模式下光标在画面上本地移动。
+- **审批**：74px 大按钮、风险色条、超时倒计时条、底部导航审批角标；
+  高风险二次确认不变。
+- **状态模式**：横幅 + 画面降饱和 + 审批卡描边提醒，状态/审批/文字照常。
+- **设置**（本机 `localStorage` 持久化）：触控板开关（默认关）、画质档位
+  （流畅 10fps/960 · 均衡 15fps/1280 · 清晰 20fps/1920，`setQuality` 帧率
+  立即生效、宽度下次选窗生效）、**推送分类静音**（审批/状态变化/完成/
+  连接四类，静音只关震动与系统通知、内容照常显示；系统通知需用户点
+  「开启系统通知」授权，服务端 Web Push 尚未接通）、震动反馈开关。
+- 底部玻璃导航（画面/窗口/审批/设置）仅手机宽度显示；顶栏吸顶。
 
 ## 降级规则
 

@@ -2,7 +2,7 @@
 /* XIsland PWA 离线壳：只缓存应用外壳。
    不缓存带令牌的 URL、不拦截 WebSocket（SW 本来也拦不了）、
    不缓存任何配对/审批数据。升级时改 VERSION 即可清旧壳。 */
-const VERSION = 'xisland-pwa-v3';
+const VERSION = 'xisland-pwa-v4';
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   './app.js',
   './bridge-v2.mjs',
   './path-probe.mjs',
+  './ui-logic.mjs',
   './features-v22.mjs',
   './features-ui.mjs',
   './manifest.webmanifest',
@@ -55,13 +56,19 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
+  // stale-while-revalidate：先给缓存壳（离线/秒开），后台拉新版
+  // 更新缓存，下次打开即新 UI——不再被旧壳长期挡住。
+  const isShell = SHELL.some((p) => url.pathname.endsWith(p.replace('./', '/')));
   event.respondWith(
-    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
-      if (res.ok && SHELL.some((p) => url.pathname.endsWith(p.replace('./', '/')))) {
-        const copy = res.clone();
-        caches.open(VERSION).then((cache) => cache.put(req, copy));
-      }
-      return res;
-    }))
+    caches.match(req).then((hit) => {
+      const refresh = fetch(req).then((res) => {
+        if (res.ok && isShell) {
+          const copy = res.clone();
+          caches.open(VERSION).then((cache) => cache.put(req, copy));
+        }
+        return res;
+      }).catch(() => hit);
+      return hit || refresh;
+    })
   );
 });
