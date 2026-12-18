@@ -325,6 +325,13 @@ struct InputRateLimiter {
         self.tokens = capacity
     }
 
+    /// Binary floating point lands a hair under a whole token on
+    /// refills that are exact on paper (0.1 s × 10/s =
+    /// 0.9999999999999999), which silently costs the guest a token per
+    /// burst. Tolerate that rounding error only; it is far below any
+    /// rate that matters at these limits.
+    private static let tokenEpsilon = 1e-9
+
     mutating func allow(now: Double) -> Bool {
         if let lastRefill = lastRefill {
             // A backwards clock step refills nothing.
@@ -332,8 +339,8 @@ struct InputRateLimiter {
             tokens = min(capacity, tokens + elapsed * refillPerSecond)
         }
         lastRefill = now
-        guard tokens >= 1 else { return false }
-        tokens -= 1
+        guard tokens >= 1 - Self.tokenEpsilon else { return false }
+        tokens = max(0, tokens - 1)
         return true
     }
 }
