@@ -923,3 +923,7 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
 .zoom-controls { padding: 2px; border-radius: 999px; }
 .zoom-btn { position: relative; min-width: 34px; min-height: 34px; border-radius: 999px; }
 .zoom-btn::after { content: ""; position: absolute; inset: -5px; }
+/* v3.3.1 豆包复核修复：底栏含边框总高 62（内衬 3 + 丸 54 + 边框 1×2）；
+   舞台严格同心 24 − (内衬 12 + 边框 1) = 11 */
+.tabbar { padding: 3px; }
+.stage { border-radius: 11px; }
