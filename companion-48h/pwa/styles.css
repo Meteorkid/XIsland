@@ -857,3 +857,69 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
   /* P8 risk 徽章 */ .risk { color: #f5f3ee; background: rgba(255,255,255,.14); }
   .risk-low { color: #32d74b; } .risk-medium { color: #ffa340; } .risk-high { color: #ff6961; }
 }
+
+/* ---------- v3.3 按键数值比例（Apple 几何调研落地） ----------
+   依据：Apple HIG Buttons（胶囊优先、命中区 ≥44pt）、WWDC25 Liquid Glass
+   （胶囊几何天然同心、控件/栏/分组圆角呼应）、开源实测（iOS 26/27
+   UIButton glass 尺寸：Large 50pt 内边距 20×15、Medium 34pt 12×7、
+   Small 28pt 10×5；TabBar 胶囊高 62、距边 21、选中丸 54-56；
+   Segmented Large 48/段44/内衬2/间隔4；Switch 51×31 钮27 行程20）。
+   规则：胶囊半径 = 高/2；嵌套同心 inner = outer − padding；
+   卡片/舞台用连续曲率近似（CSS 无 squircle，半径略放大读感更近，
+   支持 corner-shape 时启用）。 */
+:root {
+  --r-card: 24px;          /* 内容卡（sheet 34 / widget 22 之间） */
+  --r-inner: 16px;         /* 卡内嵌套卡：24 − 8 间隔 */
+  --r-stage: 12px;         /* 舞台：卡 24 − 内衬 12，同心 */
+  --r-field: 12px;         /* 输入框圆角矩形（非胶囊） */
+  --r-key: 8px;            /* 键盘键 */
+  --btn-h-lg: 50px; --btn-h-md: 34px; --btn-h-sm: 28px;
+}
+@supports (corner-shape: squircle) {
+  .glass, .approval, .window-card, .stage, .vkeyboard, .touchpad { corner-shape: squircle; }
+}
+/* 主按钮 Large：50 高、内边距 15×20、半径 25 = 高/2 */
+.btn { min-height: var(--btn-h-lg); padding: 15px 20px; border-radius: 999px; line-height: 20px; }
+/* 小按钮 Medium 视觉 34（内边距 7×12），透明外扩命中区补足 44 */
+.btn-small, .stage-toolbar .btn {
+  position: relative; min-height: var(--btn-h-md); padding: 7px 12px;
+  font-size: 15px; line-height: 20px; border-radius: 999px;
+}
+.btn-small::after, .stage-toolbar .btn::after { content: ""; position: absolute; inset: -5px 0; }
+.stage-toolbar { gap: 8px; }
+/* 审批双按钮：Large 50（原 54 过高），间隔 12 */
+.approval-actions { gap: 12px; }
+.btn-approve, .btn-deny { min-height: var(--btn-h-lg); padding: 15px 20px; border-radius: 999px; line-height: 20px; }
+.btn-send { min-height: var(--btn-h-lg); padding: 15px 20px; }
+/* 状态胶囊 Medium 34 */
+.island-pill { min-height: var(--btn-h-md); padding: 7px 12px; }
+/* 分段控件 Large：轨 48、内衬 2、段间隔 4、段高 44、段半径 22 */
+.segmented { padding: 2px; gap: 4px; border-radius: 999px; }
+.segmented button { min-height: 44px; padding: 12px 16px; border-radius: 999px; line-height: 20px; }
+/* 开关还原系统尺寸 51×31、钮 27、行程 20（命中区外扩保留） */
+.switch { width: 51px; height: 31px; border-radius: 999px; }
+.switch-knob { width: 27px; height: 27px; top: 2px; left: 2px; }
+.switch[aria-checked="true"] .switch-knob { transform: translateX(20px); }
+/* 底栏：胶囊高 62（内衬 4 + 选中丸 54）、距底 21、丸半径 27 */
+.tabbar { bottom: calc(env(safe-area-inset-bottom) + 21px); padding: 4px; gap: 2px; border-radius: 999px; }
+.tabbar a { min-height: 54px; min-width: 64px; padding: 7px 16px 6px; border-radius: 999px; }
+.toast { bottom: calc(env(safe-area-inset-bottom) + 95px); }
+/* 同心嵌套：舞台 12、审批/窗口卡 16、缩略图 16−10=6→8 下限、键盘 16/键 8 */
+.stage { border-radius: var(--r-stage); }
+.approval, .window-card { border-radius: var(--r-inner); }
+.window-thumb { border-radius: 8px; }
+.vkeyboard { border-radius: var(--r-inner); padding: 10px; }
+.vk-key { min-height: 44px; border-radius: var(--r-key); }
+.vk-mods .vk-key { min-height: 44px; }
+.touchpad { border-radius: var(--r-inner); }
+.touchpad-buttons .btn { min-height: var(--btn-h-lg); }
+/* 输入类圆角矩形 12、高 48→44（搜索/表单），composer 胶囊化 */
+.search-field input, .field input { min-height: 44px; border-radius: var(--r-field); padding: 11px 14px; }
+.approval-answer input { min-height: var(--btn-h-lg); border-radius: 999px; padding: 0 18px; }
+.composer textarea { border-radius: 22px; padding: 12px 16px; }
+.msg { border-radius: 20px; padding: 9px 14px; }
+.brand img { border-radius: 22.37%; } /* App 图标连续曲率占比 */
+/* 缩放控件：视觉 34 圆钮（Medium），命中外扩 44 */
+.zoom-controls { padding: 2px; border-radius: 999px; }
+.zoom-btn { position: relative; min-width: 34px; min-height: 34px; border-radius: 999px; }
+.zoom-btn::after { content: ""; position: absolute; inset: -5px; }
