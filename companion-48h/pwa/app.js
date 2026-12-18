@@ -596,8 +596,7 @@ function renderWindows() {
     const thumb = document.createElement('div');
     thumb.className = 'window-thumb';
     thumb.style.aspectRatio = String(win.aspect);
-    thumb.style.background = 'linear-gradient(160deg, hsl(' + win.hue + ' 18% 26%), hsl('
-      + win.hue + ' 14% 17%))';
+    thumb.style.background = 'linear-gradient(160deg, #3a3a3c, #2c2c2e)';
     const dots = document.createElement('span');
     dots.className = 'window-dots';
     dots.innerHTML = '<i></i><i></i><i></i>';
@@ -2475,7 +2474,11 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     let best = null, bestRatio = 0;
     for (const [id, r] of seen) if (r > bestRatio) { bestRatio = r; best = id; }
     if (!best) return;
-    for (const a of links) a.classList.toggle('is-active', a === byId.get(best));
+    for (const a of links) {
+      const on = a === byId.get(best);
+      a.classList.toggle('is-active', on);
+      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    }
   }, { threshold: [0, .25, .5, .75] });
   for (const id of byId.keys()) { const el = document.getElementById(id); if (el) io.observe(el); }
   links[0].classList.add('is-active');
