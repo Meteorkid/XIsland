@@ -44,7 +44,9 @@ enum TextInjector {
         }
     }
 
-    private static let queue = DispatchQueue(label: "xisland.machost.inject", qos: .userInitiated)
+    /// Shared with InputInjector (key/pointer) so every synthetic
+    /// input event serializes on one queue in arrival order.
+    static let queue = DispatchQueue(label: "xisland.machost.inject", qos: .userInitiated)
     /// Incremented per paste (only touched on `queue`) so a delayed
     /// pasteboard restore never clobbers a newer injection.
     private static var pasteGeneration = 0

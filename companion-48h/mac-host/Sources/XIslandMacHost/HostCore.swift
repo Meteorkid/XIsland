@@ -50,6 +50,37 @@ final class HostCore {
     var deviceRevokeProvider: ((String, Bool,
                                 @escaping ([String: Any]?) -> Void) -> Void)?
 
+    /// Window the shared capture stream is watching, for key/pointer
+    /// injection targeting (InputInjector): keys activate its app,
+    /// pointer deltas clamp inside its frame. Set on startCapture,
+    /// cleared on stop/error, refreshed at most every 2 s while input
+    /// arrives so a moved/resized window stays mapped correctly.
+    /// All fields below are guarded by `lock`.
+    private struct CapturedTarget {
+        var windowID: UInt32
+        var pid: Int32
+        var frame: CGRect
+    }
+    private var capturedTarget: CapturedTarget?
+    private var capturedTargetRefreshedAt: Date?
+    private var capturedTargetRefreshInFlight = false
+    /// Input rate limits (token buckets, InputRateLimiter): keys are
+    /// human taps/shortcuts, pointer move/scroll is the PWA's 20 Hz
+    /// touchpad stream, clicks are taps. Bursts absorb jitter; the
+    /// sustained rates bound a buggy/hostile guest well below what
+    /// would make the Mac unusable, and each category is separate so
+    /// a move flood cannot starve clicks or keys.
+    private var keyLimiter = InputRateLimiter(capacity: 20,
+                                              refillPerSecond: 20)
+    private var pointerMoveLimiter = InputRateLimiter(capacity: 45,
+                                                      refillPerSecond: 30)
+    private var pointerClickLimiter = InputRateLimiter(capacity: 10,
+                                                       refillPerSecond: 10)
+    /// Last input-error receipt per throttle key, so a 20 Hz pointer
+    /// stream hitting no-capture / rate-limit / accessibility errors
+    /// toasts at most once per 2 s instead of flooding the guest.
+    private var lastInputErrorAt: [String: Date] = [:]
+
     private var captureStartedAt: Date?
     private var firstFrameAt: Date?
     private var frameBytesWindow: [Int] = []
@@ -74,7 +105,12 @@ final class HostCore {
         self.engine = CaptureEngine(config: config)
         engine.onFrame = { [weak self] frame in self?.broadcast(frame) }
         engine.onStopped = { [weak self] reason in
-            self?.broadcastText(["type": "captureStopped", "reason": reason])
+            guard let self = self else { return }
+            self.lock.lock()
+            self.capturedTarget = nil
+            self.capturedTargetRefreshedAt = nil
+            self.lock.unlock()
+            self.broadcastText(["type": "captureStopped", "reason": reason])
         }
     }
 
@@ -180,7 +216,8 @@ final class HostCore {
             "webrtc": WebRTCGate.helloObject(),
             // Protocol v2.2 capability advertisement (additive; old
             // PWA builds ignore unknown hello fields).
-            "features": ["attachment", "task-follow", "device-list"],
+            "features": ["attachment", "task-follow", "device-list",
+                         "inject-key", "pointer"],
             "attachmentMaxBytes": AttachmentStore.maxBytes,
             "followCategories": ["supplement", "approval", "completion"],
             "followTtlMs": FollowRegistry.ttl * 1000,
@@ -251,10 +288,23 @@ final class HostCore {
                                                     fps: message.fps)
                     } catch {
                         self.lock.lock()
-                        if self.captureSessionId == sessionId { self.captureSessionId = nil }
+                        if self.captureSessionId == sessionId {
+                            self.captureSessionId = nil
+                            self.capturedTarget = nil
+                            self.capturedTargetRefreshedAt = nil
+                        }
                         self.lock.unlock()
                         throw error
                     }
+                    // Key/pointer injection target: the window now
+                    // being watched (frame + owning pid).
+                    self.lock.lock()
+                    self.capturedTarget = CapturedTarget(
+                        windowID: windowID,
+                        pid: window.owningApplication?.processID ?? 0,
+                        frame: window.frame)
+                    self.capturedTargetRefreshedAt = Date()
+                    self.lock.unlock()
                     let settings = self.engine.currentSettings
                     self.broadcastText(["type": "captureStarted",
                                         "windowID": Int(windowID),
@@ -272,6 +322,8 @@ final class HostCore {
                 self.lock.lock()
                 let sessionId = self.captureSessionId
                 self.captureSessionId = nil
+                self.capturedTarget = nil
+                self.capturedTargetRefreshedAt = nil
                 self.lock.unlock()
                 var object: [String: Any] = ["type": "captureStopped",
                                              "reason": "client request"]
@@ -297,6 +349,10 @@ final class HostCore {
                     self.sendError(code: "injectFailed", message: error.description, to: sink)
                 }
             }
+        case "injectKey":
+            handleInjectKey(message, from: sink)
+        case "pointer":
+            handlePointer(message, from: sink)
         case "ping":
             send(["type": "pong",
                   "ts": message.ts ?? 0,
@@ -463,6 +519,170 @@ final class HostCore {
         let resolvedMode = TextInjector.Mode(rawValue: mode ?? "paste") ?? .paste
         TextInjector.inject(text: text, mode: resolvedMode, submit: submit,
                             activatePID: pid, completion: completion)
+    }
+
+    // MARK: Key / pointer injection (control/injectKey, control/pointer)
+
+    /// Scope note: guest traffic reaches here only after the inject
+    /// gate in SignalingClient.handleControl (and the signaling
+    /// relay's own gate); local LAN-token clients are not scope-gated,
+    /// same as injectText. Validation, rate limiting and the
+    /// captured-window mapping below apply to both paths.
+    private func handleInjectKey(_ message: ClientMessage,
+                                 from sink: ClientSink) {
+        let stroke: KeyStroke
+        switch KeyMap.resolve(key: message.key,
+                              modifiers: message.modifiers) {
+        case .success(let resolved):
+            stroke = resolved
+        case .failure(let error):
+            sendInputError(code: "badRequest", message: error.description,
+                           throttleKey: "injectKey:badRequest", to: sink)
+            return
+        }
+        guard allowInput(.key) else {
+            sendInputError(code: "rate_limited",
+                           message: InputValidationError.rateLimited.description,
+                           throttleKey: "injectKey:rate_limited", to: sink)
+            return
+        }
+        // With a capture running the key goes to that window's app;
+        // without one it goes to the frontmost app, like injectText
+        // without a pid (the virtual keyboard stays usable before a
+        // window is picked).
+        let target = currentCapturedTarget()
+        maybeRefreshCapturedTarget()
+        InputInjector.injectKey(stroke, activatePID: target?.pid) {
+            [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success:
+                self.send(["type": "injected", "ok": true,
+                           "input": "injectKey"], to: sink)
+            case .failure(let error):
+                self.sendInputError(code: "injectFailed",
+                                    message: error.description,
+                                    throttleKey: "injectKey:injectFailed",
+                                    to: sink)
+            }
+        }
+    }
+
+    private func handlePointer(_ message: ClientMessage,
+                               from sink: ClientSink) {
+        let action: PointerAction
+        switch PointerAction.resolve(kind: message.pointerKind,
+                                     button: message.button,
+                                     dx: message.dx, dy: message.dy) {
+        case .success(let resolved):
+            action = resolved
+        case .failure(let error):
+            sendInputError(code: "badRequest", message: error.description,
+                           throttleKey: "pointer:badRequest", to: sink)
+            return
+        }
+        // Pointer deltas only mean something mapped onto the window
+        // being watched; without a capture there is no safe target,
+        // so refuse instead of clicking wherever the cursor sits.
+        guard let target = currentCapturedTarget() else {
+            sendInputError(code: "no_capture",
+                           message: InputValidationError.noCapture.description,
+                           throttleKey: "pointer:no_capture", to: sink)
+            return
+        }
+        guard allowInput(action.isClick ? .pointerClick : .pointerMove)
+        else {
+            sendInputError(code: "rate_limited",
+                           message: InputValidationError.rateLimited.description,
+                           throttleKey: "pointer:rate_limited", to: sink)
+            return
+        }
+        maybeRefreshCapturedTarget()
+        // No success receipt: move/scroll arrive at 20 Hz and a reply
+        // per event would flood the guest (and the relay rate bucket)
+        // for zero information; the next frame is the feedback.
+        InputInjector.injectPointer(action, windowFrame: target.frame,
+                                    activatePID: target.pid) {
+            [weak self] result in
+            guard let self = self, case .failure(let error) = result
+            else { return }
+            self.sendInputError(code: "injectFailed",
+                                message: error.description,
+                                throttleKey: "pointer:injectFailed",
+                                to: sink)
+        }
+    }
+
+    private enum InputCategory {
+        case key, pointerMove, pointerClick
+    }
+
+    private func allowInput(_ category: InputCategory) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        defer { lock.unlock() }
+        switch category {
+        case .key: return keyLimiter.allow(now: now)
+        case .pointerMove: return pointerMoveLimiter.allow(now: now)
+        case .pointerClick: return pointerClickLimiter.allow(now: now)
+        }
+    }
+
+    private func currentCapturedTarget() -> CapturedTarget? {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedTarget
+    }
+
+    /// Re-read the captured window's frame/pid at most every 2 s
+    /// while input arrives (the window may have been moved or resized
+    /// on the Mac since startCapture). Fire-and-forget: the current
+    /// event uses the cached frame, the next ones get the fresh one.
+    /// A vanished window keeps the cached frame — CaptureEngine's
+    /// onStopped clears the target when the stream actually dies.
+    private func maybeRefreshCapturedTarget() {
+        lock.lock()
+        guard let target = capturedTarget,
+              !capturedTargetRefreshInFlight,
+              capturedTargetRefreshedAt.map({
+                  Date().timeIntervalSince($0) >= 2
+              }) ?? true else {
+            lock.unlock()
+            return
+        }
+        capturedTargetRefreshInFlight = true
+        lock.unlock()
+        Task { [weak self] in
+            let window = try? await WindowCatalog.window(
+                withID: target.windowID)
+            guard let self = self else { return }
+            self.lock.lock()
+            self.capturedTargetRefreshInFlight = false
+            self.capturedTargetRefreshedAt = Date()
+            if let window = window,
+               self.capturedTarget?.windowID == target.windowID {
+                self.capturedTarget = CapturedTarget(
+                    windowID: target.windowID,
+                    pid: window.owningApplication?.processID ?? target.pid,
+                    frame: window.frame)
+            }
+            self.lock.unlock()
+        }
+    }
+
+    /// Error receipt throttled to one per 2 s per throttle key.
+    private func sendInputError(code: String, message: String,
+                                throttleKey: String, to sink: ClientSink) {
+        let now = Date()
+        lock.lock()
+        if let last = lastInputErrorAt[throttleKey],
+           now.timeIntervalSince(last) < 2 {
+            lock.unlock()
+            return
+        }
+        lastInputErrorAt[throttleKey] = now
+        lock.unlock()
+        sendError(code: code, message: message, to: sink)
     }
 
     // MARK: Protocol v2.2 attachment + follow

@@ -904,7 +904,7 @@ extension SignalingClient {
             if merged["submit"] == nil { merged["submit"] = true }
             forwardControl(merged, sessionId: sessionId)
         case "listWindows", "startCapture", "stopCapture", "setQuality",
-             "injectText", "permissions", "ping",
+             "injectText", "injectKey", "pointer", "permissions", "ping",
              // Protocol v2.2 guest controls (scope table in
              // GuestScopes already gated them above).
              "attachment-begin", "attachment-chunk", "attachment-complete",

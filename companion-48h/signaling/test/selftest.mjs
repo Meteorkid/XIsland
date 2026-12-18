@@ -762,6 +762,95 @@ try {
     h.close(); g.close();
   });
 
+  await check("injectKey/pointer need inject scope, relay live, host cannot forge them", async () => {
+    const view = await scopedPair(["view"], null);
+    view.guest.send({ v: 2, type: "control", kind: "injectKey", id: "vk-key",
+      payload: { key: "escape", modifiers: [] } });
+    const e1 = await view.guest.waitFor(
+      (m) => m.type === "error" && m.id === "vk-key", "injectKey denied");
+    assert.equal(e1.code, "forbidden_scope");
+    assert.deepEqual(e1.requiredScopes, ["inject"]);
+    // PWA room form: status/control wrapping the v2 control envelope.
+    view.guest.send({ v: 2, type: "status", kind: "control", id: "vk-ptr",
+      payload: { v: 2, type: "control", kind: "pointer",
+        payload: { kind: "click", button: "left" } } });
+    const e2 = await view.guest.waitFor(
+      (m) => m.type === "error" && m.id === "vk-ptr", "pointer denied");
+    assert.equal(e2.code, "forbidden_scope");
+    view.host.close(); view.guest.close();
+
+    const full = await scopedPair(["view", "inject"], null);
+    full.guest.send({ v: 2, type: "control", kind: "injectKey", id: "ik-1",
+      payload: { key: "c", modifiers: ["command"] } });
+    const key = await full.host.waitFor(
+      (m) => m.kind === "injectKey" && m.id === "ik-1", "injectKey relayed");
+    assert.equal(key.payload.key, "c");
+    full.guest.send({ v: 2, type: "status", kind: "control", id: "pt-1",
+      payload: { v: 2, type: "control", kind: "pointer",
+        payload: { kind: "move", dx: 12, dy: -4 } } });
+    const ptr = await full.host.waitFor(
+      (m) => m.kind === "control" && m.id === "pt-1", "pointer relayed");
+    assert.equal(ptr.payload.kind, "pointer");
+    assert.equal(ptr.payload.payload.dx, 12);
+    // Direction: pointer/injectKey are guest-originated only.
+    full.host.send({ v: 2, type: "control", kind: "pointer", id: "pt-forge",
+      payload: { kind: "click", button: "left" } });
+    const e3 = await full.host.waitFor(
+      (m) => m.type === "error" && m.id === "pt-forge", "host pointer rejected");
+    assert.equal(e3.code, "forbidden_direction");
+    full.host.close(); full.guest.close();
+  });
+
+  await check("pointer stream draws its own rate bucket, never starves control", async () => {
+    const limited = createSignalingServer({
+      heartbeatMs: 60_000, sweepMs: 60_000,
+      rateLimits: {
+        wsMessage: { limit: 2, windowMs: 60_000 },
+        wsPointer: { limit: 100, windowMs: 60_000 },
+      },
+    });
+    const addr = await limited.listen(0);
+    const base = `http://127.0.0.1:${addr.port}`;
+    try {
+      const created = await httpJson(base, "POST", "/v1/pairings", {
+        body: { hostPublicKey: HOST_KEY, guestScopes: ["view", "inject"] },
+      });
+      const redeemed = await httpJson(
+        base, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+        { body: { token: created.json.token, devicePublicKey: DEVICE_KEY } });
+      assert.equal(redeemed.status, 200, JSON.stringify(redeemed.json));
+      const h = await connectWs(addr.port,
+        `/v1/rooms/${created.json.roomId}/ws?token=${created.json.hostToken}`);
+      const g = await connectWs(addr.port,
+        `/v1/rooms/${created.json.roomId}/ws?token=${redeemed.json.guestToken}`);
+      await g.waitFor((m) => m.type === "welcome", "limited guest welcome");
+      // Five pointer moves (PWA room form) all relay despite the
+      // 2/min general bucket: they draw from wsPointer instead.
+      for (let i = 0; i < 5; i++) {
+        g.send({ v: 2, type: "status", kind: "control", id: `mv-${i}`,
+          payload: { v: 2, type: "control", kind: "pointer",
+            payload: { kind: "move", dx: 3, dy: 0 } } });
+      }
+      await h.waitFor((m) => m.id === "mv-4", "pointer flood relayed");
+      // General control still has its full bucket afterwards...
+      g.send({ v: 2, type: "control", kind: "injectKey", id: "lk-1",
+        payload: { key: "tab", modifiers: [] } });
+      await h.waitFor((m) => m.id === "lk-1", "key after pointer flood");
+      g.send({ v: 2, type: "control", kind: "injectKey", id: "lk-2",
+        payload: { key: "tab", modifiers: [] } });
+      await h.waitFor((m) => m.id === "lk-2", "second key relayed");
+      // ...and the general bucket still bounds non-pointer traffic.
+      g.send({ v: 2, type: "control", kind: "injectKey", id: "lk-3",
+        payload: { key: "tab", modifiers: [] } });
+      const e = await g.waitFor(
+        (m) => m.type === "error" && m.id === "lk-3", "general bucket bounds keys");
+      assert.equal(e.code, "rate_limited");
+      h.close(); g.close();
+    } finally {
+      await limited.close();
+    }
+  });
+
   await check("invalid scope grants are 400 and do not burn the pairing token", async () => {
     const bad = await httpJson(scopedBase, "POST", "/v1/pairings", {
       body: { hostPublicKey: HOST_KEY, guestScopes: ["view", "root"] },

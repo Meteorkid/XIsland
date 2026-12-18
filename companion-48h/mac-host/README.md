@@ -32,6 +32,7 @@ swift run XIslandMacHost --lan         # 局域网模式，打印配对 token �
 | `WebRTCSession.swift` | 可选 WebRTC 媒体轨：`#if canImport(WebRTC)` 真实现（视频轨 + DataChannel），否则惰性桩；仅 `XISLAND_WEBRTC=1` 构建才链接 libwebrtc |
 | `ApprovalVerifier.swift` | 审批签名信封验签：canonical JSON + HS256（CryptoKit HMAC）/ Ed25519（Curve25519），exp / nonce 防重放，配对派生密钥 |
 | `TextInjector.swift` | 文字注入：粘贴模式（剪贴板 + Cmd+V）与打字模式（Unicode 按键事件） |
+| `InputInjector.swift` | 按键/指针注入：虚拟键盘特殊键与快捷键组合、触控板移动/左右键/滚动映射到被捕获窗口（CGEvent，纯逻辑可单测） |
 | `EmbeddedPage.swift` | 内置冒烟页（非正式 PWA，仅零构建验证 Mac 侧） |
 | `Packaging/` | 打包 `.app` 用的 `Info.plist` 与 entitlements 样本 |
 | `Tools/syntax_check.py` | 无 Swift 工具链时的结构自检（括号 / 字符串 / 注释平衡） |
@@ -120,6 +121,8 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 {"type":"stopCapture"}
 {"type":"setQuality","fps":10}
 {"type":"injectText","text":"你好","submit":true,"mode":"paste","pid":456} // mode: paste|type，pid 可选（先激活该 App）
+{"v":2,"type":"control","kind":"injectKey","payload":{"key":"escape","modifiers":[]}} // 特殊键/快捷键组合，modifiers: command|option|control|shift
+{"v":2,"type":"control","kind":"pointer","payload":{"kind":"move","dx":12,"dy":-4}} // 或 {"kind":"click","button":"left|right"} / {"kind":"scroll","dx":0,"dy":30}
 {"type":"ping","ts":1718000000000}
 {"type":"ack","seq":42}        // 每收到一帧回 ack，服务端据此估 RTT 做自适应
 {"type":"permissions"}
@@ -137,7 +140,7 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 
 以 host token 加入房间：`WS <signaling>/v1/rooms/<roomId>/ws`，`Authorization: Bearer <hostToken>`（token 不进 URL/日志）。处理 `welcome` / `peer-joined` / `peer-left`、投递 ack、服务 error；close 4001（被新连接取代）/4002（会话过期）/4003（配对取消）与升级 401/404/410 不重试，其余断线指数退避 1→30s + jitter 重连，25s WS ping 保活。
 
-- guest → host：`control`（listWindows/startCapture/stopCapture/injectText/setQuality/permissions/ping，及 PWA 的 hello/request-status/request-snapshot/text）、审批决定、帧 ack，转 `HostCore`。
+- guest → host：`control`（listWindows/startCapture/stopCapture/injectText/injectKey/pointer/setQuality/permissions/ping，及 PWA 的 hello/request-status/request-snapshot/text）、审批决定、帧 ack，转 `HostCore`。injectKey/pointer 需 inject scope（信令与 host 双查），pointer 在信令走独立速率桶 1800/min，host 侧令牌桶限流（按键 20/s、pointer 移动/滚动 30/s、点击 10/s），pointer 坐标钳制映射到被捕获窗口、无捕获拒绝。
 - host → guest：窗口列表/状态/审批回执经 v2 信封转发；捕获帧拆 `frame-chunk`（`payload={seq,index,count,data:base64,…}`，单片原始 32KB、base64 后整消息 ≤48KB），最新帧优先、400ms 节流（房间服务 600 条/分钟限速），guest 不在场直接丢帧不排队。
 - SDP/ICE：WebRTC 未开启（默认）时收到回 `webrtc-unsupported` notice（每连接一次），PWA 据此立刻走帧流降级；开启时见下节「WebRTC 媒体轨」。
 - 出站形状与房间服务白名单对齐：帧 `frame/frame-chunk`、窗口/注入回执 `control/windows|injected`、审批 `status/approval-result`、其余状态 `status/state`、错误以 `status/notice` 承载 v2 error 信封（服务无 error type）；payload 内镜像 kind/type/sessionId，防 relay 剥顶层字段。旧版服务若以 `invalid_message/invalid_kind` 拒绝，自动切换白名单外层封装并按 id 重发被拒消息一次。

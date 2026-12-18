@@ -259,6 +259,16 @@ struct ClientMessage: Decodable {
     var muted: Bool?
     var mutedCategories: [String]?
     var pairingId: String?  // revokeDevice target
+    // Key / pointer injection (control/injectKey, control/pointer).
+    // The pointer action rides in payload.kind on the wire, which
+    // collides with the envelope kind; decodeControlMessage lifts it
+    // to pointerKind before merging (see below).
+    var key: String?        // injectKey key name / single character
+    var modifiers: [String]? // injectKey: command|option|control|shift
+    var pointerKind: String? // pointer: move|click|scroll
+    var button: String?     // pointer click: left|right
+    var dx: Double?         // pointer move/scroll relative delta
+    var dy: Double?
 }
 
 enum JSONWire {
@@ -293,6 +303,28 @@ enum JSONWire {
             for (key, value) in payload { merged[key] = value }
         }
         for (key, value) in object where key != "payload" { merged[key] = value }
+        // Pointer collision: the envelope kind is "pointer" while the
+        // action is payload.kind ("move"|"click"|"scroll"), and the
+        // merge above lets the envelope kind win. Lift the action to
+        // pointerKind first. Shapes covered: v2 control envelope,
+        // the signaling bridge's flattened form (type already
+        // "pointer", kind already the action), legacy
+        // {type:"pointer",kind:"move",…}, and payload.action /
+        // payload.pointerKind spellings. An explicit pointerKind
+        // anywhere wins over the lifted kind.
+        let payloadObject = object["payload"] as? [String: Any]
+        let isPointer = (object["kind"] as? String) == "pointer"
+            || (object["type"] as? String) == "pointer"
+        if isPointer, merged["pointerKind"] == nil {
+            let action = (payloadObject?["kind"] as? String)
+                ?? (payloadObject?["action"] as? String)
+                ?? (object["action"] as? String)
+                ?? ((object["kind"] as? String) != "pointer"
+                    ? object["kind"] as? String : nil)
+            if let action = action, action != "pointer" {
+                merged["pointerKind"] = action
+            }
+        }
         if (merged["type"] as? String) == "control",
            let kind = merged["kind"] as? String, !kind.isEmpty {
             merged["type"] = kind

@@ -41,6 +41,11 @@ final class GuestScopeTests: XCTestCase {
                        .inject)
         XCTAssertEqual(GuestScopes.required(forControlKind: "text"),
                        .inject)
+        // Synthetic key/pointer input is injection, same gate.
+        XCTAssertEqual(GuestScopes.required(forControlKind: "injectKey"),
+                       .inject)
+        XCTAssertEqual(GuestScopes.required(forControlKind: "pointer"),
+                       .inject)
         for kind in ["listWindows", "startCapture", "stopCapture",
                      "setQuality", "permissions", "hello",
                      "request-status", "request-snapshot", "request-media"] {

@@ -185,11 +185,13 @@ WebRTC 协商口径：host 是 offerer（视频轨 + `companion` DataChannel）�
   双击放大/回全图、HUD 缩放按钮与百分比；未放大时单指仍滚页面。
 - **虚拟键盘**：esc/tab/⌫/⏎、方向键、空格、⌘C/V/X/Z/A/S 与粘滞修饰键
   （⌘⌥⌃⇧ 点一次对下一键生效）；可切换「直接发 Mac / 填到文本框」。
-  文本键走 `injectText`；特殊键发 `control/injectKey`，旧 host 回
+  文本键走 `injectText`；特殊键发 `control/injectKey`（新 host 已实现：
+  esc/tab/方向/回车/删除/快捷键组合落到被捕获窗口的 App），旧 host 回
   `unknown_control` 时界面明确提示不支持并停止再发，不刷错误。
 - **虚拟触控板**：**可选开关、默认关，关着整卡不出现（不常驻）**；打开后在
   画面下方，单指移动/轻点左键/双指轻点右键/双指滚动 + 左右键按钮，
-  20Hz 节流发 `control/pointer`，旧 host 不支持时同样明确提示。
+  20Hz 节流发 `control/pointer`（新 host 已实现：移动/左右键/滚动
+  钳制映射到被捕获窗口内，无捕获时拒绝），旧 host 不支持时同样明确提示。
   演示模式下光标在画面上本地移动。
 - **审批**：74px 大按钮、风险色条、超时倒计时条、底部导航审批角标；
   高风险二次确认不变。

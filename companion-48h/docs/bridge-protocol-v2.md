@@ -242,3 +242,48 @@ LAN HTTP 注入脚本即可窃走冒充审批。v2.1 起：
 | 新 PWA + 旧 host | 关注/设备/附件 control 得 `unknown_control` 或无回执，UI 如实报错；口述草稿纯本地可用 |
 | 新 PWA + 旧信令 | 附件/关注 kind 被拒 `invalid_kind` 并提示；host 回执自动包 notice 降级 |
 | view-only guest | 可关注、看设备列表、收补充/完成推送；附件与自助撤销被拒 `forbidden_scope` 并留痕 |
+
+---
+
+## 十一、按键 / 指针注入（control/injectKey、control/pointer）
+
+PWA 虚拟键盘与虚拟触控板早已发送这两个 control，旧 host 回
+`unknown_control`、界面提示不支持；本节起 mac-host 真实现，wire 形状
+不变（增量兼容，旧 PWA 不发、行为不变）。
+
+| kind | 方向 | payload |
+| --- | --- | --- |
+| `injectKey` | guest→host | `{key, modifiers?}`：key 为 `escape`/`tab`/`backspace`/`return`/`left`/`up`/`down`/`right`/`" "`（空格）/单字符（ANSI 位置键码，字母大小写不隐含 shift）；modifiers ⊆ `command`/`option`/`control`/`shift`（含 cmd/alt/ctrl 等别名，去重） |
+| `pointer` | guest→host | `{kind:"move"\|"scroll", dx, dy}` 相对位移，或 `{kind:"click", button:"left"\|"right"}`。注意 payload.kind 与信封 kind 同名，host 解码时把动作提升为内部 `pointerKind`，不被信封 kind 覆盖 |
+
+- **scope**：两者均为 `inject`，信令与 mac-host 双查（含
+  status/control、notice 包装形态，绕不过）；DataChannel 直连同样
+  门禁；本地 LAN token 直连不做 scope 门禁（与 injectText 一致）。
+  信令白名单/方向表同步登记，host 伪造回 `forbidden_direction`，
+  两者都是 live-only、绝不离线排队重放。
+- **坐标映射**：pointer 位移是触控板相对量，host 映射到被捕获窗口——
+  光标在窗内时相对移动并钳制在窗框内（内缩 1pt）；光标在窗外时
+  move 以窗口中心为基准、click/scroll 先 warp 到窗口中心再执行，
+  绝不点进正在看的窗口之外的 App。无捕获时 pointer 回
+  `no_capture` 拒绝（不盲点当前光标处）。窗口 frame/pid 在
+  startCapture 时记录、输入到达时至多每 2 秒刷新一次（窗口被移动/
+  缩放后跟随）。click/scroll/injectKey 先激活被捕获窗口的 App
+  （injectKey 无捕获时落到前台 App，与无 pid 的 injectText 一致）。
+- **执行**：CGEvent 合成（键盘 down/up 带修饰 flags、mouseMoved +
+  warp、左右键 down/up、像素级双轮滚动，自然滚动方向），与文字注入
+  共用同一串行队列保序。缺辅助功能权限回 `injectFailed` 明说，
+  不假装成功。injectKey 成功回 `injected {ok:true, input:"injectKey"}`；
+  pointer 成功不回执（20Hz 流，下一帧即反馈，回执只会刷爆信令桶）。
+- **限流**：host 令牌桶分三类——按键 burst 20 / 持续 20/s、pointer
+  move+scroll burst 45 / 持续 30/s（PWA 触控板 20Hz）、click burst
+  10 / 持续 10/s；超限回 `rate_limited`。单事件位移钳制
+  move ±2400pt、scroll ±1200pt。错误回执按类至多 2 秒一条，
+  20Hz 错误流不刷屏。信令侧 pointer 走独立速率桶 1800/min
+  （共享桶 600/min 会被 20Hz 触控板 30 秒耗尽并饿死审批/control）。
+- **负例**：未知键/修饰键、修饰键单独作 key、shift 符号（如 `!`，
+  位置随布局变，须发基础键+shift）、未知 pointer kind/button
+  （含 middle）、move/scroll 缺 dx/dy 或非有限数、字段类型错误
+  （整包 `bad_control`）一律拒绝且不注入；校验在限流之前，
+  垃圾流量不烧令牌。
+- **能力位**：host `hello.features` 新增 `inject-key`、`pointer`；
+  旧 host 无此位且回 `unknown_control`，PWA 维持原有不支持提示。

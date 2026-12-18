@@ -79,6 +79,9 @@ struct GuestScopes: OptionSet, Equatable {
 
     private static let injectControlKinds: Set<String> = [
         "injectText", "text",
+        // Virtual keyboard / touchpad: synthetic key and pointer
+        // events into the captured window are injection, full stop.
+        "injectKey", "pointer",
         // v2.2: attachments land in the session (paste/path) and
         // self-revoke is destructive; both sit at inject level.
         "attachment-begin", "attachment-chunk", "attachment-complete",

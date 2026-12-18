@@ -82,6 +82,9 @@ const CONTROL_KINDS = new Set([
   "follow-result", // host -> guest receipt {ok,follows,expiresAt}
   "listDevices", "revokeDevice", // guest -> host (revoke: own device only)
   "device-list", // host -> guest sanitized device list
+  // Virtual keyboard / touchpad (inject scope, live-only): synthetic
+  // key + pointer events into the captured window on the Mac.
+  "injectKey", "pointer", // guest -> host
 ]);
 const ACK_KINDS = new Set(["frame", "control", "approval"]);
 const FRAME_KINDS = new Set(["frame-chunk"]);
@@ -116,13 +119,14 @@ const GUEST_ONLY = new Set([
   "control:attachment-complete", "control:attachment-cancel",
   "control:follow-task", "control:unfollow-task", "control:set-follow-prefs",
   "control:listDevices", "control:revokeDevice",
+  "control:injectKey", "control:pointer",
   "ack:frame", "ack:control", "ack:approval",
 ]);
 const GUEST_CONTROL_ACTIONS = new Set([
   "listWindows", "startCapture", "stopCapture", "injectText", "text",
   "attachment-begin", "attachment-chunk", "attachment-complete",
   "attachment-cancel", "follow-task", "unfollow-task", "set-follow-prefs",
-  "listDevices", "revokeDevice",
+  "listDevices", "revokeDevice", "injectKey", "pointer",
 ]);
 
 function nestedLiveKind(payload) {
@@ -173,7 +177,9 @@ function isQueueable(msg) {
 //             (approve / deny / modify-params). A decision that carries
 //             injectable text (answer / modify with text) ALSO needs
 //             inject: approving must not smuggle a text injection.
-//   inject  — injectText / text into the frontmost app.
+//   inject  — injectText / text into the frontmost app, plus
+//             injectKey / pointer synthetic input into the captured
+//             window.
 // A pairing created without `guestScopes` (legacy host) is downgraded to
 // LEGACY_GUEST_SCOPES (view only) — the old "guest token = full control"
 // default is gone. Operators whose host cannot declare scopes yet may
@@ -210,6 +216,8 @@ const VIEW_CONTROL_KINDS = new Set([
 ]);
 const INJECT_CONTROL_KINDS = new Set([
   "injectText", "text",
+  // Synthetic key/pointer input is injection at the same level.
+  "injectKey", "pointer",
   // v2.2: an attachment lands in the session (paste/path injection)
   // and self-revoke is destructive, so both sit at inject level.
   "attachment-begin", "attachment-chunk", "attachment-complete",
@@ -438,6 +446,12 @@ const DEFAULTS = {
     // enough for screenshots, bounded against a runaway guest, and in
     // its own bucket so uploads never starve approval/control traffic.
     wsAttachmentChunk: { limit: 900, windowMs: 60_000 },
+    // Pointer move/scroll: the PWA touchpad streams at 20 Hz
+    // (1200/min), which would exhaust the shared 600/min bucket in
+    // 30 s and starve approval/control traffic behind it. Own bucket
+    // at 1800/min (30/s) bounds a runaway guest while leaving the
+    // host-side limiter (30/s sustained) as the tighter gate.
+    wsPointer: { limit: 1800, windowMs: 60_000 },
   },
 };
 
@@ -1149,12 +1163,25 @@ export function createSignalingServer(options = {}) {
       isPlainObject(msg) &&
       msg.kind === "attachment-chunk" &&
       (msg.type === "control" || msg.type === "status");
+    // Pointer stream in any of its shapes: direct control envelope,
+    // or the PWA room form (status/control wrapping a v2 control
+    // envelope). Draws from its own bucket; see wsPointer above.
+    const isPointer =
+      isPlainObject(msg) &&
+      ((msg.type === "control" && msg.kind === "pointer") ||
+        (isPlainObject(msg.payload) && msg.payload.type === "control" &&
+          msg.payload.kind === "pointer") ||
+        (msg.type === "status" && msg.kind === "control" &&
+          isPlainObject(msg.payload) && msg.payload.kind === "pointer"));
     const limit = isFrameChunk
       ? limiter.check(`wsFrameChunk:${room.id}:${role}`, config.rateLimits.wsFrameChunk)
       : isAttachmentChunk
         ? limiter.check(`wsAttachmentChunk:${room.id}:${role}`,
             config.rateLimits.wsAttachmentChunk)
-        : limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
+        : isPointer
+          ? limiter.check(`wsPointer:${room.id}:${role}`,
+              config.rateLimits.wsPointer)
+          : limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
     if (!limit.ok) return fail("rate_limited", "too many messages");
     if (!isPlainObject(msg)) return fail("invalid_message", "message must be a JSON object");
     if (msg.type === "ping") {
