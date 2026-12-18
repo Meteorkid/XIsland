@@ -130,6 +130,18 @@ final class SignalingClient: NSObject {
             : nil
         super.init()
         wireWebRTC()
+        // Device registry (v2.2): signaling owns pairings, this host
+        // authenticates with its host token. Installed even before
+        // the room connects; fetches fail honestly when unreachable.
+        core.deviceListProvider = { [weak self] completion in
+            guard let self = self else { completion(nil); return }
+            self.fetchDevices(completion: completion)
+        }
+        core.deviceRevokeProvider = { [weak self] pairingId, selfOnly, completion in
+            guard let self = self else { completion(nil); return }
+            self.revokeDevice(pairingId: pairingId, selfOnly: selfOnly,
+                              completion: completion)
+        }
     }
 
     private func wireWebRTC() {
@@ -738,6 +750,111 @@ extension SignalingClient {
         return components.url
     }
 
+    /// Signaling HTTP API URL for a path under the service root
+    /// (same base derivation as pairingStatusURL).
+    static func signalingAPIURL(base: String, path: String) -> URL? {
+        guard var components = URLComponents(string: base),
+              let scheme = components.scheme?.lowercased(),
+              components.host != nil else { return nil }
+        switch scheme {
+        case "ws": components.scheme = "http"
+        case "wss": components.scheme = "https"
+        case "http", "https": break
+        default: return nil
+        }
+        var root = components.percentEncodedPath
+        if let roomRange = root.range(of: "/v1/rooms/") {
+            root = String(root[..<roomRange.lowerBound])
+        }
+        if root.hasSuffix("/") { root = String(root.dropLast()) }
+        components.percentEncodedPath = root + path
+        components.query = nil
+        return components.url
+    }
+
+    private func signalingRequest(path: String, method: String) -> URLRequest? {
+        guard let base = config.signalingURL, let hostToken = config.hostToken,
+              let url = Self.signalingAPIURL(base: base, path: path)
+        else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(hostToken)",
+                         forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 10
+        return request
+    }
+
+    /// GET /v1/devices with the host token; marks this host's own
+    /// pairing as current for the phone UI. Completion on `queue`.
+    func fetchDevices(completion: @escaping ([String: Any]?) -> Void) {
+        guard let request = signalingRequest(path: "/v1/devices",
+                                             method: "GET") else {
+            completion(nil)
+            return
+        }
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self = self else { completion(nil); return }
+            self.queue.async {
+                guard let http = response as? HTTPURLResponse,
+                      http.statusCode == 200, let data = data,
+                      var object = (try? JSONSerialization.jsonObject(with: data))
+                        as? [String: Any] else {
+                    completion(nil)
+                    return
+                }
+                if var devices = object["devices"] as? [[String: Any]] {
+                    for index in devices.indices {
+                        devices[index]["isCurrent"] =
+                            (devices[index]["pairingId"] as? String)
+                                == self.config.pairingID
+                    }
+                    object["devices"] = devices
+                }
+                completion(object)
+            }
+        }.resume()
+    }
+
+    /// POST /v1/devices/<id>/revoke. selfOnly (phone-originated)
+    /// refuses any target but this pairing; the local HTTP API
+    /// passes selfOnly=false and may revoke any device of this host.
+    func revokeDevice(pairingId: String, selfOnly: Bool,
+                      completion: @escaping ([String: Any]?) -> Void) {
+        if selfOnly && pairingId != config.pairingID {
+            completion(["error": "forbidden_device_revoke",
+                        "message": "phone can only revoke itself; revoke other devices on the Mac"])
+            return
+        }
+        let id = pairingId.addingPercentEncoding(
+            withAllowedCharacters: CharacterSet.urlPathAllowed
+                .subtracting(CharacterSet(charactersIn: "/"))) ?? pairingId
+        guard let request = signalingRequest(
+            path: "/v1/devices/" + id + "/revoke", method: "POST") else {
+            completion(nil)
+            return
+        }
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            guard let self = self else { completion(nil); return }
+            self.queue.async {
+                guard let http = response as? HTTPURLResponse,
+                      let data = data,
+                      let object = (try? JSONSerialization.jsonObject(with: data))
+                        as? [String: Any] else {
+                    completion(nil)
+                    return
+                }
+                if http.statusCode == 200 {
+                    completion(object)
+                } else if http.statusCode == 404 {
+                    completion(["error": "device_not_found",
+                                "message": "device not found for this host"])
+                } else {
+                    completion(nil)
+                }
+            }
+        }.resume()
+    }
+
     private func noteWebRTCUnsupported(kind: String) {
         Self.log("ignoring WebRTC signaling kind \(kind): WebRTC disabled "
                  + "(build and launch with XISLAND_WEBRTC=1 to enable)")
@@ -787,7 +904,12 @@ extension SignalingClient {
             if merged["submit"] == nil { merged["submit"] = true }
             forwardControl(merged, sessionId: sessionId)
         case "listWindows", "startCapture", "stopCapture", "setQuality",
-             "injectText", "permissions", "ping":
+             "injectText", "permissions", "ping",
+             // Protocol v2.2 guest controls (scope table in
+             // GuestScopes already gated them above).
+             "attachment-begin", "attachment-chunk", "attachment-complete",
+             "attachment-cancel", "follow-task", "unfollow-task",
+             "set-follow-prefs", "listDevices", "revokeDevice":
             var merged = payload
             merged["type"] = kind
             forwardControl(merged, sessionId: sessionId)
@@ -916,7 +1038,10 @@ extension SignalingClient: ClientSink {
             // frames/windows need view, approval cards need approve,
             // inject receipts need inject. The signaling relay checks
             // the same table; this copy covers the DataChannel path.
-            if let required = GuestScopes.requiredToReceive(kind: legacyKind),
+            let payloadCategory = ((object["payload"] as? [String: Any])?["category"]
+                as? String) ?? (object["category"] as? String)
+            if let required = GuestScopes.requiredToReceive(
+                kind: legacyKind, category: payloadCategory),
                !self.effectiveGuestScopes.isSuperset(of: required) {
                 Self.log("scope_denied action=send/\(legacyKind) "
                          + "required=\(required.description) "
@@ -947,9 +1072,11 @@ extension SignalingClient: ClientSink {
             let type: String
             let kind: String
             switch legacyKind {
-            case "windows", "injected":
+            case "windows", "injected", "attachment-result",
+                 "follow-result", "device-list":
                 type = "control"; kind = legacyKind
-            case "approval-result", "approval-request", "approval-resolved":
+            case "approval-result", "approval-request", "approval-resolved",
+                 "task-event":
                 type = "status"; kind = legacyKind
             case "error":
                 type = "status"; kind = "notice"
@@ -1175,6 +1302,11 @@ extension SignalingClient: ClientSink {
             outerType = "status"; outerKind = "approval-result"
         case ("control", "windows"), ("control", "injected"):
             outerType = "control"; outerKind = kind
+        case ("status", "task-event"), ("control", "attachment-result"),
+             ("control", "follow-result"), ("control", "device-list"):
+            // Pre-v2.2 relay does not whitelist these kinds; the
+            // payload mirrors kind so the PWA still routes them.
+            outerType = "status"; outerKind = "notice"
         case ("status", "progress"):
             outerType = "status"; outerKind = "progress"
         case ("status", "state"):

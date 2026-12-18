@@ -16,6 +16,14 @@
 //      `forbidden_scope` and an audit record (no token, no payload).
 //      Pairings created without an explicit grant (legacy hosts) downgrade
 //      to the minimal scope ["view"] instead of the old full control.
+//   6. Protocol v2.2 additions (all additive, old clients unaffected):
+//      screenshot attachment chunks (guest -> host, inject scope, size
+//      and rate limited, never queued), task-follow controls and
+//      categorized task-event pushes (supplement/approval/completion),
+//      and a device registry: GET /v1/devices lists pairings sharing
+//      the host public key (sanitized: no tokens, no public keys),
+//      POST /v1/devices/:id/revoke (host token) or /self/revoke
+//      (guest token, own device only) revokes a paired device.
 // The service never decrypts payloads (frame data stays opaque base64), and
 // keeps all state
 // in memory. Restarting it invalidates pairings and rooms by design.
@@ -48,6 +56,7 @@ const STATUS_KINDS = new Set([
   "control", // guest -> host commands / host -> guest receipts, payload {action,...}
   "ack", // guest -> host frame ack, payload {seq}
   "path-probe", // path report {kind,rttMs} only; live-only, never queued
+  "task-event", // host -> guest categorized push {category:supplement|approval|completion,...}
 ]);
 
 // v2 envelope types accepted alongside the legacy status-kind form:
@@ -63,6 +72,16 @@ const CONTROL_KINDS = new Set([
   "windows", // host reply to listWindows
   "window-list",
   "control",
+  // Protocol v2.2 (additive): screenshot attachment upload, task
+  // follow, device management. Guest kinds are live-only (never
+  // queued: a stale chunk/follow/revoke must not replay later).
+  "attachment-begin", "attachment-chunk", "attachment-complete",
+  "attachment-cancel", // guest -> host
+  "attachment-result", // host -> guest receipt {ok,attachmentId,delivery,code?}
+  "follow-task", "unfollow-task", "set-follow-prefs", // guest -> host
+  "follow-result", // host -> guest receipt {ok,follows,expiresAt}
+  "listDevices", "revokeDevice", // guest -> host (revoke: own device only)
+  "device-list", // host -> guest sanitized device list
 ]);
 const ACK_KINDS = new Set(["frame", "control", "approval"]);
 const FRAME_KINDS = new Set(["frame-chunk"]);
@@ -74,6 +93,9 @@ const QUEUEABLE_STATUS_KINDS = new Set([
   "progress",
   "state",
   "notice",
+  // Categorized task pushes survive a brief reconnect (the follow
+  // itself expires after 24h host-side; the queue TTL is 10 minutes).
+  "task-event",
 ]);
 
 // Direction policy: a guest must not forge host traffic (approval
@@ -82,17 +104,25 @@ const QUEUEABLE_STATUS_KINDS = new Set([
 // (signal, notice, generic control) are checked by nested payload below.
 const HOST_ONLY = new Set([
   "status:approval-request", "status:approval-resolved", "status:progress", "status:state",
-  "status:frame-chunk", "frame:frame-chunk",
+  "status:frame-chunk", "frame:frame-chunk", "status:task-event",
   "control:windows", "control:window-list", "control:injected",
+  "control:attachment-result", "control:follow-result", "control:device-list",
 ]);
 const GUEST_ONLY = new Set([
   "status:approval-result",
   "control:listWindows", "control:startCapture", "control:stopCapture",
   "control:injectText",
+  "control:attachment-begin", "control:attachment-chunk",
+  "control:attachment-complete", "control:attachment-cancel",
+  "control:follow-task", "control:unfollow-task", "control:set-follow-prefs",
+  "control:listDevices", "control:revokeDevice",
   "ack:frame", "ack:control", "ack:approval",
 ]);
 const GUEST_CONTROL_ACTIONS = new Set([
   "listWindows", "startCapture", "stopCapture", "injectText", "text",
+  "attachment-begin", "attachment-chunk", "attachment-complete",
+  "attachment-cancel", "follow-task", "unfollow-task", "set-follow-prefs",
+  "listDevices", "revokeDevice",
 ]);
 
 function nestedLiveKind(payload) {
@@ -118,7 +148,8 @@ function directionAllowed(role, msg) {
   if (msg.kind === "control" && isPlainObject(msg.payload)) {
     const action = msg.payload.action ?? msg.payload.kind;
     if (GUEST_CONTROL_ACTIONS.has(action)) return role === "guest";
-    if (action === "windows" || action === "injected") return role === "host";
+    if (["windows", "injected", "attachment-result", "follow-result",
+      "device-list"].includes(action)) return role === "host";
   }
   const nested = nestedLiveKind(msg.payload);
   if (nested) return role === "guest"; // live commands/decisions are guest-originated
@@ -173,8 +204,101 @@ const VIEW_CONTROL_KINDS = new Set([
   "listWindows", "startCapture", "stopCapture", "setQuality",
   "permissions", "ping", "hello", "request-status", "request-snapshot",
   "request-media",
+  // v2.2: following a task and reading the sanitized device list are
+  // view-level; the pushes themselves are category-gated host-side.
+  "follow-task", "unfollow-task", "set-follow-prefs", "listDevices",
 ]);
-const INJECT_CONTROL_KINDS = new Set(["injectText", "text"]);
+const INJECT_CONTROL_KINDS = new Set([
+  "injectText", "text",
+  // v2.2: an attachment lands in the session (paste/path injection)
+  // and self-revoke is destructive, so both sit at inject level.
+  "attachment-begin", "attachment-chunk", "attachment-complete",
+  "attachment-cancel", "revokeDevice",
+]);
+
+export const FOLLOW_CATEGORIES = ["supplement", "approval", "completion"];
+export const ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024;
+export const ATTACHMENT_CHUNK_RAW_BYTES = 32 * 1024;
+export const ATTACHMENT_MAX_CHUNKS =
+  Math.ceil(ATTACHMENT_MAX_BYTES / ATTACHMENT_CHUNK_RAW_BYTES);
+export const ATTACHMENT_MIME_TYPES = new Set([
+  "image/png", "image/jpeg", "image/webp", "image/gif",
+  "image/heic", "image/heif",
+]);
+
+/** Shape check for v2.2 attachment/follow/task-event payloads. The
+    relay stays content-blind (chunk data is opaque base64) but bounds
+    every declared size/count so a buggy or hostile guest cannot make
+    the host buffer unbounded data. Returns an error string or null. */
+export function validateV22Payload(kind, payload) {
+  if (!isPlainObject(payload)) return "payload must be an object";
+  if (kind === "attachment-begin") {
+    if (typeof payload.attachmentId !== "string" || !payload.attachmentId
+        || payload.attachmentId.length > 128) return "attachmentId required";
+    if (!ATTACHMENT_MIME_TYPES.has(String(payload.mime || "").toLowerCase())) {
+      return "unsupported attachment mime";
+    }
+    if (!Number.isInteger(payload.totalBytes) || payload.totalBytes <= 0
+        || payload.totalBytes > ATTACHMENT_MAX_BYTES) {
+      return `totalBytes must be 1..${ATTACHMENT_MAX_BYTES}`;
+    }
+    const count = Math.ceil(payload.totalBytes / ATTACHMENT_CHUNK_RAW_BYTES);
+    if (payload.count !== count || count > ATTACHMENT_MAX_CHUNKS) {
+      return "count does not match totalBytes";
+    }
+    if (payload.delivery !== undefined
+        && !["paste", "path"].includes(payload.delivery)) {
+      return "delivery must be paste|path";
+    }
+    if (payload.sha256 !== undefined
+        && !/^[0-9a-f]{64}$/.test(String(payload.sha256))) {
+      return "sha256 must be 64 hex chars";
+    }
+  } else if (kind === "attachment-chunk") {
+    if (typeof payload.attachmentId !== "string" || !payload.attachmentId) {
+      return "attachmentId required";
+    }
+    if (!Number.isInteger(payload.count) || payload.count < 1
+        || payload.count > ATTACHMENT_MAX_CHUNKS
+        || !Number.isInteger(payload.index)
+        || payload.index < 0 || payload.index >= payload.count) {
+      return "index/count out of range";
+    }
+    if (typeof payload.data !== "string" || !payload.data
+        || payload.data.length > 48 * 1024
+        || !/^[A-Za-z0-9+/=]+$/.test(payload.data)) {
+      return "data must be base64 of at most 48KB";
+    }
+  } else if (kind === "attachment-complete" || kind === "attachment-cancel") {
+    if (typeof payload.attachmentId !== "string" || !payload.attachmentId) {
+      return "attachmentId required";
+    }
+  } else if (kind === "follow-task") {
+    if (payload.windowID === undefined && !payload.sessionId) {
+      return "follow-task needs windowID or sessionId";
+    }
+    if (payload.categories !== undefined
+        && (!Array.isArray(payload.categories)
+          || payload.categories.some((c) => !FOLLOW_CATEGORIES.includes(c)))) {
+      return "unknown follow category";
+    }
+  } else if (kind === "set-follow-prefs") {
+    if (payload.mutedCategories !== undefined
+        && (!Array.isArray(payload.mutedCategories)
+          || payload.mutedCategories.some((c) => !FOLLOW_CATEGORIES.includes(c)))) {
+      return "unknown follow category";
+    }
+  } else if (kind === "task-event") {
+    if (!FOLLOW_CATEGORIES.includes(payload.category)) {
+      return "task-event category must be supplement|approval|completion";
+    }
+  } else if (kind === "revokeDevice") {
+    if (typeof payload.pairingId !== "string" || !payload.pairingId) {
+      return "pairingId required";
+    }
+  }
+  return null;
+}
 
 /** Peek (never trust) at a decision's shape for scope purposes only:
     answer/modify carrying non-empty text triggers a host-side text
@@ -242,20 +366,30 @@ export function requiredGuestScopes(role, msg) {
   // host -> guest: gate by what the guest was granted to receive.
   if (msg.type === "signal" || msg.type === "frame") return ["view"];
   if (msg.type === "control") {
-    if (msg.kind === "injected") return ["inject"];
-    return ["view"]; // windows / window-list
+    if (msg.kind === "injected" || msg.kind === "attachment-result") {
+      return ["inject"];
+    }
+    return ["view"]; // windows / window-list / device-list / follow-result
   }
   if (msg.type === "status") {
     if (msg.kind === "frame-chunk") return ["view"];
     if (msg.kind === "approval-request" || msg.kind === "approval-resolved") {
       return ["approve"];
     }
+    if (msg.kind === "task-event") {
+      // Approval-category pushes carry approval content: approve scope.
+      return payload.category === "approval" ? ["approve"] : ["view"];
+    }
     const nested = nestedKindOf(payload);
-    if (nested === "frame-chunk" || nested === "windows" || nested === "window-list") {
+    if (nested === "frame-chunk" || nested === "windows" || nested === "window-list"
+        || nested === "device-list" || nested === "follow-result") {
       return ["view"];
     }
     if (nested === "approval-request" || nested === "approval-resolved") return ["approve"];
-    if (nested === "injected") return ["inject"];
+    if (nested === "task-event") {
+      return payload.category === "approval" ? ["approve"] : ["view"];
+    }
+    if (nested === "injected" || nested === "attachment-result") return ["inject"];
     return []; // progress / state / notice (incl. error receipts)
   }
   return [];
@@ -271,6 +405,7 @@ const DEFAULTS = {
   maxWsPayloadBytes: 96 * 1024,
   maxStatusPayloadBytes: 8 * 1024, // status/control/ack stay small
   maxFrameChunkPayloadBytes: 64 * 1024, // frame-chunk payload only (protocol: data slice <= 48 KB)
+  maxAttachmentChunkPayloadBytes: 64 * 1024, // attachment-chunk payload (32KB raw -> ~43.7KB base64)
   statusQueueMax: 50,
   statusQueueTtlMs: 10 * 60_000,
   maxConnections: 1000,
@@ -298,6 +433,11 @@ const DEFAULTS = {
     // 1800/min = 30 chunks/s (e.g. 10 fps x 3) while still bounding a
     // runaway host to ~30 x 64 KB/s worst case inside its own room.
     wsFrameChunk: { limit: 1800, windowMs: 60_000 },
+    // Attachment chunks: 900/min = 15 chunks/s (~480KB/s raw). A max
+    // 8MiB image is 256 chunks, so ~3 max-size images/minute sustained;
+    // enough for screenshots, bounded against a runaway guest, and in
+    // its own bucket so uploads never starve approval/control traffic.
+    wsAttachmentChunk: { limit: 900, windowMs: 60_000 },
   },
 };
 
@@ -715,7 +855,8 @@ export function createSignalingServer(options = {}) {
       tokenHash: sha256Hex(token),
       hostTokenHash: sha256Hex(hostToken),
       guestTokenHash: null,
-      status: "pending", // pending | redeemed | expired | cancelled
+      status: "pending", // pending | redeemed | expired | cancelled | revoked
+      revokedAt: null,
       guestScopes, // host grant (or legacy-minimal downgrade)
       effectiveGuestScopes: null, // bound to the guest token at redeem
       guestScopesSource,
@@ -797,6 +938,91 @@ export function createSignalingServer(options = {}) {
     sendJson(res, 200, pairingStatusView(pairing));
   }
 
+  // -- device registry (protocol v2.2) -------------------------------------
+  // Devices are the pairings created under one host public key. The
+  // host token of any pairing in the group authenticates list/revoke
+  // (it is a host credential); a guest token may only revoke itself.
+  // Views are sanitized: name, fingerprint short code, scopes, status
+  // and timestamps — never tokens, never public keys.
+
+  function deviceView(pairing, currentPairingId) {
+    return {
+      pairingId: pairing.id,
+      name: pairing.device?.name ?? "",
+      fingerprintShort: pairing.device
+        ? pairing.device.fingerprint.slice(0, 16) : "",
+      guestScopes: pairing.effectiveGuestScopes ?? pairing.guestScopes,
+      grantedGuestScopes: pairing.guestScopes,
+      status: pairing.status === "pending" && now() > pairing.expiresAt
+        ? "expired" : pairing.status,
+      isCurrent: pairing.id === currentPairingId,
+      registeredAt: pairing.device?.registeredAt ?? null,
+      lastSeenAt: pairing.device?.lastSeenAt ?? null,
+      sessionExpiresAt: pairing.sessionExpiresAt
+        ? iso(pairing.sessionExpiresAt) : null,
+      revokedAt: pairing.revokedAt ? iso(pairing.revokedAt) : null,
+    };
+  }
+
+  function pairingForHostToken(req) {
+    const token = bearerToken(req);
+    if (!token) return null;
+    const hash = sha256Hex(token);
+    for (const pairing of pairings.values()) {
+      if (hashEquals(hash, pairing.hostTokenHash)) return pairing;
+    }
+    return null;
+  }
+
+  function revokePairing(pairing) {
+    if (pairing.status === "revoked") return false;
+    pairing.status = "revoked";
+    pairing.revokedAt = now();
+    pairing.guestTokenHash = null; // guest credential dies immediately
+    closeRoom(pairing.roomId, 4004, "device revoked");
+    return true;
+  }
+
+  function listDevices(req, res) {
+    const auth = pairingForHostToken(req);
+    if (!auth) return sendError(res, 401, "unauthorized", "host token required");
+    const devices = [...pairings.values()]
+      .filter((pairing) => pairing.host.fingerprint === auth.host.fingerprint)
+      .sort((a, b) => (b.device?.registeredAt ?? "")
+        .localeCompare(a.device?.registeredAt ?? ""))
+      .map((pairing) => deviceView(pairing, auth.id));
+    sendJson(res, 200, {
+      hostFingerprintShort: auth.host.fingerprint.slice(0, 16),
+      devices,
+    });
+  }
+
+  function revokeDevice(req, res, pairingId) {
+    const auth = pairingForHostToken(req);
+    if (!auth) return sendError(res, 401, "unauthorized", "host token required");
+    const target = pairings.get(pairingId);
+    // Same-host check without leaking other hosts' pairing ids.
+    if (!target || target.host.fingerprint !== auth.host.fingerprint) {
+      return sendError(res, 404, "not_found", "device not found");
+    }
+    const changed = revokePairing(target);
+    sendJson(res, 200, { ok: true, changed, device: deviceView(target, auth.id) });
+  }
+
+  function revokeSelf(req, res) {
+    const token = bearerToken(req);
+    if (!token) return sendError(res, 401, "unauthorized", "guest token required");
+    const hash = sha256Hex(token);
+    for (const pairing of pairings.values()) {
+      if (pairing.guestTokenHash && hashEquals(hash, pairing.guestTokenHash)) {
+        const changed = revokePairing(pairing);
+        return sendJson(res, 200,
+          { ok: true, changed, device: deviceView(pairing, pairing.id) });
+      }
+    }
+    return sendError(res, 401, "unauthorized", "guest token not recognized");
+  }
+
   function redeemPairing(req, res, pairingId, body) {
     const pairing = pairings.get(pairingId);
     if (!pairing) return sendError(res, 404, "not_found", "pairing not found");
@@ -848,6 +1074,7 @@ export function createSignalingServer(options = {}) {
       publicKey: body.devicePublicKey.trim(),
       fingerprint: sha256Hex(body.devicePublicKey.trim()),
       registeredAt: iso(now()),
+      lastSeenAt: iso(now()),
     };
     const room = rooms.get(pairing.roomId);
     if (room) room.lastActivityAt = now();
@@ -918,9 +1145,16 @@ export function createSignalingServer(options = {}) {
       isPlainObject(msg) &&
       msg.kind === "frame-chunk" &&
       (msg.type === "status" || msg.type === "frame");
+    const isAttachmentChunk =
+      isPlainObject(msg) &&
+      msg.kind === "attachment-chunk" &&
+      (msg.type === "control" || msg.type === "status");
     const limit = isFrameChunk
       ? limiter.check(`wsFrameChunk:${room.id}:${role}`, config.rateLimits.wsFrameChunk)
-      : limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
+      : isAttachmentChunk
+        ? limiter.check(`wsAttachmentChunk:${room.id}:${role}`,
+            config.rateLimits.wsAttachmentChunk)
+        : limiter.check(`wsMessage:${room.id}:${role}`, config.rateLimits.wsMessage);
     if (!limit.ok) return fail("rate_limited", "too many messages");
     if (!isPlainObject(msg)) return fail("invalid_message", "message must be a JSON object");
     if (msg.type === "ping") {
@@ -953,7 +1187,9 @@ export function createSignalingServer(options = {}) {
     if (msg.type !== "signal") {
       const payloadLimit = isFrameChunk
         ? config.maxFrameChunkPayloadBytes
-        : config.maxStatusPayloadBytes;
+        : isAttachmentChunk
+          ? config.maxAttachmentChunkPayloadBytes
+          : config.maxStatusPayloadBytes;
       if (Buffer.byteLength(JSON.stringify(msg.payload), "utf8") > payloadLimit) {
         return fail("payload_too_large", `${msg.kind} payload exceeds ${payloadLimit} bytes`);
       }
@@ -971,6 +1207,21 @@ export function createSignalingServer(options = {}) {
     }
     if (!directionAllowed(role, msg)) {
       return fail("forbidden_direction", `${msg.type}/${msg.kind} is not accepted from ${role}`);
+    }
+    // v2.2 shape bounds (attachment sizes/counts, follow/task-event
+    // categories): checked on the outer kind and on a nested kind
+    // wrapped in status/notice, so wrapping cannot bypass the bounds.
+    const v22Kinds = new Set([
+      "attachment-begin", "attachment-chunk", "attachment-complete",
+      "attachment-cancel", "follow-task", "set-follow-prefs",
+      "task-event", "revokeDevice",
+    ]);
+    const nestedKind = nestedKindOf(msg.payload);
+    for (const candidate of [msg.kind, nestedKind]) {
+      if (candidate && v22Kinds.has(candidate)) {
+        const problem = validateV22Payload(candidate, msg.payload);
+        if (problem) return fail("invalid_payload", `${candidate}: ${problem}`);
+      }
     }
 
     // Scope gate (v2.1), both directions: a guest may only send what its
@@ -1107,6 +1358,10 @@ export function createSignalingServer(options = {}) {
     conn.role = role;
     conn.ip = ip;
     connections.add(conn);
+    if (role === "guest") {
+      const pairing = pairings.get(room.pairingId);
+      if (pairing && pairing.device) pairing.device.lastSeenAt = iso(now());
+    }
 
     // One live connection per role: a reconnect replaces the stale socket.
     const previous = room.peers[role];
@@ -1194,6 +1449,17 @@ export function createSignalingServer(options = {}) {
         return;
       }
 
+      if (req.method === "GET" && path === "/v1/devices") {
+        return listDevices(req, res);
+      }
+      if (req.method === "POST" && path === "/v1/devices/self/revoke") {
+        return revokeSelf(req, res);
+      }
+      const deviceMatch = path.match(/^\/v1\/devices\/([^/]+)\/revoke$/);
+      if (deviceMatch && req.method === "POST") {
+        return revokeDevice(req, res, decodeURIComponent(deviceMatch[1]));
+      }
+
       const pairingMatch = path.match(/^\/v1\/pairings\/([^/]+)(\/redeem)?$/);
       if (pairingMatch) {
         const pairingId = decodeURIComponent(pairingMatch[1]);
@@ -1249,6 +1515,7 @@ export function createSignalingServer(options = {}) {
       // Redeemed pairings live exactly as long as their session: after
       // that the host token must stop answering pairing-status polls.
       const tombstoneUntil = pairing.status === "redeemed"
+          || pairing.status === "revoked"
         ? (pairing.sessionExpiresAt ?? pairing.expiresAt) + 10 * 60_000
         : pairing.expiresAt + 10 * 60_000;
       if (t > tombstoneUntil) pairings.delete(pairing.id);

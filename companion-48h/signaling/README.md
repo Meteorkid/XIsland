@@ -1,13 +1,15 @@
 # XIsland Companion 信令服务（signaling）
 
-零依赖 Node.js（≥18）服务，clean-room 实现。只做四件事：
+零依赖 Node.js（≥18）服务，clean-room 实现。只做五件事：
 
 1. **扫码配对**：一次性令牌 + 设备公钥登记；
 2. **房间 WebSocket 信令**：在 host（Mac）与 guest（手机/PWA）之间转发 SDP / ICE；
 3. **状态降级通道**：WebRTC 未建连或断开时，经同一条 WebSocket 转发审批、进度等小消息，对端离线时短暂排队；
 4. **桥接降级转发（协议 v2）**：无直连/DataChannel 时转发 `frame-chunk` 帧片（JPEG base64 切片）与 `control` 控制（窗口列表/采集/文字注入）及帧 `ack`。三者只实时转发、**不排队**——过期帧无用、过期 `injectText` 更不能在重连后补发执行。
 
-不解密业务载荷（帧片为不透明 base64）、不落盘：所有状态在内存中，进程重启即全部失效（配对与房间需重建），这是刻意设计而非缺陷。
+5. **协议 v2.2 增量**：截图附件分片转发（inject scope、≤8MiB/256 片、独立速率桶 900 片/分钟、不排队）、任务关注与分类推送（`task-event`，approval 类需 approve scope）、设备注册表（`GET /v1/devices` 脱敏列表、`POST /v1/devices/:id/revoke` / `self/revoke` 撤销，关闭码 4004）。详见 `../docs/bridge-protocol-v2.md` §十。
+
+不解密业务载荷（帧片/附件片为不透明 base64）、不落盘：所有状态在内存中，进程重启即全部失效（配对与房间需重建），这是刻意设计而非缺陷。
 
 ## 运行与自测
 

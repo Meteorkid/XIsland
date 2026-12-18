@@ -73,6 +73,16 @@ struct GuestScopes: OptionSet, Equatable {
         "listWindows", "startCapture", "stopCapture", "setQuality",
         "permissions", "ping", "hello", "request-status",
         "request-snapshot", "request-media",
+        // v2.2: task follow + sanitized device list are view-level.
+        "follow-task", "unfollow-task", "set-follow-prefs", "listDevices",
+    ]
+
+    private static let injectControlKinds: Set<String> = [
+        "injectText", "text",
+        // v2.2: attachments land in the session (paste/path) and
+        // self-revoke is destructive; both sit at inject level.
+        "attachment-begin", "attachment-chunk", "attachment-complete",
+        "attachment-cancel", "revokeDevice",
     ]
 
     /// Scope a guest control kind needs. Unknown kinds require inject
@@ -80,7 +90,7 @@ struct GuestScopes: OptionSet, Equatable {
     /// a novel control past the table.
     static func required(forControlKind kind: String) -> GuestScopes {
         switch kind {
-        case "injectText", "text":
+        case let kind where injectControlKinds.contains(kind):
             return .inject
         case let kind where viewControlKinds.contains(kind):
             return .view
@@ -113,10 +123,24 @@ struct GuestScopes: OptionSet, Equatable {
         case "approval-request", "approval-resolved", "approval-cancel",
              "approval-result":
             return .approve
-        case "injected":
+        case "injected", "attachment-result":
             return .inject
+        case "device-list", "follow-result":
+            return .view
         default:
+            // task-event is category-gated (see requiredToReceive
+            // with category); hello/progress/state stay unrestricted.
             return nil
         }
+    }
+
+    /// Category-aware receive gate for v2.2 task-event pushes:
+    /// approval-category events carry approval content.
+    static func requiredToReceive(kind: String,
+                                  category: String?) -> GuestScopes? {
+        if kind == "task-event" {
+            return category == "approval" ? .approve : .view
+        }
+        return requiredToReceive(kind: kind)
     }
 }

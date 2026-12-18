@@ -10,6 +10,8 @@ const SHELL = [
   './app.js',
   './bridge-v2.mjs',
   './path-probe.mjs',
+  './features-v22.mjs',
+  './features-ui.mjs',
   './manifest.webmanifest',
   './icons/icon.svg',
   './icons/icon-192.png',

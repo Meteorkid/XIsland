@@ -273,3 +273,27 @@ body {
 @media (prefers-reduced-transparency: reduce) {
   .glass, .island-pill, .chip, .toast { backdrop-filter: none; -webkit-backdrop-filter: none; background-color: #101a2e; }
 }
+
+/* v2.2: 口述/附件/关注/设备 */
+.composer-tools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.composer-tools .btn[aria-pressed="true"] { background: rgba(255,107,122,.22); border-color: rgba(255,107,122,.5); }
+.attachment-box { display: flex; gap: 12px; margin-top: 12px; align-items: flex-start; }
+.attachment-box[hidden] { display: none; }
+.attachment-box img { width: 96px; height: 96px; object-fit: cover; border-radius: 14px; flex: none; }
+.attachment-meta { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.attachment-meta .field select { width: 100%; min-height: 44px; border-radius: 12px; padding: 8px 10px; background: rgba(255,255,255,.08); color: inherit; border: 1px solid rgba(255,255,255,.16); }
+.follow-prefs { margin-top: 12px; border-top: 1px solid rgba(255,255,255,.08); padding-top: 10px; }
+.follow-cats { display: flex; gap: 16px; flex-wrap: wrap; }
+.follow-cats .check-row { margin-bottom: 6px; }
+.btn-follow { flex: none; }
+.btn-follow[aria-pressed="true"] { background: rgba(120,200,255,.22); border-color: rgba(120,200,255,.55); }
+.device-scopes { color: var(--muted); font-size: 12.5px; }
+.stage-hud-bottom { flex-wrap: nowrap; }
+.stage-hud-bottom .chip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.zoom-controls { flex: none; }
+.zoom-btn { min-width: 34px; }
+.zoom-level { min-width: 50px; }
+.window-thumb { max-height: 118px; }
+.card-head h2 { flex: none; }
+.card-head-note { text-align: right; }
+@media (max-width: 520px) { #chipQuality { display: none; } }

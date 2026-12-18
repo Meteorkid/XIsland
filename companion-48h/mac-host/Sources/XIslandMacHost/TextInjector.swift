@@ -26,6 +26,7 @@ enum TextInjector {
         case emptyText
         case textTooLong
         case eventCreationFailed
+        case imageUnreadable
 
         var description: String {
             switch self {
@@ -37,6 +38,8 @@ enum TextInjector {
                 return "text exceeds the injection length limit"
             case .eventCreationFailed:
                 return "failed to create synthetic key event"
+            case .imageUnreadable:
+                return "attachment image could not be decoded on the Mac"
             }
         }
     }
@@ -92,6 +95,60 @@ enum TextInjector {
         if submit {
             Thread.sleep(forTimeInterval: 0.05)
             try pressKey(keyReturn, flags: [])
+        }
+    }
+
+    /// Paste an image file into the frontmost app (protocol v2.2
+    /// screenshot attachment, delivery=paste). Same pasteboard
+    /// stash/restore discipline as text paste; only the previous
+    /// plain-string flavor is preserved (documented limit).
+    static func injectImage(
+        url: URL,
+        submit: Bool,
+        activatePID: Int32?,
+        completion: @escaping (Result<Void, InjectError>) -> Void
+    ) {
+        queue.async {
+            do {
+                guard AXIsProcessTrusted() else {
+                    throw InjectError.accessibilityDenied
+                }
+                guard let image = NSImage(contentsOf: url) else {
+                    throw InjectError.imageUnreadable
+                }
+                if let pid = activatePID, pid > 0,
+                   let app = NSRunningApplication(processIdentifier: pid),
+                   !app.isActive {
+                    app.activate()
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                let pasteboard = NSPasteboard.general
+                let previous = pasteboard.string(forType: .string)
+                pasteboard.clearContents()
+                guard pasteboard.writeObjects([image]) else {
+                    throw InjectError.imageUnreadable
+                }
+                Thread.sleep(forTimeInterval: 0.03)
+                try pressKey(keyV, flags: .maskCommand)
+                pasteGeneration += 1
+                let generation = pasteGeneration
+                queue.asyncAfter(deadline: .now() + 0.4) {
+                    guard generation == pasteGeneration else { return }
+                    pasteboard.clearContents()
+                    if let previous = previous {
+                        pasteboard.setString(previous, forType: .string)
+                    }
+                }
+                if submit {
+                    Thread.sleep(forTimeInterval: 0.05)
+                    try pressKey(keyReturn, flags: [])
+                }
+                completion(.success(()))
+            } catch let error as InjectError {
+                completion(.failure(error))
+            } catch {
+                completion(.failure(.eventCreationFailed))
+            }
         }
     }
 

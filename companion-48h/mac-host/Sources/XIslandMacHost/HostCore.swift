@@ -37,6 +37,19 @@ final class HostCore {
     var onApprovalReceipt: ((ApprovalRouter.Request) -> Void)? {
         didSet { approvalRouter.onReceipt = onApprovalReceipt }
     }
+    /// Protocol v2.2: screenshot attachment reassembly + task follows.
+    let attachmentStore = AttachmentStore()
+    let followRegistry = FollowRegistry()
+    /// Device registry providers, installed by SignalingClient (the
+    /// signaling service owns pairings; this host authenticates with
+    /// its host token). Nil without signaling: device list/revoke
+    /// answer honestly instead of fabricating a list. The revoke
+    /// provider's Bool is selfOnly (phone may revoke only itself;
+    /// the local HTTP API may revoke any device of this host).
+    var deviceListProvider: ((@escaping ([String: Any]?) -> Void) -> Void)?
+    var deviceRevokeProvider: ((String, Bool,
+                                @escaping ([String: Any]?) -> Void) -> Void)?
+
     private var captureStartedAt: Date?
     private var firstFrameAt: Date?
     private var frameBytesWindow: [Int] = []
@@ -103,7 +116,40 @@ final class HostCore {
             category: category, risk: risk, action: action,
             params: params, ttlMs: ttlMs)
         broadcastText(Self.approvalRequestObject(request))
+        // Followers also get a categorized approval push (the card
+        // itself still goes to every approve-scope sink as before).
+        _ = submitTaskEvent(category: "approval", windowID: nil,
+                            sessionId: request.sessionId,
+                            title: request.title, detail: request.action,
+                            state: "approval")
         return request
+    }
+
+    /// Categorized task push (protocol v2.2): supplement / approval /
+    /// completion events go only to sinks that follow this window or
+    /// session, subscribed to the category, unmuted, unexpired.
+    /// Returns how many sinks were interrupted.
+    @discardableResult
+    func submitTaskEvent(category: String, windowID: Int?,
+                         sessionId: String?, title: String?,
+                         detail: String?, state: String?) -> Int {
+        let recipients = followRegistry.recipients(
+            category: category, windowID: windowID, sessionId: sessionId)
+        guard !recipients.isEmpty else { return 0 }
+        var object: [String: Any] = [
+            "type": "task-event", "kind": "task-event",
+            "category": category,
+            "title": title ?? "任务更新",
+            "detail": detail ?? "",
+        ]
+        if let windowID = windowID { object["windowID"] = windowID }
+        if let sessionId = sessionId { object["sessionId"] = sessionId }
+        if let state = state { object["state"] = state }
+        lock.lock()
+        let targets = recipients.compactMap { sinks[$0]?.value }
+        lock.unlock()
+        for target in targets { send(object, to: target) }
+        return targets.count
     }
 
     @discardableResult
@@ -120,6 +166,7 @@ final class HostCore {
         lock.lock()
         sinks.removeValue(forKey: ObjectIdentifier(sink))
         lock.unlock()
+        followRegistry.removeSink(ObjectIdentifier(sink))
     }
 
     func helloObject() -> [String: Any] {
@@ -131,6 +178,12 @@ final class HostCore {
             // Lets the PWA wait for a host offer vs. going straight
             // to frame-chunk fallback (see WebRTCGate.helloObject).
             "webrtc": WebRTCGate.helloObject(),
+            // Protocol v2.2 capability advertisement (additive; old
+            // PWA builds ignore unknown hello fields).
+            "features": ["attachment", "task-follow", "device-list"],
+            "attachmentMaxBytes": AttachmentStore.maxBytes,
+            "followCategories": ["supplement", "approval", "completion"],
+            "followTtlMs": FollowRegistry.ttl * 1000,
         ]
         if let sessionId = currentCaptureSessionId() {
             object["sessionId"] = sessionId
@@ -262,6 +315,66 @@ final class HostCore {
             }
         case "permissions":
             send(["type": "permissions", "permissions": permissionObject()], to: sink)
+        case "attachment-begin", "attachment-chunk", "attachment-complete",
+             "attachment-cancel":
+            handleAttachment(message, from: sink)
+        case "follow-task", "unfollow-task", "set-follow-prefs":
+            handleFollow(message, from: sink)
+        case "listDevices":
+            guard let provider = deviceListProvider else {
+                sendError(code: "device_list_unavailable",
+                          message: "device registry needs the signaling bridge on the Mac",
+                          to: sink)
+                return
+            }
+            provider { [weak self] object in
+                guard let self = self else { return }
+                guard let object = object else {
+                    self.sendError(code: "device_list_failed",
+                                   message: "signaling device list fetch failed",
+                                   to: sink)
+                    return
+                }
+                var reply = object
+                reply["type"] = "device-list"
+                reply["kind"] = "device-list"
+                self.send(reply, to: sink)
+            }
+        case "revokeDevice":
+            guard let pairingId = message.pairingId, !pairingId.isEmpty else {
+                sendError(code: "badRequest",
+                          message: "revokeDevice needs pairingId", to: sink)
+                return
+            }
+            guard let provider = deviceRevokeProvider else {
+                sendError(code: "device_revoke_unavailable",
+                          message: "device registry needs the signaling bridge on the Mac",
+                          to: sink)
+                return
+            }
+            // selfOnly=true: a phone may revoke itself, never another
+            // device; other revokes happen on the Mac (HTTP API).
+            provider(pairingId, true) { [weak self] object in
+                guard let self = self else { return }
+                guard let object = object else {
+                    self.sendError(code: "device_revoke_failed",
+                                   message: "signaling device revoke failed",
+                                   to: sink)
+                    return
+                }
+                if let error = object["error"] as? String {
+                    self.sendError(
+                        code: error,
+                        message: object["message"] as? String ?? error,
+                        to: sink)
+                    return
+                }
+                var reply = object
+                reply["type"] = "device-list"
+                reply["kind"] = "device-list"
+                reply["revokedPairingId"] = pairingId
+                self.send(reply, to: sink)
+            }
         default:
             sendError(code: "unknownType", message: "unknown message type: \(message.type)", to: sink)
         }
@@ -350,6 +463,163 @@ final class HostCore {
         let resolvedMode = TextInjector.Mode(rawValue: mode ?? "paste") ?? .paste
         TextInjector.inject(text: text, mode: resolvedMode, submit: submit,
                             activatePID: pid, completion: completion)
+    }
+
+    // MARK: Protocol v2.2 attachment + follow
+
+    private func attachmentResult(_ object: [String: Any], to sink: ClientSink) {
+        var reply = object
+        reply["type"] = "attachment-result"
+        reply["kind"] = "attachment-result"
+        send(reply, to: sink)
+    }
+
+    private func handleAttachment(_ message: ClientMessage, from sink: ClientSink) {
+        let attachmentId = message.attachmentId ?? ""
+        do {
+            switch message.type {
+            case "attachment-begin":
+                try attachmentStore.begin(
+                    attachmentId: attachmentId, name: message.name,
+                    mime: message.mime, totalBytes: message.totalBytes,
+                    count: message.count, sha256: message.sha256,
+                    delivery: message.delivery, caption: message.caption,
+                    sessionId: message.sessionId)
+                attachmentResult(["ok": true, "attachmentId": attachmentId,
+                                  "phase": "begin",
+                                  "count": message.count ?? 0], to: sink)
+            case "attachment-chunk":
+                let received = try attachmentStore.addChunk(
+                    attachmentId: attachmentId, index: message.index,
+                    dataBase64: message.data)
+                // No per-chunk receipt: 256 receipts would flood the
+                // room; the phone paces by its own send progress and
+                // the complete receipt is the verdict.
+                _ = received
+            case "attachment-cancel":
+                attachmentStore.cancel(attachmentId: attachmentId)
+                attachmentResult(["ok": true, "attachmentId": attachmentId,
+                                  "phase": "cancelled"], to: sink)
+            case "attachment-complete":
+                let stored = try attachmentStore.complete(
+                    attachmentId: attachmentId)
+                deliverAttachment(stored, submit: message.submit ?? false,
+                                  pid: message.pid, to: sink)
+            default:
+                break
+            }
+        } catch let error as AttachmentStore.StoreError {
+            attachmentResult(["ok": false, "attachmentId": attachmentId,
+                              "code": error.code,
+                              "message": error.description], to: sink)
+        } catch {
+            attachmentResult(["ok": false, "attachmentId": attachmentId,
+                              "code": "attachment_failed",
+                              "message": String(describing: error)], to: sink)
+        }
+    }
+
+    /// Stored screenshot -> session: paste the image itself, or
+    /// inject the temp-file path as text (agent reads the file).
+    /// Caption rides along as text after the image / before the path.
+    /// Receipt carries only the file name, never the home path.
+    private func deliverAttachment(_ stored: AttachmentStore.Stored,
+                                   submit: Bool, pid: Int32?,
+                                   to sink: ClientSink) {
+        let receipt: [String: Any] = [
+            "ok": true, "attachmentId": stored.attachmentId,
+            "phase": "stored", "delivery": stored.delivery,
+            "fileName": stored.fileName, "totalBytes": stored.totalBytes,
+        ]
+        if stored.delivery == "path" {
+            let text = stored.caption.map { $0 + "\n" + stored.url.path }
+                ?? stored.url.path
+            inject(text: text, mode: "paste", submit: submit, pid: pid) {
+                [weak self] result in
+                guard let self = self else { return }
+                switch result {
+                case .success:
+                    self.attachmentResult(receipt, to: sink)
+                case .failure(let error):
+                    var failed = receipt
+                    failed["ok"] = false
+                    failed["code"] = "injectFailed"
+                    failed["message"] = error.description
+                    self.attachmentResult(failed, to: sink)
+                }
+            }
+            return
+        }
+        let captionEmpty = stored.caption?.isEmpty ?? true
+        TextInjector.injectImage(url: stored.url,
+                                 submit: captionEmpty ? submit : false,
+                                 activatePID: pid) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let error):
+                var failed = receipt
+                failed["ok"] = false
+                failed["code"] = "injectFailed"
+                failed["message"] = error.description
+                self.attachmentResult(failed, to: sink)
+            case .success:
+                guard let caption = stored.caption, !caption.isEmpty else {
+                    self.attachmentResult(receipt, to: sink)
+                    return
+                }
+                self.inject(text: caption, mode: "paste", submit: submit,
+                            pid: pid) { result in
+                    switch result {
+                    case .success:
+                        self.attachmentResult(receipt, to: sink)
+                    case .failure(let error):
+                        var failed = receipt
+                        failed["ok"] = false
+                        failed["code"] = "injectFailed"
+                        failed["message"] = error.description
+                        self.attachmentResult(failed, to: sink)
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleFollow(_ message: ClientMessage, from sink: ClientSink) {
+        let sinkID = ObjectIdentifier(sink)
+        switch message.type {
+        case "follow-task":
+            guard let follow = followRegistry.follow(
+                sink: sinkID,
+                windowID: message.windowID.map(Int.init),
+                sessionId: message.sessionId, title: message.title,
+                categories: message.categories) else {
+                sendError(code: "follow_bad_request",
+                          message: "follow-task needs windowID or sessionId and known categories",
+                          to: sink)
+                return
+            }
+            _ = follow
+        case "unfollow-task":
+            _ = followRegistry.unfollow(
+                sink: sinkID, windowID: message.windowID.map(Int.init),
+                sessionId: message.sessionId)
+        case "set-follow-prefs":
+            guard followRegistry.setPrefs(
+                sink: sinkID, muted: message.muted,
+                mutedCategories: message.mutedCategories) != nil else {
+                sendError(code: "follow_bad_request",
+                          message: "unknown follow category", to: sink)
+                return
+            }
+        default:
+            break
+        }
+        let prefs = followRegistry.prefs(for: sinkID)
+        send(["type": "follow-result", "kind": "follow-result", "ok": true,
+              "follows": followRegistry.follows(for: sinkID)
+                .map { $0.wireObject() },
+              "muted": prefs.muted,
+              "mutedCategories": prefs.mutedCategories.sorted()], to: sink)
     }
 
     // MARK: Frame broadcast

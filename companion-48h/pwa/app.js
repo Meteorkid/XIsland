@@ -18,6 +18,7 @@ import {
   migrateLegacySigningIdentity,
 } from './bridge-v2.mjs';
 import { PathSelector, classifyCandidate, DEFAULT_STUN_SERVERS, PATH_LABELS as PROBE_LABELS } from './path-probe.mjs';
+import { initCompanionFeatures } from './features-ui.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -83,6 +84,17 @@ const S = {
   activeSessionId: '',
   chunkReassembler: new FrameChunkReassembler({ timeoutMs: 3000 }),
 };
+/* v2.2 功能（口述草稿/附件/关注推送/设备管理）：UI 注入与消息路由
+   在 features-ui.mjs，纯逻辑在 features-v22.mjs。 */
+const companionFeatures = initCompanionFeatures({
+  S, els, toast, addMessage, uid,
+  sendControl: (kind, fields) => sendControl(kind, fields),
+  sendControlLarge: (kind, payload) => sendControlLarge(kind, payload),
+  hasScope: (scope) => hasGuestScope(S.guestScopes, scope),
+  describeScopes: () => describeGuestScopes(S.guestScopes),
+  upsertStatus: (item) => upsertStatus(item),
+  renderStatuses: () => renderStatuses(),
+});
 
 let toastTimer = 0;
 function toast(text, ms = 3200) {
@@ -217,6 +229,7 @@ function savePairing() {
       token: S.guestToken ? '' : els.inToken.value.trim(),
       signal: els.inSignal.value.trim(),
       server: S.server, guestToken: S.guestToken, wsPath: S.wsPath,
+      pairingId: S.pairingId, // v2.2 设备列表标本机用，非密钥
       // 指纹不是密钥，存下来保证重连后签名 kid 不变（kid=指纹前 16 位）
       deviceFingerprint: S.deviceFingerprint,
       signingAlg: S.signingAlg,
@@ -345,6 +358,31 @@ function sendV2(msg, roomKind = 'notice', roomPayload = null) {
     return '';
   }
   // 本地 WS（mac-host 同源直连）/ 通用房间：原生 v2 信封
+  if (wsSend(msg)) return 'signaling';
+  return '';
+}
+/* 通用 control（v2.2 关注/设备等小载荷）：房间降级整包进
+   status/control，signaling 按 nested kind 做 scope 门禁。 */
+function sendControl(kind, fields = {}) {
+  const msg = {
+    v: 2, type: 'control', kind, id: uid(kind),
+    sessionId: S.activeSessionId || undefined, ts: Date.now(),
+    payload: { ...fields },
+  };
+  return sendV2(msg, 'control', msg);
+}
+/* v2.2 大载荷 control（附件分片 ~44KB/片）：绕过状态通道 8KB 上限，
+   房间模式直发 control 信封（signaling 已白名单 + 独立速率桶），
+   DataChannel/本地 WS 发原生 v2 信封。 */
+function sendControlLarge(kind, payload) {
+  const msg = {
+    v: 2, type: 'control', kind, id: uid(kind),
+    sessionId: (payload && payload.sessionId) || S.activeSessionId || undefined,
+    ts: Date.now(), payload,
+  };
+  if (S.dc && S.dc.readyState === 'open') {
+    try { S.dc.send(JSON.stringify(msg)); return 'datachannel'; } catch { /* fall back */ }
+  }
   if (wsSend(msg)) return 'signaling';
   return '';
 }
@@ -698,10 +736,12 @@ async function connect() {
     S.wsOpen = false; S.joined = false;
     clearInterval(S.timers.ping);
     if (S.manualClose || S.mode === 'demo') return;
-    if (ev && (ev.code === 4002 || ev.code === 4003)) {
-      // signaling 约定：4002 会话过期，4003 配对取消 —— 都要重新扫码
+    if (ev && (ev.code === 4002 || ev.code === 4003 || ev.code === 4004)) {
+      // signaling 约定：4002 会话过期，4003 配对取消，4004 设备被撤销
       S.guestToken = ''; S.wsPath = ''; S.pairingId = '';
-      failConnect(ev.code === 4002 ? '会话已过期，在 Mac 上重新生成配对码再扫' : '这次配对已被取消，重新扫码');
+      failConnect(ev.code === 4002 ? '会话已过期，在 Mac 上重新生成配对码再扫'
+        : ev.code === 4004 ? '这台设备的配对已被撤销，在 Mac 上重新生成配对码再扫'
+          : '这次配对已被取消，重新扫码');
       return;
     }
     if (wasOpen && S.wsRetries < 3) {
@@ -983,8 +1023,9 @@ function exitDegraded() {
    免得吃 forbidden_scope；审批卡由 host 主动推送/重放。 */
 function sendHelloAndStatus() {
   if (!hasGuestScope(S.guestScopes, 'view')) return;
-  sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
+  sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text', 'attachment', 'task-follow', 'device-list'] });
   sendApp({ kind: 'request-status' });
+  companionFeatures.onConnected();
 }
 async function handleSignalMessage(msg) {
   // companion-48h/signaling 房间信封优先
@@ -1014,6 +1055,7 @@ async function handleSignalMessage(msg) {
     });
     if (msg.type === 'frame' && msg.kind === 'frame-chunk') { handleFrameChunk(p); return; }
     if (msg.type === 'frame') { showFrameData(p); return; }
+    if (msg.type === 'control') { handleAppMessage(Object.assign({ kind: msg.kind }, p)); return; }
     if (msg.type === 'approval') { upsertApproval(p); return; }
     if (msg.type === 'status') { handleAppMessage(Object.assign({ kind: 'status' }, p)); return; }
     if (msg.type === 'error') { toast('Mac 提示：' + String(p.message || msg.kind || '出错了'), 4000); return; }
@@ -1150,6 +1192,7 @@ async function handleSignalMessage(msg) {
 /* ---------- 应用消息：状态 / 审批 / 文字 / 帧 ---------- */
 function handleAppMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
+  if (companionFeatures.handleMessage(msg)) return; // v2.2 kinds
   const kind = String(msg.kind || msg.type || '').toLowerCase();
   if (kind === 'status' || kind === 'status-list' || kind === 'tasks' || kind === 'state') {
     const items = msg.items || msg.statuses || msg.tasks || (msg.item ? [msg.item] : []);
@@ -1236,6 +1279,7 @@ function upsertStatus(item) {
   if (item.sessionId) S.activeSessionId = String(item.sessionId);
   S.statuses.set(id, {
     id,
+    windowID: item.windowID != null ? item.windowID : null,
     sessionId: item.sessionId != null ? String(item.sessionId) : '',
     title: String(item.title || item.label || item.name || '未命名任务'),
     detail: String(item.detail || item.description || item.note || ''),
@@ -1277,6 +1321,7 @@ function renderStatuses() {
     li.append(ico, body, st);
     els.statusList.appendChild(li);
   }
+  companionFeatures.decorateStatuses(items);
 }
 
 /* ---------- 审批大按钮 ---------- */
@@ -1585,6 +1630,7 @@ function addMessage(who, text) {
   els.msgLog.scrollTop = els.msgLog.scrollHeight;
 }
 function updateSendHint() {
+  companionFeatures.refreshGates();
   if (Array.isArray(S.guestScopes) && !hasGuestScope(S.guestScopes, 'inject')
       && S.mode !== 'demo') {
     els.sendHint.textContent = '这次配对没有「注入」权限（当前：'

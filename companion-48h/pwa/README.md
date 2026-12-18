@@ -11,6 +11,7 @@
 | `index.html` | 单页结构：画面舞台、审批、状态、文字、配对 |
 | `styles.css` | Liquid Glass 深色主题（毛玻璃、镜面高光、安全区、减动效/减透明适配） |
 | `app.js` | 配对解析、扫码、WebRTC、帧流降级、审批、状态模式、演示模式 |
+| `features-v22.mjs` / `features-ui.mjs` | 协议 v2.2：口述草稿/附件分片/任务关注/设备列表纯逻辑与 UI 注入 |
 | `bridge-v2.mjs` | Bridge Protocol v2 纯逻辑：签名信封、frame-chunk 重组、二进制帧解析、统一 ack、Mixed Content 防护（无 DOM，Node 可测） |
 | `test-bridge-v2.mjs` | 上述逻辑自测，含与 `../approval/src/signing.mjs` 的签名互验 |
 | `test-signing-storage.mjs` | 私钥存储自测：不可导出 CryptoKey 存 IndexedDB、旧明文迁移清除 |
@@ -191,3 +192,13 @@ WebRTC 协商口径：host 是 offerer（视频轨 + `companion` DataChannel）�
 - 演示模式（`?demo=1` 或「预览界面」按钮）是本地示例数据，顶部明示「演示模式」，不冒充已连接。
 - 声音默认关（自动播放策略），点「声音开」后才出声。
 - 审批决定发出后 4 秒自动撤卡；host 提前发 `approval-resolved` 会立即撤下。
+
+
+## 协议 v2.2 功能
+
+- **语音口述草稿**：`SpeechRecognition` 识别进输入框草稿，审改后点发送才注入；不支持时按钮禁用并明示改打字，绝不自动发送。
+- **截图附件**：选图/拍照 → 预览确认 → 分片发送（≤8MiB、32KB/片），Mac 落临时文件后粘贴图片或注入路径；需 inject 权限。
+- **任务关注**：状态项点「关注」，补充/审批/完成三类事件才推送；全局/分类静音开关；关注 24 小时过期。
+- **设备管理**：已配对设备脱敏列表（名称/指纹短码/scope/状态），手机只能撤销本机。
+
+自测：`node test-features-v22.mjs`。协议全文见 `../docs/bridge-protocol-v2.md` §十。

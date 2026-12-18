@@ -152,3 +152,93 @@ LAN HTTP 注入脚本即可窃走冒充审批。v2.1 起：
   guestToken 本身仍按「记住」选择存 localStorage（24h 会话），其权限
   已被 §八 scope 收窄；Ed 身份跨配对复用（每配对轮换会打断已存
   guestToken 重连的 kid 对应关系），轮换留待后续协议版。
+
+---
+
+## 十、v2.2：口述草稿、截图附件、任务关注、设备管理
+
+增量扩展：只加新 kind 与新字段，信封 `v:2` 与既有 kind 语义不变。
+旧客户端忽略不认识的 kind 即可；旧信令不白名单新 kind 时，host 出站
+自动把 v2.2 回执包进 `status/notice`（payload 镜像 kind），PWA 照常路由；
+附件分片在旧信令上会被拒（`invalid_kind`），PWA 如实报错、不假装送达。
+
+### 10.1 语音口述草稿（纯 PWA，无新协议）
+
+- 浏览器 `SpeechRecognition`/`webkitSpeechRecognition`，`lang=zh-CN`、
+  interim 结果只展示不定稿，定稿拼进输入框草稿。
+- **识别文本绝不自动发送**：用户审改后点发送，才走既有
+  `control/injectText`（inject scope）。
+- 不支持/无麦克风权限/识别服务不可用时按钮禁用或报错并提示改打字，
+  不假装能听。纯逻辑 `pwa/features-v22.mjs` 的 `DictationDraft`。
+
+### 10.2 截图附件进会话（inject scope）
+
+手机选图/拍照（大图先缩到 2560px JPEG）后三段发送，DataChannel/
+本地 WS 直连或信令房间 `control` 信封转发：
+
+| kind | 方向 | payload |
+| --- | --- | --- |
+| `attachment-begin` | guest→host | `{attachmentId,name,mime,totalBytes,count,chunkRawBytes,sha256,delivery:"paste"\|"path",caption?,sessionId?}` |
+| `attachment-chunk` | guest→host | `{attachmentId,index,count,data:base64}`，原始字节 32KB/片（base64≈43.7KB） |
+| `attachment-complete` / `attachment-cancel` | guest→host | `{attachmentId,count?}` |
+| `attachment-result` | host→guest | `{ok,attachmentId,phase:"begin"\|"stored"\|"cancelled",delivery?,fileName?,code?,message?}` |
+
+- 上限：单图 ≤8MiB、≤256 片、mime 限 png/jpeg/webp/gif/heic/heif；
+  信令独立速率桶 900 片/分钟，载荷上限 64KB；附件消息**不排队**
+  （过期分片重放无意义）。信令与 mac-host 双边校验声明大小/片数/
+  mime，包装进 `status/notice` 也查 nested kind，绕不过。
+- mac-host 重组（`AttachmentStore`）：并发 ≤2、120 秒超时、重复片
+  幂等/冲突片中止、sha256 校验、magic bytes 与声明 mime 核对；
+  落临时目录 `XIslandAttachments/`（目录 0700、文件 0600、24 小时清理），
+  文件名消毒。`delivery=paste` 粘贴图片（说明文字随后粘贴）；
+  `delivery=path` 把临时文件路径（+说明）注入会话文本。
+  回执只带文件名，不回传 home 路径。
+
+### 10.3 任务关注与分类推送（view scope，审批类需 approve）
+
+| kind | 方向 | payload |
+| --- | --- | --- |
+| `follow-task` / `unfollow-task` | guest→host | `{windowID?,sessionId?,title?,categories?}`（window/session 至少一个） |
+| `set-follow-prefs` | guest→host | `{muted?,mutedCategories?}` |
+| `follow-result` | host→guest | `{ok,follows:[{key,windowID?,sessionId?,title,categories,createdAt,expiresAt}],muted,mutedCategories}` |
+| `task-event`（status） | host→guest | `{category:"supplement"\|"approval"\|"completion",windowID?,sessionId?,title,detail,state?}` |
+
+- 分类：`supplement` 补充、`approval` 审批、`completion` 完成。
+  关注默认三类全订，可子集；全局静音与分类静音只抑制打扰
+  （震动/弹 toast），状态列表照常更新——静音≠丢弃。
+- 关注 **24 小时过期**，重复关注续期；host 侧 `FollowRegistry`
+  按 sink 存，断开即清，PWA 本地存一份并在（重）连接时重发。
+- 事件入口：`POST /api/task-event`（mac-host 本地 token 鉴权，
+  `{category,windowID?,sessionId?,title,detail,state?}` → 202
+  `{ok,delivered}`）；审批请求提交时自动发一条 approval 类事件给
+  关注者（审批卡本身仍按原规则广播给 approve scope）。
+- scope：关注/偏好需 `view`；`task-event` 的 approval 类需
+  `approve`（含审批内容），其余类需 `view`，信令与 mac-host 双查。
+  `task-event` 可经信令离线队列短暂排队（10 分钟 TTL）。
+
+### 10.4 设备管理列表与撤销
+
+信令是配对注册表：同 host 公钥下的配对即该 Mac 的设备组。
+
+| 接口 | 鉴权 | 说明 |
+| --- | --- | --- |
+| `GET /v1/devices` | 任一同组配对的 hostToken | 脱敏列表 `{hostFingerprintShort,devices:[{pairingId,name,fingerprintShort,guestScopes,grantedGuestScopes,status,isCurrent,registeredAt,lastSeenAt,sessionExpiresAt,revokedAt}]}`，绝不含令牌/公钥 |
+| `POST /v1/devices/:pairingId/revoke` | 同上 | 撤销：状态 `revoked`、guestToken 立即失效、房间以 4004 关闭；幂等；异组/不存在 404 不泄漏 |
+| `POST /v1/devices/self/revoke` | guestToken | 只能撤销本机 |
+| `GET /api/devices`、`POST /api/devices/:id/revoke` | mac-host 本地 token | host 代理信令接口，可撤销任意本机设备 |
+
+- PWA 经 `control/listDevices`（view）向 host 要列表，host 用
+  hostToken 拉信令后脱敏转发 `control/device-list`；手机经
+  `control/revokeDevice`（inject）只能撤销本机（host 校验
+  pairingId 必须等于本配对），撤销其它设备在 Mac 上做。
+- WS 关闭码新增 **4004 = 设备被撤销**，PWA 提示重新扫码、不自动重连。
+- 设备 `lastSeenAt` 在 guest 进房间时更新；撤销不影响同组其它配对。
+
+### 10.5 兼容矩阵
+
+| 组合 | 结果 |
+| --- | --- |
+| 旧 PWA + 新 host/信令 | 不发新 kind，行为不变；host 不主动推 v2.2 消息给未关注者 |
+| 新 PWA + 旧 host | 关注/设备/附件 control 得 `unknown_control` 或无回执，UI 如实报错；口述草稿纯本地可用 |
+| 新 PWA + 旧信令 | 附件/关注 kind 被拒 `invalid_kind` 并提示；host 回执自动包 notice 降级 |
+| view-only guest | 可关注、看设备列表、收补充/完成推送；附件与自助撤销被拒 `forbidden_scope` 并留痕 |

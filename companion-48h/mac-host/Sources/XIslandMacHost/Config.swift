@@ -242,6 +242,23 @@ struct ClientMessage: Decodable {
     var pid: Int32?
     var seq: UInt64?
     var ts: Double?
+    // Protocol v2.2 fields (all optional, additive): attachment upload,
+    // task follow, device management. Legacy messages decode unchanged.
+    var attachmentId: String?
+    var name: String?
+    var mime: String?
+    var totalBytes: Int?
+    var count: Int?
+    var index: Int?
+    var data: String?       // base64 attachment chunk
+    var sha256: String?
+    var delivery: String?   // attachment: "paste" | "path"
+    var caption: String?
+    var title: String?      // follow-task display title
+    var categories: [String]?
+    var muted: Bool?
+    var mutedCategories: [String]?
+    var pairingId: String?  // revokeDevice target
 }
 
 enum JSONWire {

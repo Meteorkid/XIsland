@@ -18,6 +18,9 @@ import Network
 ///   GET  /api/approval-requests pending list (token)
 ///   GET  /api/approval-requests/<id>  status + receipt, agent polls (token)
 ///   POST /api/approval-requests/<id>/cancel (token)
+///   POST /api/task-event   categorized push to followers (token) -> 202
+///   GET  /api/devices      paired devices + scopes (token)
+///   POST /api/devices/<pairingId>/revoke (token)
 ///   WS   /ws?token=...     control + frame stream (token)
 ///
 /// Token sources: `Authorization: Bearer <t>`, `X-Host-Token: <t>`, or
@@ -325,12 +328,84 @@ final class ClientSession: ClientSink {
                 respondJSON(status: 500, object: ["error": "approvalSubmitFailed",
                                                   "message": String(describing: error)])
             }
+        case ("POST", "/api/task-event"):
+            guard requireAuth(request) else { return }
+            guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let category = object["category"] as? String,
+                  FollowRegistry.categories.contains(category) else {
+                respondJSON(status: 400, object: [
+                    "error": "badRequest",
+                    "message": "category must be supplement|approval|completion"])
+                return
+            }
+            let delivered = core.submitTaskEvent(
+                category: category,
+                windowID: (object["windowID"] as? NSNumber)?.intValue,
+                sessionId: object["sessionId"] as? String,
+                title: object["title"] as? String,
+                detail: object["detail"] as? String,
+                state: object["state"] as? String)
+            respondJSON(status: 202, object: ["ok": true,
+                                              "delivered": delivered])
+        case ("GET", "/api/devices"):
+            guard requireAuth(request) else { return }
+            guard let provider = core.deviceListProvider else {
+                respondJSON(status: 503, object: [
+                    "error": "deviceListUnavailable",
+                    "message": "signaling bridge not configured on this host"])
+                return
+            }
+            provider { [weak self] object in
+                guard let object = object else {
+                    self?.respondJSON(status: 503, object: [
+                        "error": "deviceListFailed",
+                        "message": "signaling device list fetch failed"])
+                    return
+                }
+                self?.respondJSON(status: 200, object: object)
+            }
         case ("GET", "/api/approval-requests"):
             guard requireAuth(request) else { return }
             respondJSON(status: 200, object: [
                 "requests": core.approvalRouter.pending().map { $0.wireObject() },
             ])
         default:
+            if request.method == "POST",
+               request.path.hasPrefix("/api/devices/"),
+               request.path.hasSuffix("/revoke") {
+                guard requireAuth(request) else { return }
+                let rest = String(request.path.dropFirst("/api/devices/".count)
+                    .dropLast("/revoke".count))
+                guard !rest.isEmpty, !rest.contains("/") else {
+                    respondJSON(status: 404, object: ["error": "notFound",
+                                                      "path": request.path])
+                    return
+                }
+                guard let provider = core.deviceRevokeProvider else {
+                    respondJSON(status: 503, object: [
+                        "error": "deviceRevokeUnavailable",
+                        "message": "signaling bridge not configured on this host"])
+                    return
+                }
+                // Local token-authenticated API: may revoke any device
+                // of this host (selfOnly=false), unlike the phone.
+                provider(rest, false) { [weak self] object in
+                    guard let object = object else {
+                        self?.respondJSON(status: 503, object: [
+                            "error": "deviceRevokeFailed",
+                            "message": "signaling device revoke failed"])
+                        return
+                    }
+                    if let error = object["error"] as? String {
+                        self?.respondJSON(status: 404, object: [
+                            "error": error,
+                            "message": object["message"] as? String ?? error])
+                        return
+                    }
+                    self?.respondJSON(status: 200, object: object)
+                }
+                return
+            }
             if request.path.hasPrefix("/api/approval-requests/") {
                 guard requireAuth(request) else { return }
                 let rest = String(request.path.dropFirst("/api/approval-requests/".count))

@@ -787,4 +787,143 @@ try {
   await scoped.close();
 }
 
+
+// --- protocol v2.2: attachment / follow / devices ---------------------------
+
+const v22 = createSignalingServer({ heartbeatMs: 60_000, sweepMs: 60_000 });
+const v22Addr = await v22.listen(0);
+const v22Base = `http://127.0.0.1:${v22Addr.port}`;
+async function v22Pair(grant, deviceName) {
+  const created = await httpJson(v22Base, "POST", "/v1/pairings", {
+    body: { hostName: "Mac", hostPublicKey: HOST_KEY, guestScopes: grant },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const redeemedV22 = await httpJson(
+    v22Base, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+    { body: { token: created.json.token, deviceName,
+        devicePublicKey: DEVICE_KEY } });
+  assert.equal(redeemedV22.status, 200, JSON.stringify(redeemedV22.json));
+  const h = await connectWs(v22Addr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${created.json.hostToken}`);
+  const g = await connectWs(v22Addr.port,
+    `/v1/rooms/${created.json.roomId}/ws?token=${redeemedV22.json.guestToken}`);
+  await g.waitFor((m) => m.type === "welcome", "v22 guest welcome");
+  return { created: created.json, redeemed: redeemedV22.json, host: h, guest: g };
+}
+try {
+  await check("v2.2 attachment chunks relay with size/shape bounds, never queued", async () => {
+    const { host: h, guest: g } = await v22Pair(["view", "inject"], "Phone A");
+    const data = Buffer.alloc(32 * 1024, 7).toString("base64");
+    g.send({ v: 2, type: "control", kind: "attachment-begin", id: "att-begin",
+      payload: { attachmentId: "a1", name: "shot.png", mime: "image/png",
+        totalBytes: 32 * 1024 + 5, count: 2, delivery: "paste",
+        sha256: "0".repeat(64), sessionId: "sess-1" } });
+    const begin = await h.waitFor((m) => m.kind === "attachment-begin", "begin relayed");
+    assert.equal(begin.payload.totalBytes, 32 * 1024 + 5);
+    g.send({ v: 2, type: "control", kind: "attachment-chunk", id: "att-c0",
+      payload: { attachmentId: "a1", index: 0, count: 2, data } });
+    const chunk = await h.waitFor((m) => m.kind === "attachment-chunk", "chunk relayed");
+    assert.equal(chunk.payload.data.length, data.length);
+    // Oversize declaration and bad mime are rejected before relay.
+    g.send({ v: 2, type: "control", kind: "attachment-begin", id: "att-big",
+      payload: { attachmentId: "a2", mime: "image/png",
+        totalBytes: 9 * 1024 * 1024, count: 288 } });
+    const e1 = await g.waitFor((m) => m.type === "error" && m.id === "att-big", "oversize denied");
+    assert.equal(e1.code, "invalid_payload");
+    g.send({ v: 2, type: "control", kind: "attachment-begin", id: "att-mime",
+      payload: { attachmentId: "a3", mime: "application/pdf",
+        totalBytes: 100, count: 1 } });
+    const e2 = await g.waitFor((m) => m.type === "error" && m.id === "att-mime", "mime denied");
+    assert.equal(e2.code, "invalid_payload");
+    // Host cannot forge guest attachment traffic.
+    h.send({ v: 2, type: "control", kind: "attachment-chunk", id: "att-forge",
+      payload: { attachmentId: "a1", index: 1, count: 2, data: "AAAA" } });
+    const e3 = await h.waitFor((m) => m.type === "error" && m.id === "att-forge", "forge denied");
+    assert.equal(e3.code, "forbidden_direction");
+    h.close(); g.close();
+  });
+
+  await check("v2.2 attachment needs inject scope; follow/listDevices need view", async () => {
+    const { host: h, guest: g } = await v22Pair(["view"], "Tablet");
+    g.send({ v: 2, type: "control", kind: "attachment-begin", id: "att-scope",
+      payload: { attachmentId: "a1", mime: "image/png", totalBytes: 10, count: 1 } });
+    const e = await g.waitFor((m) => m.type === "error" && m.id === "att-scope", "scope denied");
+    assert.equal(e.code, "forbidden_scope");
+    assert.deepEqual(e.requiredScopes, ["inject"]);
+    g.send({ v: 2, type: "control", kind: "follow-task", id: "fol-1",
+      payload: { windowID: 42, categories: ["completion", "approval"] } });
+    await h.waitFor((m) => m.kind === "follow-task" && m.id === "fol-1", "follow relayed");
+    g.send({ v: 2, type: "control", kind: "follow-task", id: "fol-bad",
+      payload: { windowID: 42, categories: ["everything"] } });
+    const e2 = await g.waitFor((m) => m.type === "error" && m.id === "fol-bad", "bad category");
+    assert.equal(e2.code, "invalid_payload");
+    g.send({ v: 2, type: "control", kind: "listDevices", id: "dev-1", payload: {} });
+    await h.waitFor((m) => m.kind === "listDevices" && m.id === "dev-1", "listDevices relayed");
+    h.close(); g.close();
+  });
+
+  await check("v2.2 task-event pushes are category scope-gated", async () => {
+    const { host: h, guest: g } = await v22Pair(["view"], "Watch");
+    h.send({ type: "status", kind: "task-event", id: "te-done",
+      payload: { category: "completion", windowID: 42, title: "done" } });
+    await g.waitFor((m) => m.kind === "task-event" && m.id === "te-done", "completion flows");
+    h.send({ type: "status", kind: "task-event", id: "te-appr",
+      payload: { category: "approval", windowID: 42, title: "approve?" } });
+    const e = await h.waitFor((m) => m.type === "error" && m.id === "te-appr", "approval gated");
+    assert.equal(e.code, "forbidden_scope");
+    assert.deepEqual(e.requiredScopes, ["approve"]);
+    h.send({ type: "status", kind: "task-event", id: "te-bad",
+      payload: { category: "spam", title: "x" } });
+    const e2 = await h.waitFor((m) => m.type === "error" && m.id === "te-bad", "bad category");
+    assert.equal(e2.code, "invalid_payload");
+    h.close(); g.close();
+  });
+
+  await check("v2.2 device registry: list sanitized, revoke kills guest token", async () => {
+    const a = await v22Pair(["view", "approve", "inject"], "Phone A2");
+    const b = await v22Pair(["view"], "iPad B");
+    const anon = await httpJson(v22Base, "GET", "/v1/devices");
+    assert.equal(anon.status, 401);
+    const list = await httpJson(v22Base, "GET", "/v1/devices",
+      { token: a.created.hostToken });
+    assert.equal(list.status, 200);
+    const mine = list.json.devices.filter((d) => d.name === "Phone A2" || d.name === "iPad B");
+    assert.equal(mine.length, 2, "both devices under the same host key are listed");
+    const phoneA = mine.find((d) => d.name === "Phone A2");
+    assert.equal(phoneA.isCurrent, true);
+    assert.deepEqual(phoneA.guestScopes, ["view", "approve", "inject"]);
+    assert.ok(phoneA.fingerprintShort.length === 16);
+    assert.ok(!JSON.stringify(list.json).includes(a.redeemed.guestToken),
+      "guest token must never appear in the device list");
+    assert.ok(!JSON.stringify(list.json).includes(DEVICE_KEY),
+      "device public key must never appear in the device list");
+    // Revoke iPad B with Phone A2's pairing host token (same host group).
+    const revoked = await httpJson(v22Base, "POST",
+      `/v1/devices/${b.created.pairingId}/revoke`, { token: a.created.hostToken });
+    assert.equal(revoked.status, 200);
+    assert.equal(revoked.json.device.status, "revoked");
+    await sleep(150);
+    assert.equal(b.guest.closed, true, "revoked guest socket is closed (4004)");
+    await assert.rejects(
+      connectWs(v22Addr.port,
+        `/v1/rooms/${b.created.roomId}/ws?token=${b.redeemed.guestToken}`),
+      "revoked guest token must not rejoin");
+    // Idempotent, and unknown/other-host ids are 404 without leaking.
+    const again = await httpJson(v22Base, "POST",
+      `/v1/devices/${b.created.pairingId}/revoke`, { token: a.created.hostToken });
+    assert.equal(again.json.changed, false);
+    const missing = await httpJson(v22Base, "POST",
+      "/v1/devices/nope/revoke", { token: a.created.hostToken });
+    assert.equal(missing.status, 404);
+    // Self-revoke with the guest token revokes only itself.
+    const self = await httpJson(v22Base, "POST", "/v1/devices/self/revoke",
+      { token: a.redeemed.guestToken });
+    assert.equal(self.status, 200);
+    assert.equal(self.json.device.status, "revoked");
+    a.host.close(); a.guest.close(); b.host.close(); b.guest.close();
+  });
+} finally {
+  await v22.close();
+}
+
 console.log(`\nselftest passed: ${passed} checks`);

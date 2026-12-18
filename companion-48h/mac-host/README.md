@@ -104,6 +104,9 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 | `GET /api/windows` | `{windows:[WindowInfo]}`（需 token） |
 | `GET /api/permissions` | `{permissions:{...}}`（需 token） |
 | `POST /api/inject` | body `{text, submit?, mode?, pid?}`，成功 `{ok:true}`（需 token） |
+| `POST /api/approval-request` 等 | 审批发起闭环（见协议文档 §七，需 token） |
+| `POST /api/task-event` | v2.2 分类推送 `{category:supplement\|approval\|completion,windowID?,sessionId?,title,detail,state?}` → 202 `{ok,delivered}`（需 token） |
+| `GET /api/devices` / `POST /api/devices/<pairingId>/revoke` | v2.2 设备列表/撤销，代理信令注册表（需 token + 信令桥） |
 
 `WindowInfo`：`{id, title, appName, bundleID?, pid, x, y, width, height, isOnScreen}`，按面积从大到小排序，已过滤桌面窗口与过小窗口（<80×60pt）。
 
@@ -138,6 +141,7 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 - host → guest：窗口列表/状态/审批回执经 v2 信封转发；捕获帧拆 `frame-chunk`（`payload={seq,index,count,data:base64,…}`，单片原始 32KB、base64 后整消息 ≤48KB），最新帧优先、400ms 节流（房间服务 600 条/分钟限速），guest 不在场直接丢帧不排队。
 - SDP/ICE：WebRTC 未开启（默认）时收到回 `webrtc-unsupported` notice（每连接一次），PWA 据此立刻走帧流降级；开启时见下节「WebRTC 媒体轨」。
 - 出站形状与房间服务白名单对齐：帧 `frame/frame-chunk`、窗口/注入回执 `control/windows|injected`、审批 `status/approval-result`、其余状态 `status/state`、错误以 `status/notice` 承载 v2 error 信封（服务无 error type）；payload 内镜像 kind/type/sessionId，防 relay 剥顶层字段。旧版服务若以 `invalid_message/invalid_kind` 拒绝，自动切换白名单外层封装并按 id 重发被拒消息一次。
+- **协议 v2.2（`CompanionFeatures.swift`）**：截图附件 `attachment-begin/chunk/complete`（inject scope，≤8MiB、32KB/片、sha256+magic 校验、落临时目录 0600、paste 粘贴图片或 path 注入路径、24h 清理）；任务关注 `follow-task/set-follow-prefs` + 分类推送 `task-event`（supplement/approval/completion、静音开关、24h 过期，approval 类需 approve scope）；设备管理 `listDevices/revokeDevice`（手机只能撤销本机，其它设备走本地 API）。口述草稿纯 PWA 侧。详见协议文档 §十。
 - **guest scope（协议 v2.1，`GuestScopes.swift`）**：host 建配对授权 `view/approve/inject`，redeem 绑定 guest token；本机从 welcome/peer-joined/配对状态/信封盖章学授权（guest 载荷里的 scope 字段不信），入站 control/审批/ack/signal 与出站帧/窗口/审批卡双向查表，DataChannel 直连同样门禁。越权回 `forbidden_scope` 并日志留痕 `scope_denied …`；approve 无 inject 时带 text 的决定照记、文字不注入。授权未知（旧信令）降级 `view`，`--guest-scopes view,approve,inject` 可显式恢复/收窄（与服务端授权取交集）。本地 LAN token 直连不做 scope 门禁。
 
 ### 审批决定验签
