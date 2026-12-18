@@ -40,6 +40,17 @@ let package = Package(
             name: "XIslandMacHost",
             dependencies: webrtcBuildEnabled
                 ? [.product(name: "WebRTC", package: "WebRTC")]
+                : [],
+            // stasel/WebRTC is a dynamic XCFramework; without an rpath the
+            // linked binary dies at launch with "Library not loaded:
+            // @rpath/WebRTC.framework/WebRTC". @executable_path covers the
+            // SwiftPM build dir (WebRTC.framework sits next to the binary);
+            // @executable_path/../Frameworks covers the packaged .app.
+            linkerSettings: webrtcBuildEnabled
+                ? [.unsafeFlags([
+                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path",
+                    "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
+                ])]
                 : []),
         .testTarget(name: "XIslandMacHostTests", dependencies: ["XIslandMacHost"]),
     ]

@@ -30,7 +30,7 @@ import WebRTC
 ///
 /// Privacy: logs carry connection states and ICE candidate *types*
 /// only, never candidate strings (they contain IP addresses).
-final class WebRTCSession {
+final class WebRTCSession: NSObject {
     /// Outbound signaling: (kind, payload) for the room relay.
     var onSignal: ((String, [String: Any]) -> Void)?
     /// JSON text received on the DataChannel (app-message channel).
@@ -52,6 +52,7 @@ final class WebRTCSession {
         self.iceServerURLs = iceServerURLs
         self.maxWidth = maxWidth
         self.fps = fps
+        super.init()
     }
 
     static func log(_ message: String) {
@@ -161,10 +162,12 @@ final class WebRTCSession {
         // Zero-relay: .all still only gathers host/srflx unless the
         // operator configured their own TURN in the env list.
         configuration.iceTransportPolicy = .all
-        let pc = Self.factory.peerConnection(
+        guard let pc = Self.factory.peerConnection(
             with: configuration,
             constraints: Self.mediaConstraints,
-            delegate: self)
+            delegate: self) else {
+            fatalError("RTCPeerConnectionFactory returned no peer connection")
+        }
         peerConnection = pc
 
         let source = Self.factory.videoSource()

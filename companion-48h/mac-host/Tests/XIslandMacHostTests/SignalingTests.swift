@@ -130,10 +130,10 @@ final class SignalingTests: XCTestCase {
         [
             "v": 1, "alg": "HS256", "kid": "kid-1",
             "iat": 1_730_000_000, "exp": 1_730_000_300,
-            "nonce": "nonce-1",
+            "nonce": "nonce-000000000001",
             "payload": ["requestId": "req-1", "sessionId": "sess-1",
                         "kind": "approve"],
-            "sig": "s8XKNDGfB7nxbctm7k0rYjZlGX7euvVd7YPf0T9SSRo",
+            "sig": "5tLYiGwQZPc9D3LzZNekE6KtHZodCDBZN9gca8Cw41E",
         ]
     }
 
@@ -148,7 +148,7 @@ final class SignalingTests: XCTestCase {
         XCTAssertEqual(
             CanonicalJSON.encode(unsigned),
             "{\"alg\":\"HS256\",\"exp\":1730000300,\"iat\":1730000000,"
-                + "\"kid\":\"kid-1\",\"nonce\":\"nonce-1\","
+                + "\"kid\":\"kid-1\",\"nonce\":\"nonce-000000000001\","
                 + "\"payload\":{\"kind\":\"approve\",\"requestId\":\"req-1\","
                 + "\"sessionId\":\"sess-1\"},\"v\":1}")
     }
@@ -210,10 +210,11 @@ final class SignalingTests: XCTestCase {
         let verifier = ApprovalDecisionVerifier(keyProvider: provider)
         let envelope: [String: Any] = [
             "v": 1, "alg": "HS256", "kid": "abcdef0123456789",
-            "iat": 1_730_000_000, "exp": 1_730_000_300, "nonce": "nonce-2",
+            "iat": 1_730_000_000, "exp": 1_730_000_300,
+            "nonce": "nonce-000000000002",
             "payload": ["requestId": "req-2", "sessionId": "sess-2",
                         "kind": "deny"],
-            "sig": "LvwUE7v0U-Do91Tf6LbO8oulBqD0F2aodifJlMhuwaA",
+            "sig": "bJPodn_UB6VHmXe-MEANZnTZbxNmBlefwdV0tjoFTWQ",
         ]
         guard case .success(let decision) = verifier.verify(
             envelope: envelope, expectedSessionId: "sess-2",
@@ -227,7 +228,7 @@ final class SignalingTests: XCTestCase {
                                 fingerprint: "abcdef0123456789" + String(repeating: "0", count: 48))
         var foreign = envelope
         foreign["kid"] = "ffffffffffffffff"
-        foreign["nonce"] = "nonce-3"
+        foreign["nonce"] = "nonce-000000000003"
         guard case .failure(let error) = verifier.verify(
             envelope: foreign, expectedSessionId: "sess-2",
             now: Date(timeIntervalSince1970: 1_730_000_100))
