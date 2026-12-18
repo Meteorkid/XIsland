@@ -1,3 +1,6 @@
 .build/
 .swiftpm/
 *.app/
+# Contents differ between zero-dependency and XISLAND_WEBRTC=1 builds
+# (see Package.swift); pinning it would break one of the two modes.
+Package.resolved

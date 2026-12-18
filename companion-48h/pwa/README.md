@@ -150,7 +150,15 @@ host 发来（查看端渲染）：
   `location.host` 的 `/ws`（协议随页面）。
 
 自测：`node test-bridge-v2.mjs`（canonicalize 一致性、HS256/Ed25519 与 approval
-互验、chunk 重组/超时、二进制帧、ack 形状、Mixed Content）。
+互验、chunk 重组/超时、二进制帧、ack 形状、Mixed Content）；
+`node test-webrtc-signaling.mjs`（真实信令房间跑 host offer / PWA answer /
+双向 ICE / ice-restart 形状，含 >8KB SDP 不被状态载荷上限误杀）。
+
+WebRTC 协商口径：host 是 offerer（视频轨 + `companion` DataChannel），
+查看端等 host 的 offer、撞车时礼貌回滚；等 6 秒没等到才自己 offer
+（只 recvonly 视频，无音频轨）。host `hello` 带 `webrtc.enabled=false`
+或回 `webrtc-unsupported` 时立刻帧流降级，不等媒体超时。零中转：
+默认只有公共 STUN 做地址发现，直连失败落回 frame-chunk，不设 TURN。
 
 ## 降级规则
 

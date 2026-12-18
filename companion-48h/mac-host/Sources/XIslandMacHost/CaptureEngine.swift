@@ -34,6 +34,14 @@ struct CapturedFrame {
 final class CaptureEngine: NSObject {
     var onFrame: ((CapturedFrame) -> Void)?
     var onStopped: ((String) -> Void)?
+    /// Raw frame tap for the optional WebRTC video track. Set only
+    /// when WebRTC is enabled; nil in the default build/run, in
+    /// which case the capture path is byte-for-byte the old one.
+    /// Called on the encode queue with each *changed* frame (static
+    /// duplicates are filtered by the content digest), plus once per
+    /// heartbeat with the last frame so a static window does not
+    /// look like a frozen video track to the receiver.
+    var onPixelBuffer: ((CVPixelBuffer, CMTime) -> Void)?
 
     private let encodeQueue = DispatchQueue(label: "xisland.machost.encode", qos: .userInitiated)
     private let stateLock = NSLock()
@@ -51,6 +59,8 @@ final class CaptureEngine: NSObject {
     private var appliedScale: Double = 0
     private var lastFrame: CapturedFrame?
     private var lastFrameAt: Date?
+    /// Retained for the WebRTC heartbeat re-push (see onPixelBuffer).
+    private var lastPixelBuffer: CVPixelBuffer?
     /// Pixel digest of the last encoded frame. SCStream keeps delivering
     /// identical sample buffers for an unchanged window at the target rate
     /// (observed on macOS 27), so static content must be detected by
@@ -97,6 +107,7 @@ final class CaptureEngine: NSObject {
             appliedScale = controller.settings.scale
             lastFrame = nil
             lastFrameAt = nil
+            lastPixelBuffer = nil
             lastContentDigest = nil
         }
         startHeartbeat()
@@ -141,7 +152,13 @@ final class CaptureEngine: NSObject {
         frame.isHeartbeat = true
         frame.timestampMs = Date().timeIntervalSince1970 * 1000
         lastFrameAt = Date()
+        let heartbeatPixelBuffer = lastPixelBuffer
         stateLock.unlock()
+        if let heartbeatPixelBuffer = heartbeatPixelBuffer {
+            onPixelBuffer?(heartbeatPixelBuffer,
+                           CMTime(seconds: Date().timeIntervalSince1970,
+                                  preferredTimescale: 1_000_000))
+        }
         onFrame?(frame)
     }
 
@@ -238,14 +255,23 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
 
         stateLock.lock()
         capturedSinceReport += 1
-        if encoding {
-            droppedSinceReport += 1
-            stateLock.unlock()
-            return
-        }
         // Unchanged content: drop the duplicate and let the heartbeat timer
         // re-send the last frame (marked heartbeat:true) once it goes stale.
         if let digest = digest, digest == lastContentDigest {
+            stateLock.unlock()
+            return
+        }
+        // WebRTC tap before the JPEG-busy drop: the video encoder has
+        // its own pacing/congestion control and must not inherit the
+        // JPEG path's drops. No-op when WebRTC is off.
+        let pixelBufferTap = onPixelBuffer
+        if pixelBufferTap != nil { lastPixelBuffer = pixelBuffer }
+        stateLock.unlock()
+        pixelBufferTap?(pixelBuffer,
+                        CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        stateLock.lock()
+        if encoding {
+            droppedSinceReport += 1
             stateLock.unlock()
             return
         }

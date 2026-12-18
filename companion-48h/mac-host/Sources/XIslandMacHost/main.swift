@@ -247,6 +247,9 @@ func runServer(config: HostConfig) -> Int32 {
         client.start()
         signalingClient = client
         printLine("Signaling bridge: joining room \(config.roomID ?? "?")")
+        printLine(WebRTCGate.isEnabled
+            ? "WebRTC media: enabled (direct only; frame-chunk fallback stays)"
+            : "WebRTC media: off (frame-chunk only; build + launch with XISLAND_WEBRTC=1 to enable)")
     }
     _ = signalingClient // retained until RunLoop exits
     if !config.isLoopback {

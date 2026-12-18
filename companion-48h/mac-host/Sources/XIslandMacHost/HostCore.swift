@@ -1,3 +1,5 @@
+import CoreMedia
+import CoreVideo
 import Foundation
 
 /// A connected WebSocket client (implemented by the HTTP server session).
@@ -42,6 +44,13 @@ final class HostCore {
     private final class WeakSink {
         weak var value: ClientSink?
         init(_ value: ClientSink) { self.value = value }
+    }
+
+    /// Raw-frame tap forwarded to CaptureEngine for the optional
+    /// WebRTC video track (SignalingClient installs it only when
+    /// WebRTC is compiled in *and* enabled at runtime).
+    var onCapturedPixelBuffer: ((CVPixelBuffer, CMTime) -> Void)? {
+        didSet { engine.onPixelBuffer = onCapturedPixelBuffer }
     }
 
     init(config: HostConfig) {
@@ -110,17 +119,24 @@ final class HostCore {
         lock.unlock()
     }
 
-    func sendHello(to sink: ClientSink) {
+    func helloObject() -> [String: Any] {
         var object: [String: Any] = [
             "type": "hello",
             "version": 2,
             "permissions": permissionObject(),
             "capturing": engine.isRunning,
+            // Lets the PWA wait for a host offer vs. going straight
+            // to frame-chunk fallback (see WebRTCGate.helloObject).
+            "webrtc": WebRTCGate.helloObject(),
         ]
         if let sessionId = currentCaptureSessionId() {
             object["sessionId"] = sessionId
         }
-        send(object, to: sink)
+        return object
+    }
+
+    func sendHello(to sink: ClientSink) {
+        send(helloObject(), to: sink)
     }
 
     func currentCaptureSessionId() -> String? {

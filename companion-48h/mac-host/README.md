@@ -28,6 +28,8 @@ swift run XIslandMacHost --lan         # 局域网模式，打印配对 token �
 | `HTTPServer.swift` | 单端口 HTTP + WebSocket 服务（Network.framework `NWListener`） |
 | `HostCore.swift` | 传输 / 捕获 / 注入的胶水层，多客户端共享一条捕获流 |
 | `SignalingClient.swift` | 信令桥：以 host 身份加入配对房间，转发 control / 审批决定 / ack 与窗口列表 / 状态 / frame-chunk，断线退避重连 |
+| `WebRTCSupport.swift` | WebRTC 零依赖层：构建/运行双门控、ICE 服务器解析、SDP/ICE 信令形状、SDP H.264 偏好（默认构建可单测） |
+| `WebRTCSession.swift` | 可选 WebRTC 媒体轨：`#if canImport(WebRTC)` 真实现（视频轨 + DataChannel），否则惰性桩；仅 `XISLAND_WEBRTC=1` 构建才链接 libwebrtc |
 | `ApprovalVerifier.swift` | 审批签名信封验签：canonical JSON + HS256（CryptoKit HMAC）/ Ed25519（Curve25519），exp / nonce 防重放，配对派生密钥 |
 | `TextInjector.swift` | 文字注入：粘贴模式（剪贴板 + Cmd+V）与打字模式（Unicode 按键事件） |
 | `EmbeddedPage.swift` | 内置冒烟页（非正式 PWA，仅零构建验证 Mac 侧） |
@@ -134,7 +136,7 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 
 - guest → host：`control`（listWindows/startCapture/stopCapture/injectText/setQuality/permissions/ping，及 PWA 的 hello/request-status/request-snapshot/text）、审批决定、帧 ack，转 `HostCore`。
 - host → guest：窗口列表/状态/审批回执经 v2 信封转发；捕获帧拆 `frame-chunk`（`payload={seq,index,count,data:base64,…}`，单片原始 32KB、base64 后整消息 ≤48KB），最新帧优先、400ms 节流（房间服务 600 条/分钟限速），guest 不在场直接丢帧不排队。
-- SDP/ICE 仅预留：host 不做 WebRTC 媒体，收到回 `webrtc-unsupported` notice（每连接一次）。
+- SDP/ICE：WebRTC 未开启（默认）时收到回 `webrtc-unsupported` notice（每连接一次），PWA 据此立刻走帧流降级；开启时见下节「WebRTC 媒体轨」。
 - 出站形状与房间服务白名单对齐：帧 `frame/frame-chunk`、窗口/注入回执 `control/windows|injected`、审批 `status/approval-result`、其余状态 `status/state`、错误以 `status/notice` 承载 v2 error 信封（服务无 error type）；payload 内镜像 kind/type/sessionId，防 relay 剥顶层字段。旧版服务若以 `invalid_message/invalid_kind` 拒绝，自动切换白名单外层封装并按 id 重发被拒消息一次。
 
 ### 审批决定验签
@@ -202,6 +204,30 @@ open XIslandMacHost.app --args --lan
 
 注意：App Sandbox 必须关（合成按键 + 控制其他 App 与沙盒不兼容）；屏幕录制 / 辅助功能是 TCC 授权不是 entitlement。`LSUIElement` 已设为无 Dock 图标的后台 agent 形态。
 
+## WebRTC 媒体轨（可选，默认关）
+
+手写 WebRTC 栈（ICE/DTLS-SRTP/SCTP/RTP/拥塞控制）不现实，macOS 也没有系统级原生 `RTCPeerConnection` 框架（只有 WebKit 里的 JS 版，`WKWebView` 不支持 `getDisplayMedia`）。所以媒体轨走成熟库、双门控、默认全关：
+
+```bash
+# 构建门：只有带变量才拉取并链接 stasel/WebRTC 预编译 XCFramework
+# （libwebrtc 上游源码构建、BSD-3 + WebRTC 专利授权、exact 锁定里程碑）。
+# 不带变量的 swift build 零依赖、离线可用，与以前完全一致。
+XISLAND_WEBRTC=1 swift build
+
+# 运行门：链接了也不等于开启，启动同样要带变量。
+XISLAND_WEBRTC=1 .build/debug/XIslandMacHost \
+  --signaling wss://signal.example.com --room <roomId> \
+  --host-token <hostToken> --pairing-id <pairingId>
+```
+
+- **拓扑**：host 是 offerer（它有画面）。guest 进房间 → host 发 `sdp-offer`（视频轨 sendonly + `companion` DataChannel）→ PWA answer → 双向 trickle ICE，全部走现有信令房间 `signal` 通道。PWA 先 offer 时 host 也能 answer 并接管其 DataChannel；撞车时 host 不回滚、PWA 礼貌回滚。
+- **画面**：`CaptureEngine` 原始像素缓冲直喂 `RTCVideoSource`（变化帧 + 静帧心跳重推），SDP 把 H.264 提到首位走 VideoToolbox 硬编，VP8 等软件编码兜底。ICE 连通后 frame-chunk 中继暂停（不双份带宽），ICE 掉线自动恢复中继；DataChannel 已通但媒体未通时 XI 二进制帧改走 SCTP 直达（10fps 节流、无 base64）。
+- **DataChannel**：承载与信令房间相同的应用消息（hello/control/审批/ack，JSON 文本）。入站走同一套路由与**同一套审批验签**，不因直连而放宽；房间生命周期消息（welcome/peer-joined/signal）不接受从 DataChannel 伪造。
+- **零中转**：不内置、不默认、不代建 TURN。默认 ICE 只有一台公共 STUN（仅地址发现，媒体不经它）；`XISLAND_WEBRTC_ICE_SERVERS=none` 可只用 host candidate（同局域网直连），也可填自备 STUN/TURN（逗号分隔）。对称 NAT 等直连失败场景自动落回 frame-chunk——这就是本方案的「中转兜底」，不另设媒体中继。
+- **能力上报**：`hello` 带 `webrtc:{enabled,compiledIn}`，PWA 据此决定等 host offer 还是立刻帧流降级，不再往空气里 offer。
+- **打包注意**：WebRTC 是动态 XCFramework，`swift build` 产物在 `.build` 内可直接跑；打 `.app` 时必须把 `WebRTC.framework` 拷进 `Contents/Frameworks` 并签名（连同其 LICENSE），否则启动即 dyld 失败。默认构建无此问题。
+- **manifest 坑**：SwiftPM/Xcode 会缓存 manifest 求值，Xcode 也不继承 shell 环境变量。切换模式请用命令行；若像是卡在旧模式，`swift package clean` 一次。`Package.resolved` 因此被 gitignore（两种模式内容本就不同）。
+
 ## 已知限制（冲刺版）
 
 - 单窗口、单捕获流；无音频；无鼠标/键盘远程控制（只有文字注入）。
@@ -231,3 +257,11 @@ open XIslandMacHost.app --args --lan
 12. **信令桥联调**：起本地 signaling 服务，建配对后用 `--signaling http://127.0.0.1:8787 --room … --host-token … --pairing-id …`（`XISLAND_PAIRING_TOKEN` 注入二维码 token）启动 host，日志出现 join → welcome；guest 进房间后收到 hello，`control listWindows/startCapture` 能拿到窗口列表与 frame-chunk 帧流并重组显示，ack 回传后自适应 RTT 有反应；guest 离开后 host 不再发帧、重连后恢复；杀掉信令服务看退避重连日志，恢复后自动回房间；错 host-token 时升级 401 且不无限重试。
 13. **审批验签**：guest 用 `SHA-256(二维码 token)` 派生密钥签 HS256 决定，host 回 `approval-result`；改 payload 一字、过期、重放同一 nonce、sessionId 不符、未签名决定，五种都回 `approval_*` error 且不执行（不注入）。Ed25519 路径：确认 PWA 注册的 `devicePublicKey` 实际格式（SPKI base64 还是 raw base64url），host 日志出现「device Ed25519 public key registered」，EdDSA 决定验签通过；若格式不符，把实际样本回填到 `rawEd25519PublicKey` 并补单测向量。
 14. **v2 兼容**：旧冒烟页仍能选窗口看帧发文字（帧头已升 v2、旧字段镜像保留）；旧形 ack 与 v2 ack 都能驱动 RTT；信令服务未白名单 v2 时日志出现 wrapped transport 切换且功能不中断。
+
+### 第三阶段（WebRTC 媒体轨）追加清单
+
+15. **双门控构建**：无变量 `swift build && swift test` 全绿且不拉取任何依赖（断网可过）；`XISLAND_WEBRTC=1 swift build` 拉取 stasel/WebRTC 159.0.0 并链接成功，记录下载体积与 `.build` 增量；再切回无变量构建确认仍可过（必要时 `swift package clean` 后重试并记录）。
+16. **运行门**：WebRTC 构建的二进制不带变量启动 → 日志明说 disabled、hello `webrtc.enabled=false`、PWA 立刻帧流降级；带 `XISLAND_WEBRTC=1` 启动 → 日志明说 enabled。零依赖构建带变量启动 → 日志明说需重构建，不崩溃。
+17. **媒体联调**：本地 signaling + PWA（HTTPS 或 localhost 安全上下文）+ `startCapture` 后，host 日志依次出现 peer connection created → sending sdp-offer → local ICE candidate (host/srflx) → ICE connected → DataChannel open；PWA 显示实时画面（非帧流）、路径类型为 host/srflx；此时 frame-chunk 中继暂停（房间无帧片流量）。
+18. **DataChannel 闭环**：PWA 经 DataChannel 发 hello/text/inject 与审批决定，host 同样执行且审批验签不放宽（改一字签名仍拒）；断开 Wi-Fi 或杀 PWA 后 ICE disconnected、frame-chunk 自动恢复；PWA 点「重试画面」触发 host ICE restart 重新连通。
+19. **静帧与长稳**：静态窗口 30 秒画面不被判冻结（心跳重推）；连续推流 10 分钟 CPU/内存无异常增长，H.264 硬编是否生效以 Activity Monitor 的 VideoToolbox/GPU 占用佐证并记录实际协商 codec（PWA getStats 或 host 日志）。

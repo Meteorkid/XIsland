@@ -63,6 +63,17 @@ struct HostConfig {
                         key (or set XISLAND_PAIRING_TOKEN instead)
       --pwa-dir <path>  serve the PWA in this directory same-origin at /
       --help            show this help
+
+    Environment:
+      XISLAND_WEBRTC=1  enable the WebRTC media track (video + DataChannel
+                        to the PWA, signaling over the room). Requires a
+                        binary built with XISLAND_WEBRTC=1 swift build;
+                        default off in both places, frame-chunk fallback
+                        always remains. No TURN relay is provisioned.
+      XISLAND_WEBRTC_ICE_SERVERS
+                        comma-separated stun:/turn:/turns: URLs, or
+                        "none" for host candidates only (same LAN).
+                        Default: one public STUN server.
     """
 
     enum ParseResult {

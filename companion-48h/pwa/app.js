@@ -58,6 +58,9 @@ const S = {
   ws: null, wsOpen: false, joined: false, peerPresent: false,
   pc: null, dc: null, makingOffer: false, ignoreOffer: false,
   pendingIce: [], hasRemote: false, gotOffer: false,
+  // host hello 上报的 WebRTC 能力：null=未知（旧 host），true=host 会主动
+  // offer（查看端等它、别抢），false=host 未开启（别 offer，直接帧流降级）
+  hostWebRTC: null,
   frameMode: false, lastFrameAt: 0, lastFrameUrl: '', frameSeq: -1,
   lastVideoTime: -1, lastVideoAdvanceAt: 0, videoLive: false,
   approvals: new Map(), statuses: new Map(),
@@ -563,11 +566,15 @@ async function connect() {
     S.timers.ping = setInterval(() => wsSend({ type: 'ping', id: uid('p') }), 25000);
     setPill('connecting', '已进信令房间，等 Mac…');
     armMediaTimeout();
-    // host 若不主动 offer，稍等后由查看端发起（recvonly）。
+    // host 是 offerer（它有画面轨 + DataChannel）。hello 若已明确 host
+    // 未开 WebRTC，就不 offer、直接帧流；未知时等 6 秒给 host 先 offer，
+    // 还没等到再由查看端发起（recvonly，host 会 answer）。
     clearTimeout(S.timers.offerFallback);
-    S.timers.offerFallback = setTimeout(() => {
-      if (!S.gotOffer && S.mode === 'connecting') makeOffer(false);
-    }, 4000);
+    if (S.hostWebRTC !== false) {
+      S.timers.offerFallback = setTimeout(() => {
+        if (!S.gotOffer && S.mode === 'connecting') makeOffer(false);
+      }, 6000);
+    }
   };
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
@@ -628,6 +635,7 @@ function disconnect(notify = true) {
   if (S.ws) { try { S.ws.close(); } catch { /* noop */ } S.ws = null; }
   S.wsOpen = false; S.joined = false; S.peerPresent = false;
   S.hasRemote = false; S.gotOffer = false; S.pendingIce = [];
+  S.hostWebRTC = null;
   S.videoLive = false;
   els.video.srcObject = null;
   if (notify) {
@@ -733,8 +741,9 @@ async function makeOffer(iceRestart) {
     S.makingOffer = true;
     if (!pc.getTransceivers().some((t) => t.receiver && t.receiver.track && t.receiver.track.kind === 'video')
         && !S.hasRemote) {
+      // 只收视频：host 没有音频轨，多一条 m=audio 只会协商出 rejected
+      // 段，还可能让 Safari 的自动播放策略更难过。
       pc.addTransceiver('video', { direction: 'recvonly' });
-      pc.addTransceiver('audio', { direction: 'recvonly' });
     }
     if (!S.dc) bindDataChannel(pc.createDataChannel('companion'));
     setStep('negotiate', 'is-active');
@@ -1067,8 +1076,26 @@ function handleAppMessage(msg) {
   } else if (kind === 'hello' || kind === 'host-info') {
     if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
     S.peerPresent = true;
+    // host WebRTC 能力位：关着就别等 offer、别自己 offer，立刻帧流降级；
+    // 开着就安心等 host 的 offer（查看端是礼貌端，撞车回滚）。
+    if (msg.webrtc && typeof msg.webrtc.enabled === 'boolean') {
+      S.hostWebRTC = msg.webrtc.enabled;
+      if (!S.hostWebRTC) {
+        clearTimeout(S.timers.offerFallback);
+        if (S.mode === 'connecting') {
+          enterDegraded('Mac 端未开启 WebRTC 画面通道，先用帧流显示');
+        }
+      }
+    }
     if (msg.name) setPill(S.mode === 'live' ? 'live' : 'connecting',
       (S.mode === 'live' ? '已连接 · ' : '协商中 · ') + String(msg.name).slice(0, 24));
+  } else if (kind === 'webrtc-unsupported') {
+    // 旧 host / 未开 WebRTC 的明确回执：不等媒体超时，立刻帧流降级。
+    S.hostWebRTC = false;
+    clearTimeout(S.timers.offerFallback);
+    if (S.mode === 'connecting') {
+      enterDegraded('Mac 端未开启 WebRTC 画面通道，先用帧流显示');
+    }
   }
 }
 function normalizeState(raw) {
@@ -1592,7 +1619,11 @@ $('btnRetryMedia').addEventListener('click', async () => {
   sendApp({ kind: 'request-media' });
   S.gotOffer = false;
   clearTimeout(S.timers.offerFallback);
-  S.timers.offerFallback = setTimeout(() => { if (!S.gotOffer) makeOffer(true); }, 2500);
+  // host 开了 WebRTC 就等它重新 offer（ICE restart 在 host 侧做）；
+  // 没开就只靠帧流，不再往空气里 offer。
+  if (S.hostWebRTC !== false) {
+    S.timers.offerFallback = setTimeout(() => { if (!S.gotOffer) makeOffer(true); }, 6000);
+  }
   armMediaTimeout();
 });
 els.btnToggleFrame.addEventListener('click', () => {

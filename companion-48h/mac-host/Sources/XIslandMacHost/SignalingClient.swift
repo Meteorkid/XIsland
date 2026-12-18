@@ -55,6 +55,12 @@ final class SignalingClient: NSObject {
     private var pendingChunkSends = 0
     private var recentOutbound: [String: [String: Any]] = [:]
     private var recentOutboundOrder: [String] = []
+    /// Optional WebRTC media session. Non-nil only when WebRTC was
+    /// compiled in (XISLAND_WEBRTC=1 build) *and* enabled at runtime
+    /// (same variable at launch); otherwise SDP/ICE keep getting the
+    /// webrtc-unsupported notice and frames ride frame-chunk.
+    private let webrtc: WebRTCSession?
+    private var lastDataChannelFrameAt: Date?
 
     init(config: HostConfig, core: HostCore,
          approvalVerifier: ApprovalDecisionVerifier?,
@@ -63,7 +69,92 @@ final class SignalingClient: NSObject {
         self.core = core
         self.approvalVerifier = approvalVerifier
         self.pairingKeyProvider = pairingKeyProvider
+        self.webrtc = WebRTCGate.isEnabled
+            ? WebRTCSession(iceServerURLs: WebRTCGate.iceServerURLs(),
+                            maxWidth: config.maxWidth,
+                            fps: config.initialFPS)
+            : nil
         super.init()
+        wireWebRTC()
+    }
+
+    private func wireWebRTC() {
+        guard let webrtc = webrtc else {
+            if WebRTCGate.runtimeEnabled() && !WebRTCGate.compiledIn {
+                Self.log("XISLAND_WEBRTC=1 at runtime but this binary was "
+                         + "built without WebRTC; rebuild with "
+                         + "XISLAND_WEBRTC=1 swift build. Frame-chunk only.")
+            } else if WebRTCGate.compiledIn {
+                Self.log("WebRTC compiled in but disabled at runtime "
+                         + "(set XISLAND_WEBRTC=1 to enable). Frame-chunk only.")
+            }
+            return
+        }
+        Self.log("WebRTC media enabled (direct only, no relay provisioned; "
+                 + "frame-chunk remains the fallback)")
+        webrtc.onSignal = { [weak self] kind, payload in
+            guard let self = self else { return }
+            self.queue.async { self.sendRoomSignal(kind: kind, payload: payload) }
+        }
+        webrtc.onDataChannelText = { [weak self] text in
+            guard let self = self else { return }
+            self.queue.async { self.handleDataChannelText(text) }
+        }
+        webrtc.onDataChannelOpen = { [weak self] in
+            guard let self = self else { return }
+            self.queue.async {
+                // Hello over the DataChannel itself so the PWA sees
+                // the direct path carry app traffic, not just media.
+                if let data = JSONWire.encodeObject(
+                        HostCore.stampedV2(self.core.helloObject())),
+                   let text = String(data: data, encoding: .utf8) {
+                    _ = self.webrtc?.sendDataChannelText(text)
+                }
+                self.core.replayPendingApprovals(to: self)
+            }
+        }
+        webrtc.onMediaStateChange = { connected in
+            Self.log(connected
+                ? "WebRTC media connected; frame-chunk relay paused"
+                : "WebRTC media down; frame-chunk relay resumed")
+        }
+    }
+
+    /// Outbound SDP/ICE over the room relay. Signal messages are
+    /// never wrapped, queued or cached: a stale offer is worse than
+    /// none, and a fresh one is sent on the next peer-joined.
+    private func sendRoomSignal(kind: String, payload: [String: Any]) {
+        guard connected, peerPresent, let task = task,
+              let data = JSONWire.encodeObject(
+                WebRTCSignal.envelope(kind: kind, payload: payload)),
+              let text = String(data: data, encoding: .utf8) else {
+            Self.log("dropping outbound \(kind): guest not in room")
+            return
+        }
+        task.send(.string(text)) { error in
+            if let error = error {
+                Self.log("signal send failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// App messages arriving on the DataChannel go through the exact
+    /// same routing — and the same approval signature verification —
+    /// as room messages. Room-lifecycle types are not accepted here:
+    /// a DataChannel peer cannot fake welcome/peer-joined/signal.
+    private func handleDataChannelText(_ text: String) {
+        guard let object = (try? JSONSerialization.jsonObject(
+                with: Data(text.utf8))) as? [String: Any] else {
+            Self.log("dropping non-JSON DataChannel message")
+            return
+        }
+        let type = object["type"] as? String ?? ""
+        guard !["welcome", "peer-joined", "peer-left", "signal",
+                "pong"].contains(type) else {
+            Self.log("dropping room-lifecycle type \(type) from DataChannel")
+            return
+        }
+        route(object)
     }
 
     // MARK: Lifecycle
@@ -76,6 +167,11 @@ final class SignalingClient: NSObject {
                 return
             }
             self.core.register(self)
+            if let webrtc = self.webrtc {
+                self.core.onCapturedPixelBuffer = { [weak webrtc] buffer, pts in
+                    webrtc?.push(pixelBuffer: buffer, presentationTime: pts)
+                }
+            }
             self.connect()
         }
     }
@@ -84,6 +180,8 @@ final class SignalingClient: NSObject {
         queue.async { [weak self] in
             guard let self = self else { return }
             self.stopped = true
+            self.webrtc?.close()
+            self.core.onCapturedPixelBuffer = nil
             self.generation += 1
             self.task?.cancel(with: .goingAway, reason: nil)
             self.task = nil
@@ -176,6 +274,7 @@ final class SignalingClient: NSObject {
         connected = false
         peerPresent = false
         pendingChunkSends = 0
+        webrtc?.close()
         task = nil
         session?.invalidateAndCancel()
         session = nil
@@ -303,7 +402,11 @@ extension SignalingClient {
             Self.log("in room as host; guest \(peerPresent ? "present" : "not present yet")")
             registerDevice(from: object)
             fetchPairingStatus()
-            if peerPresent { core.sendHello(to: self); core.replayPendingApprovals(to: self) }
+            if peerPresent {
+                core.sendHello(to: self)
+                core.replayPendingApprovals(to: self)
+                webrtc?.startAsOfferer()
+            }
             return
         case "peer-joined":
             peerPresent = true
@@ -312,10 +415,12 @@ extension SignalingClient {
             fetchPairingStatus()
             core.sendHello(to: self)
             core.replayPendingApprovals(to: self)
+            webrtc?.startAsOfferer()
             return
         case "peer-left":
             peerPresent = false
             Self.log("guest left the room")
+            webrtc?.close()
             return
         case "pong":
             return
@@ -333,6 +438,8 @@ extension SignalingClient {
         case "signal":
             if let payload = payload, (payload["v"] as? NSNumber)?.intValue == 2 {
                 route(payload) // wrapped v2 envelope
+            } else if let webrtc = webrtc, WebRTCSignal.kinds.contains(kind) {
+                webrtc.handleSignal(kind: kind, payload: payload ?? [:])
             } else {
                 noteWebRTCUnsupported(kind: kind)
             }
@@ -490,13 +597,14 @@ extension SignalingClient {
     }
 
     private func noteWebRTCUnsupported(kind: String) {
-        Self.log("ignoring WebRTC signaling kind \(kind): host serves frames, not media")
+        Self.log("ignoring WebRTC signaling kind \(kind): WebRTC disabled "
+                 + "(build and launch with XISLAND_WEBRTC=1 to enable)")
         guard !webrtcNoticeSent else { return }
         webrtcNoticeSent = true
         sendEnvelope(Self.envelope(type: "status", kind: "notice",
                                    sessionId: core.currentCaptureSessionId(),
                                    payload: ["kind": "webrtc-unsupported",
-                                             "message": "host streams frame-chunk, not WebRTC media"]))
+                                             "message": "host WebRTC is disabled; streaming frame-chunk"]))
     }
 
     /// Guest control kinds from bridge-protocol-v2 §四 plus the PWA's
@@ -508,10 +616,23 @@ extension SignalingClient {
             core.sendHello(to: self)
             core.handle(ClientMessage(type: "listWindows", sessionId: sessionId),
                         from: self)
-        case "request-snapshot", "request-media":
+        case "request-snapshot":
             core.sendHello(to: self)
             core.handle(ClientMessage(type: "listWindows", sessionId: sessionId),
                         from: self)
+        case "request-media":
+            core.sendHello(to: self)
+            core.handle(ClientMessage(type: "listWindows", sessionId: sessionId),
+                        from: self)
+            // PWA "retry picture": re-offer from the host side,
+            // with an ICE restart when media is currently down.
+            if let webrtc = webrtc {
+                if webrtc.isMediaConnected {
+                    webrtc.startAsOfferer()
+                } else {
+                    webrtc.handleSignal(kind: "ice-restart", payload: [:])
+                }
+            }
         case "text":
             var merged = payload
             merged["type"] = "injectText"
@@ -616,7 +737,17 @@ extension SignalingClient: ClientSink {
     /// strict v2 envelope for the room channel.
     func sendText(_ data: Data) {
         queue.async { [weak self] in
-            guard let self = self, self.connected, self.peerPresent else { return }
+            guard let self = self else { return }
+            // Direct path first: when the DataChannel is open, app
+            // messages (hello/windows/approval/stats) ride it as the
+            // native v2 object the PWA already parses there. The
+            // room relay stays the fallback for everything else.
+            if let webrtc = self.webrtc, webrtc.isDataChannelOpen,
+               let text = String(data: data, encoding: .utf8),
+               webrtc.sendDataChannelText(text) {
+                return
+            }
+            guard self.connected, self.peerPresent else { return }
             guard let object = (try? JSONSerialization.jsonObject(with: data))
                     as? [String: Any] else { return }
             let legacyKind = (object["kind"] as? String)
@@ -657,7 +788,27 @@ extension SignalingClient: ClientSink {
     /// while the guest is absent or a previous frame is still sending.
     func sendBinary(_ data: Data) {
         queue.async { [weak self] in
-            guard let self = self, self.connected, self.peerPresent,
+            guard let self = self else { return }
+            if let webrtc = self.webrtc {
+                // Video track is carrying the picture: relaying JPEG
+                // chunks as well would double the bandwidth for a
+                // fallback nobody is watching. Chunks resume the
+                // moment ICE drops (see onMediaStateChange).
+                if webrtc.isMediaConnected { return }
+                // DataChannel up but media not (yet): the XI binary
+                // envelope rides SCTP directly — no base64, no room
+                // rate limit — paced to 10 fps, latest-frame-wins.
+                if webrtc.isDataChannelOpen {
+                    let now = Date()
+                    if let last = self.lastDataChannelFrameAt,
+                       now.timeIntervalSince(last) < 0.1 { return }
+                    if webrtc.sendDataChannelBinary(data) {
+                        self.lastDataChannelFrameAt = now
+                        return
+                    }
+                }
+            }
+            guard self.connected, self.peerPresent,
                   self.pendingChunkSends == 0 else { return }
             let now = Date()
             if let last = self.lastFrameSentAt,
