@@ -1053,6 +1053,7 @@ function handleAppMessage(msg) {
   } else if (kind === 'approval' || kind === 'approval-request' || kind === 'approve-request') {
     upsertApproval(msg.approval || msg);
   } else if (kind === 'approval-resolved' || kind === 'approval-cancel' || kind === 'approval-expired') {
+    if (msg.ok === false) { addMessage('host', '审批未生效：' + (msg.code || msg.message || '被拒绝')); return; }
     const rid = String(msg.requestId || (msg.approval && msg.approval.requestId) || msg.id || '');
     let removed = rid && S.approvals.delete(rid);
     if (!removed && rid) {

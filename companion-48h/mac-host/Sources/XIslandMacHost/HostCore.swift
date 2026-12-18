@@ -270,7 +270,7 @@ final class HostCore {
     /// Apply a decision that has already passed signature verification
     /// (ApprovalDecisionVerifier). Unverified decisions never reach here.
     /// Receipts go back through the originating sink so the guest sees
-    /// approval-result (and injected, when text was carried) on the same
+    /// approval-resolved (and injected, when text was carried) on the same
     /// channel it decided on.
     func applyApprovalDecision(_ decision: VerifiedApprovalDecision, from sink: ClientSink) {
         // Closed loop gate: a decision only executes against a request
@@ -283,7 +283,7 @@ final class HostCore {
                                           kind: decision.kind,
                                           text: decisionText)
         } catch let error as ApprovalRouter.DecideError {
-            send(["type": "approval-result", "requestId": decision.requestId,
+            send(["type": "approval-resolved", "requestId": decision.requestId,
                   "sessionId": decision.sessionId, "decision": decision.kind,
                   "ok": false, "code": error.code,
                   "message": error.description], to: sink)
@@ -296,7 +296,7 @@ final class HostCore {
         let text = (decision.payload["text"] as? String)
             ?? ((decision.payload["params"] as? [String: Any])?["text"] as? String)
         let receipt: [String: Any] = [
-            "type": "approval-result",
+            "type": "approval-resolved",
             "requestId": decision.requestId,
             "sessionId": decision.sessionId,
             "decision": decision.kind,

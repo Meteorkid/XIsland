@@ -29,7 +29,8 @@ const SIGNAL_KINDS = new Set([
 
 const STATUS_KINDS = new Set([
   "approval-request",
-  "approval-result",
+  "approval-result", // guest -> host signed decision
+  "approval-resolved", // host -> guest receipt {ok,requestId,decision,code?}
   "progress",
   "state",
   "notice",
@@ -73,7 +74,7 @@ const QUEUEABLE_STATUS_KINDS = new Set([
 // traffic (decisions, control commands, frame acks). Kinds not listed
 // (signal, notice, generic control) are checked by nested payload below.
 const HOST_ONLY = new Set([
-  "status:approval-request", "status:progress", "status:state",
+  "status:approval-request", "status:approval-resolved", "status:progress", "status:state",
   "status:frame-chunk", "frame:frame-chunk",
   "control:windows", "control:window-list", "control:injected",
 ]);

@@ -602,6 +602,11 @@ try {
       payload: { seq: 1, index: 0, count: 1, data: "AAAA" } });
     const e2 = await sGuest.waitFor((m) => m.type === "error" && m.id === "forge-2", "forge-2");
     assert.equal(e2.code, "forbidden_direction");
+    // Host receipt kind is host-only too: guest cannot fake an approval receipt.
+    sGuest.send({ type: "status", kind: "approval-resolved", id: "forge-3",
+      payload: { requestId: "x", ok: true } });
+    const e3 = await sGuest.waitFor((m) => m.type === "error" && m.id === "forge-3", "forge-3");
+    assert.equal(e3.code, "forbidden_direction");
   });
 
   await check("approval-result and notice-wrapped injectText are never queued", async () => {
