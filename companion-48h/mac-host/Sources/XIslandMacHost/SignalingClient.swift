@@ -27,10 +27,10 @@ final class SignalingClient: NSObject {
     /// room service's 64KB WebSocket cap.
     static let chunkRawBytes = 32 * 1024
     static let maxChunkMessageBytes = 48 * 1024
-    /// Degraded-channel frame pacing: the room service rate-limits to
-    /// 600 messages/minute/connection, so signaling frames are a
-    /// latest-frame-wins trickle, not the 15fps local stream.
-    static let minFrameInterval: TimeInterval = 0.4
+    /// Degraded-channel frame pacing is ack-driven (see AckPacer):
+    /// starts at 5 fps, tightens toward 10 fps on fast acks, backs
+    /// off to the old 2.5 fps trickle on slow/lost acks, and always
+    /// respects the 25 chunks/s budget under the room bucket.
 
     private let config: HostConfig
     private let core: HostCore
@@ -99,7 +99,13 @@ final class SignalingClient: NSObject {
                   sessionId: sessionId)
         return false
     }
-    private var lastFrameSentAt: Date?
+    /// Ack-driven pacing state for the frame-chunk path. Only ever
+    /// touched on `queue` (sendBinary / ack routing / lifecycle).
+    private var ackPacer = AckPacer()
+    /// Pacing-log throttle: last interval actually logged and when
+    /// (monotonic seconds), so interval drift logs at most ~1/5 s.
+    private var lastLoggedPacerInterval: Double?
+    private var lastPacerLogAt: Double = 0
     private var pendingChunkSends = 0
     private var recentOutbound: [String: [String: Any]] = [:]
     private var recentOutboundOrder: [String] = []
@@ -247,6 +253,7 @@ final class SignalingClient: NSObject {
             self.session = nil
             self.connected = false
             self.peerPresent = false
+            self.ackPacer.reset()
             self.core.unregister(self)
         }
     }
@@ -332,6 +339,9 @@ final class SignalingClient: NSObject {
         connected = false
         peerPresent = false
         pendingChunkSends = 0
+        // In-flight frames will never ack across a reconnect, and the
+        // RTT estimate may belong to a different path entirely.
+        ackPacer.reset()
         webrtc?.close()
         task = nil
         session?.invalidateAndCancel()
@@ -380,6 +390,32 @@ final class SignalingClient: NSObject {
 
     static func log(_ message: String) {
         FileHandle.standardError.write(Data("[signaling] \(message)\n".utf8))
+    }
+
+    /// Monotonic seconds for AckPacer's injected clock; wall-clock
+    /// jumps must not stretch or compress pacing intervals.
+    private static func monotonicNow() -> Double {
+        ProcessInfo.processInfo.systemUptime
+    }
+
+    /// Log pacing-interval drift, throttled: only when the interval
+    /// moved at least 25 ms from the last logged value and at least
+    /// 5 s passed since that log. Unlogged drift keeps accumulating
+    /// against the last logged value, so slow ramps still surface.
+    private func logPacerIntervalIfNeeded(now: Double) {
+        let interval = ackPacer.interval
+        if let logged = lastLoggedPacerInterval {
+            guard abs(interval - logged) >= 0.025,
+                  now - lastPacerLogAt >= 5 else { return }
+        }
+        lastLoggedPacerInterval = interval
+        lastPacerLogAt = now
+        let rtt = ackPacer.rttEWMA.map {
+            String(format: "%.0f", $0 * 1000)
+        } ?? "n/a"
+        Self.log("frame pacing interval \(String(format: "%.0f", interval * 1000))ms "
+                 + "(~\(String(format: "%.1f", 1.0 / interval))fps, "
+                 + "ack RTT EWMA \(rtt)ms, inFlight \(ackPacer.inFlightCount))")
     }
 }
 
@@ -499,6 +535,9 @@ extension SignalingClient {
         case "peer-left":
             peerPresent = false
             Self.log("guest left the room")
+            // Next guest may be a different device/path: pacing
+            // restarts from the 5 fps startup interval.
+            ackPacer.reset()
             webrtc?.close()
             return
         case "pong":
@@ -513,6 +552,13 @@ extension SignalingClient {
             if let seq = Self.ackSeq(from: object),
                scopeAllowed(.view, action: "ack/frame",
                             sessionId: object["sessionId"] as? String) {
+                // Feed the pacer first (unknown seqs — DataChannel
+                // frames, pruned timeouts — are ignored there), then
+                // HostCore's RTT adaptation as before.
+                let now = Self.monotonicNow()
+                if ackPacer.recordAck(seq: seq, now: now) {
+                    logPacerIntervalIfNeeded(now: now)
+                }
                 core.handle(ClientMessage(type: "ack", seq: seq), from: self)
             }
             return
@@ -611,7 +657,11 @@ extension SignalingClient {
             peerPresent = false
             Self.log("guest offline; dropping outbound until peer-joined")
         case "rate_limited":
-            Self.log("room service rate limit hit; frame trickle will slow via pacing")
+            // Explicit bucket signal: jump pacing to its slowest
+            // interval now; acks walk it back down if warranted.
+            ackPacer.noteRateLimited()
+            logPacerIntervalIfNeeded(now: Self.monotonicNow())
+            Self.log("room service rate limit hit; frame pacing backed off to cap")
         default:
             Self.log("room service error \(code): \(message)")
         }
@@ -915,8 +965,9 @@ extension SignalingClient: ClientSink {
     }
 
     /// Captured frame -> frame-chunk messages, latest-frame-wins with
-    /// pacing (see minFrameInterval). Frames are dropped, never queued,
-    /// while the guest is absent or a previous frame is still sending.
+    /// ack-driven pacing (see AckPacer). Frames are dropped, never
+    /// queued, while the guest is absent, a previous frame is still
+    /// sending, or the pacer defers (interval / in-flight window).
     func sendBinary(_ data: Data) {
         queue.async { [weak self] in
             guard let self = self else { return }
@@ -951,13 +1002,27 @@ extension SignalingClient: ClientSink {
             }
             guard self.connected, self.peerPresent,
                   self.pendingChunkSends == 0 else { return }
-            let now = Date()
-            if let last = self.lastFrameSentAt,
-               now.timeIntervalSince(last) < Self.minFrameInterval { return }
-            guard let (header, jpeg) = FrameEnvelope.unpack(data) else { return }
+            // Unpack before the pacing decision: the pacer needs the
+            // frame seq (ack matching) and chunk count (budget floor).
+            // Header parse per captured frame is cheap next to the
+            // JPEG encode that produced it; base64 chunking below
+            // still only runs for frames the pacer admits.
+            guard let (header, jpeg) = FrameEnvelope.unpack(data),
+                  !jpeg.isEmpty else { return }
+            let seq = (header["seq"] as? NSNumber)?.uint64Value ?? 0
+            let chunkCount = (jpeg.count + Self.chunkRawBytes - 1)
+                / Self.chunkRawBytes
+            let now = Self.monotonicNow()
+            let intervalBefore = self.ackPacer.interval
+            let admitted = self.ackPacer.tryAcquire(
+                seq: seq, chunkCount: chunkCount, now: now)
+            if self.ackPacer.interval != intervalBefore {
+                // Ack-timeout backoff fired inside tryAcquire.
+                self.logPacerIntervalIfNeeded(now: now)
+            }
+            guard admitted else { return }
             let chunks = Self.frameChunkEnvelopes(header: header, jpeg: jpeg)
             guard !chunks.isEmpty else { return }
-            self.lastFrameSentAt = now
             for chunk in chunks {
                 self.pendingChunkSends += 1
                 self.sendEnvelope(chunk) { [weak self] in

@@ -13,6 +13,7 @@
     "stress:state": "node scripts/stress-state.mjs",
     "test": "node --test test/*.test.mjs",
     "test:webrtc": "node --test test/webrtc-e2e.test.mjs",
+    "test:chrome": "node scripts/headless-chrome-guest.mjs",
     "bench:latency": "node scripts/bench-stream-latency.mjs",
     "bench:jpeg": "python3 scripts/bench-jpeg-decode.py"
   },

@@ -87,6 +87,38 @@ node scripts/stress-state.mjs --json > results/stress-state.json
   是 base64url（含 `-`/`_`），严格 RFC 8445 ice-char 校验会误杀真实
   协商，`webrtc-sdp.mjs` 已放行并注明。
 
+## 真实浏览器 guest（scripts/headless-chrome-guest.mjs）
+
+werift 双端模拟证明不了浏览器引擎行为，这支脚本补上：无头 Chrome
+（CDP 直驱，零 puppeteer/playwright 依赖，临时 profile、静音）打开
+最小 guest 页（镜像 `pwa/app.js` 的 WebRTC 切片：礼貌回滚、pending
+ICE、ontrack→静音 `<video>`、DataChannel hello、XI 帧→v2 ack），
+经真实 signaling 房间与 werift host 协商，host 发**真实可解码
+H.264**（RFC 6184 打包：STAP-A SPS/PPS、单 NAL、FU-A；ffmpeg 现场
+生成 320×240@15，无 ffmpeg 时用 `scripts/fixtures/` 内嵌
+176×144@10 循环片）。19 项检查：SDP offer sendonly / answer
+recvonly 形状与配对校验、双向 trickle、零中转（无 relay
+candidate）、ICE connected、DTLS connected、选中 pair 协议
+（沙盒 UDP 全拦，实际选中 ICE-TCP）、ontrack、DataChannel 开 +
+hello 信封、`<video>` 尺寸与 `currentTime` 推进、getStats
+inbound-rtp `framesDecoded` 增长、XI 帧 ack 回程、页面零错误。
+
+```bash
+npm run test:chrome            # 本地 werift host
+node scripts/headless-chrome-guest.mjs --json > results/headless-chrome-guest.json
+# 对真实 Mac host（信令 + 一次性配对令牌，或已兑换 guestToken）：
+node scripts/headless-chrome-guest.mjs --signal wss://<host> \
+  --pairing-id <id> --token <one-time-token>
+node scripts/headless-chrome-guest.mjs --signal ws://127.0.0.1:<port> \
+  --room <roomId> --guest-token <guestToken> --headful
+```
+
+Chrome 自动发现：`--chrome` > `$CHROME_PATH` > Playwright 浏览器
+缓存 > PATH > macOS `/Applications` 常见浏览器；Mac 上装有 Google
+Chrome 即可直接跑。**诚实边界**：本地模式证明浏览器↔werift 互通
+与真解码，不证明 Swift/libwebrtc host（外部模式对真 host 跑才算）
+与 Safari 接收；外部模式只验媒体/DataChannel，不发签名审批。
+
 ## 压测脚本（scripts/）
 
 - `stress-signaling.mjs`：多房间并发握手（offer/answer/ICE trickle）+
