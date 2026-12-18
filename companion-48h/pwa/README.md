@@ -2,14 +2,14 @@
 
 > 单页 PWA：扫码 / 令牌配对 → WebRTC 接收画面 → 结构化审批大按钮、状态列表、文字输入。
 > 画面打不通时自动降级为**状态模式**（状态 / 审批 / 文字走信令通道，帧流快照兜底显示）。
-> 深色 Liquid Glass 风格，零外部依赖，clean-room 实现，只写本目录。
+> 浅色液态玻璃（暖纸底）风格，零外部依赖，clean-room 实现，只写本目录。
 
 ## 文件一览
 
 | 文件 | 作用 |
 |---|---|
 | `index.html` | 单页结构：画面舞台、审批、状态、文字、配对 |
-| `styles.css` | Liquid Glass 深色主题（毛玻璃、镜面高光、安全区、减动效/减透明适配） |
+| `styles.css` | 液态玻璃浅色主题（毛玻璃、镜面高光、安全区、减动效/减透明适配） |
 | `app.js` | 配对解析、扫码、WebRTC、帧流降级、审批、状态模式、演示模式 |
 | `features-v22.mjs` / `features-ui.mjs` | 协议 v2.2：口述草稿/附件分片/任务关注/设备列表纯逻辑与 UI 注入 |
 | `bridge-v2.mjs` | Bridge Protocol v2 纯逻辑：签名信封、frame-chunk 重组、二进制帧解析、统一 ack、Mixed Content 防护（无 DOM，Node 可测） |

@@ -526,7 +526,7 @@ body.is-degraded .stage { filter: saturate(.5); }
   --bg: var(--paper); --grouped: rgba(255,255,255,.62);
   --elevated: rgba(255,255,255,.78); --elevated-2: rgba(27,27,27,.07);
   --separator: rgba(27,27,27,.09);
-  --label: var(--ink); --label-2: rgba(27,27,27,.62); --label-3: rgba(27,27,27,.44);
+  --label: var(--ink); --label-2: rgba(27,27,27,.62); --label-3: rgba(27,27,27,.58);
   --fill: rgba(27,27,27,.055); --fill-2: rgba(27,27,27,.045);
   --blue: #0071e3; --green: #248a3d; --red: #d70015; --orange: #c93400;
   --radius-card: 24px; --radius-ctl: 999px;
