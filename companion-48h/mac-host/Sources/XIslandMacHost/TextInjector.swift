@@ -24,6 +24,7 @@ enum TextInjector {
     enum InjectError: Error, CustomStringConvertible {
         case accessibilityDenied
         case emptyText
+        case textTooLong
         case eventCreationFailed
 
         var description: String {
@@ -32,6 +33,8 @@ enum TextInjector {
                 return "Accessibility permission not granted on the Mac (needed for text injection)"
             case .emptyText:
                 return "text is empty"
+            case .textTooLong:
+                return "text exceeds the injection length limit"
             case .eventCreationFailed:
                 return "failed to create synthetic key event"
             }
@@ -65,8 +68,13 @@ enum TextInjector {
         }
     }
 
+    /// PWA composer caps at 2000 chars; 8000 leaves headroom while keeping
+    /// a hostile/buggy client from pasting megabytes into the front app.
+    static let maxTextLength = 8_000
+
     static func injectSynchronously(text: String, mode: Mode, submit: Bool, activatePID: Int32?) throws {
         guard !text.isEmpty else { throw InjectError.emptyText }
+        guard text.count <= maxTextLength else { throw InjectError.textTooLong }
         guard AXIsProcessTrusted() else { throw InjectError.accessibilityDenied }
 
         if let pid = activatePID, pid > 0,

@@ -17,6 +17,9 @@ struct CapturedFrame {
     var jpeg: Data
     var quality: Double
     var fps: Double
+    /// JPEG encode duration on the Mac (heartbeat re-sends keep the
+    /// original frame's value). Feeds stats.avgEncodeMs.
+    var encodeMs: Double = 0
     var timestampMs: Double
     /// True when this is a re-sent last frame (static window heartbeat),
     /// not fresh capture. Clients show "static" instead of "frozen".
@@ -309,6 +312,7 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
                 jpeg: jpeg,
                 quality: quality,
                 fps: fps,
+                encodeMs: encodeMs,
                 timestampMs: Date().timeIntervalSince1970 * 1000
             )
             stateLock.lock()

@@ -40,6 +40,9 @@ final class HostCore {
     private var captureStartedAt: Date?
     private var firstFrameAt: Date?
     private var frameBytesWindow: [Int] = []
+    private var frameTimesWindow: [Date] = []
+    private var encodeMsWindow: [Double] = []
+    private var lastStatsAt: Date?
 
     private final class WeakSink {
         weak var value: ClientSink?
@@ -185,6 +188,9 @@ final class HostCore {
                     self.captureStartedAt = Date()
                     self.firstFrameAt = nil
                     self.frameBytesWindow = []
+                    self.frameTimesWindow = []
+                    self.encodeMsWindow = []
+                    self.lastStatsAt = nil
                     self.lock.unlock()
                     do {
                         try await self.engine.start(window: window,
@@ -355,9 +361,16 @@ final class HostCore {
         guard let packed = FrameEnvelope.pack(header: header, jpeg: frame.jpeg) else { return }
 
         lock.lock()
-        if firstFrameAt == nil { firstFrameAt = Date() }
+        let isFirstFrame = firstFrameAt == nil
+        if isFirstFrame { firstFrameAt = Date() }
         frameBytesWindow.append(frame.jpeg.count)
         if frameBytesWindow.count > 30 { frameBytesWindow.removeFirst() }
+        frameTimesWindow.append(Date())
+        if frameTimesWindow.count > 30 { frameTimesWindow.removeFirst() }
+        if !frame.isHeartbeat {
+            encodeMsWindow.append(frame.encodeMs)
+            if encodeMsWindow.count > 30 { encodeMsWindow.removeFirst() }
+        }
         frameSentAt[frame.seq] = Date()
         if frameSentAt.count > 64 {
             // Keep only the newest entries; acks for older frames are useless.
@@ -366,8 +379,17 @@ final class HostCore {
         }
         let targets = sinks.values.compactMap { $0.value }
         framesSinceStats += 1
-        let sendStats = framesSinceStats >= 30
-        if sendStats { framesSinceStats = 0 }
+        // Stats cadence is time-based, not only frame-count-based: the
+        // old every-30-frames rule meant a static window (0.5 fps
+        // heartbeat) reported stats once a minute and the phone pill
+        // looked frozen. First frame reports immediately so
+        // firstFrameLatencyMs shows up right away.
+        let statsDue = lastStatsAt.map { Date().timeIntervalSince($0) >= 1.0 } ?? true
+        let sendStats = isFirstFrame || framesSinceStats >= 30 || statsDue
+        if sendStats {
+            framesSinceStats = 0
+            lastStatsAt = Date()
+        }
         lock.unlock()
 
         for target in targets { target.sendBinary(packed) }
@@ -375,17 +397,29 @@ final class HostCore {
             let settings = engine.currentSettings
             lock.lock()
             let window = frameBytesWindow
+            let times = frameTimesWindow
+            let encodes = encodeMsWindow
             let firstFrameMs = (captureStartedAt != nil && firstFrameAt != nil)
                 ? firstFrameAt!.timeIntervalSince(captureStartedAt!) * 1000 : nil
             lock.unlock()
             let avgBytes = window.isEmpty ? 0 : window.reduce(0, +) / window.count
+            // Delivered fps from frame timestamps, not the capture
+            // setting: a static heartbeat stream delivers 0.5 fps while
+            // settings.fps says 15, and the old formula overstated its
+            // bitrate 30x (3596 kbps reported vs ~120 kbps actual).
+            let span = (times.count > 1 && times.last != nil && times.first != nil)
+                ? times.last!.timeIntervalSince(times.first!) : 0
+            let actualFps = span > 0 ? Double(times.count - 1) / span : settings.fps
+            let avgEncodeMs = encodes.isEmpty ? 0 : encodes.reduce(0, +) / Double(encodes.count)
             var stats: [String: Any] = ["type": "stats",
                                         "fps": settings.fps,
+                                        "actualFps": actualFps,
                                         "quality": settings.quality,
                                         "scale": settings.scale,
                                         "seq": Int(frame.seq),
                                         "avgFrameBytes": avgBytes,
-                                        "estBitrateKbps": Double(avgBytes) * settings.fps * 8 / 1000,
+                                        "avgEncodeMs": avgEncodeMs,
+                                        "estBitrateKbps": Double(avgBytes) * actualFps * 8 / 1000,
                                         "heartbeat": frame.isHeartbeat]
             if let firstFrameMs = firstFrameMs {
                 stats["firstFrameLatencyMs"] = firstFrameMs

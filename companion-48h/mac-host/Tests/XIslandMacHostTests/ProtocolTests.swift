@@ -90,3 +90,42 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(request.contentLength, 0)
     }
 }
+
+
+extension ProtocolTests {
+    func testBrowserOriginGuardNoTokenMode() {
+        // Non-browser local agent (no Origin) on loopback: allowed.
+        XCTAssertTrue(HTTPServer.browserOriginAllowed(
+            headers: ["host": "127.0.0.1:8765"], tokenConfigured: false))
+        // Same-origin PWA page: allowed.
+        XCTAssertTrue(HTTPServer.browserOriginAllowed(
+            headers: ["host": "127.0.0.1:8765", "origin": "http://127.0.0.1:8765"],
+            tokenConfigured: false))
+        // Malicious website driving loopback: rejected.
+        XCTAssertFalse(HTTPServer.browserOriginAllowed(
+            headers: ["host": "127.0.0.1:8765", "origin": "https://evil.example"],
+            tokenConfigured: false))
+        // Same host, different port is a different origin: rejected.
+        XCTAssertFalse(HTTPServer.browserOriginAllowed(
+            headers: ["host": "127.0.0.1:8765", "origin": "http://127.0.0.1:3000"],
+            tokenConfigured: false))
+        // DNS rebinding hostname: rejected even without Origin.
+        XCTAssertFalse(HTTPServer.browserOriginAllowed(
+            headers: ["host": "evil.example:8765"], tokenConfigured: false))
+        // Token mode: token is the gate, cross-origin hosting allowed.
+        XCTAssertTrue(HTTPServer.browserOriginAllowed(
+            headers: ["host": "192.168.1.8:8765", "origin": "https://pwa.example"],
+            tokenConfigured: true))
+    }
+
+    func testApprovalRedactionCoversValues() {
+        let out = ApprovalRouter.redacted([
+            "command": "curl -H 'Authorization: Bearer abcdefgh12345678'",
+            "path": "/Users/meteor/.ssh/id_ed25519",
+            "plain": "limit=5",
+        ])
+        XCTAssertFalse(out["command"]!.contains("abcdefgh12345678"))
+        XCTAssertFalse(out["path"]!.contains("/Users/meteor"))
+        XCTAssertEqual(out["plain"], "limit=5")
+    }
+}

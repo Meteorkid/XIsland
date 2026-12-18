@@ -38,8 +38,8 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  // 带配对参数的导航不进缓存，避免令牌落盘
-  if (url.search.includes('token=') || url.hash.includes('token=')) return;
+  // 带配对参数的导航不进缓存，避免令牌落盘（token/code/guestToken/pairingId 全算）
+  if (/[?#&](token|code|guestToken|pairingId)=/.test(url.search + url.hash)) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

@@ -148,9 +148,10 @@ final class ApprovalDecisionVerifier {
         guard alg == "HS256" || alg == "EdDSA" else {
             return .failure(.unsupportedAlg(alg))
         }
-        guard let kid = envelope["kid"] as? String, !kid.isEmpty,
-              let nonce = envelope["nonce"] as? String, !nonce.isEmpty,
-              let sig = envelope["sig"] as? String, !sig.isEmpty,
+        guard let kid = envelope["kid"] as? String, !kid.isEmpty, kid.count <= 128,
+              let nonce = envelope["nonce"] as? String,
+              nonce.count >= 16, nonce.count <= 128,
+              let sig = envelope["sig"] as? String, !sig.isEmpty, sig.count <= 512,
               let iat = Self.intValue(envelope["iat"]),
               let exp = Self.intValue(envelope["exp"]),
               let payload = envelope["payload"] as? [String: Any] else {
@@ -170,6 +171,11 @@ final class ApprovalDecisionVerifier {
         // -- key + validity window ------------------------------------------
         guard let key = keyProvider.approvalKey(kid: kid, alg: alg) else {
             return .failure(.unknownKid(kid))
+        }
+        // Bound lifetime: a far-future exp turns a captured envelope into
+        // a long-lived bearer token and pins its replay-guard entry.
+        guard exp > iat, exp - iat <= 15 * 60 else {
+            return .failure(.malformed("envelope lifetime must be 1...900s"))
         }
         let nowSec = now.timeIntervalSince1970
         if TimeInterval(iat) > nowSec + maxSkewSec { return .failure(.notYetValid) }

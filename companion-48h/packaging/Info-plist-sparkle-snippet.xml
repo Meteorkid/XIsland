@@ -1,0 +1,13 @@
+<!-- 主应用 Info.plist 增补（接入 Sparkle 2 时由 build.sh 写入，勿手改产物） -->
+<key>SUFeedURL</key>
+<string>https://www.imagentx.top/updates/xisland/appcast.xml</string>
+<!-- generate_keys 输出的 Ed25519 公钥（base64）；私钥只在钥匙串+离线备份 -->
+<key>SUPublicEDKey</key>
+<string>REPLACE_WITH_SPARKLE_PUBLIC_ED_KEY</string>
+<key>SUEnableAutomaticChecks</key>
+<true/>
+<key>SUScheduledCheckInterval</key>
+<integer>86400</integer>
+<!-- 先验签再解包；与签名 feed 二选一阶段启用，见方案报告 -->
+<key>SUVerifyUpdateBeforeExtraction</key>
+<true/>

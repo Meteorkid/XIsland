@@ -73,7 +73,18 @@ final class HTTPServer {
         }
     }
 
+    /// Hard cap on concurrent sessions: the LAN/loopback spike serves one
+    /// phone; unbounded accepts are a trivial memory/queue DoS.
+    static let maxSessions = 64
+    /// Bodies are small JSON (inject text / approval request). Anything
+    /// larger is rejected before it is buffered, authenticated or not.
+    static let maxBodyBytes = 256 * 1024
+
     private func accept(_ connection: NWConnection) {
+        lock.lock()
+        let full = sessions.count >= Self.maxSessions
+        lock.unlock()
+        if full { connection.cancel(); return }
         let session = ClientSession(connection: connection, server: self, core: core, queue: queue)
         lock.lock()
         sessions[ObjectIdentifier(session)] = session
@@ -86,6 +97,40 @@ final class HTTPServer {
         sessions.removeValue(forKey: ObjectIdentifier(session))
         lock.unlock()
         core.unregister(session)
+    }
+
+    /// CSRF / DNS-rebinding guard for the no-token loopback mode: without
+    /// a token, any website the user visits could otherwise WebSocket or
+    /// POST to 127.0.0.1 and inject text / start capture. Browsers always
+    /// send Origin on such requests; non-browser local agents do not.
+    /// When a token is configured it is the gate and cross-origin PWA
+    /// hosting stays possible.
+    static func browserOriginAllowed(headers: [String: String],
+                                     tokenConfigured: Bool) -> Bool {
+        if tokenConfigured { return true }
+        // Host must be a loopback name or an IP literal; a rebinding
+        // hostname (evil.example -> 127.0.0.1) is rejected outright.
+        let hostHeader = (headers["host"] ?? "").lowercased()
+        let hostName: String
+        if hostHeader.hasPrefix("[") {
+            hostName = hostHeader.split(separator: "]").first.map { String($0) + "]" } ?? ""
+        } else {
+            hostName = hostHeader.split(separator: ":").first.map(String.init) ?? ""
+        }
+        let hostOK = hostName == "localhost" || hostName.hasSuffix(".localhost")
+            || hostName == "127.0.0.1" || hostName == "[::1]"
+            || (!hostName.isEmpty
+                && hostName.allSatisfy({ $0.isNumber || $0 == "." })
+                && hostName.contains("."))
+        guard hostOK else { return false }
+        guard let origin = headers["origin"], !origin.isEmpty else { return true }
+        guard let url = URL(string: origin), let originHost = url.host?.lowercased()
+        else { return false }
+        // Exact authority match: same host on another port is another
+        // origin (a local dev server must not drive the host either).
+        let bracketed = originHost.contains(":") ? "[\(originHost)]" : originHost
+        let originAuthority = url.port.map { "\(bracketed):\($0)" } ?? bracketed
+        return originAuthority == hostHeader
     }
 
     fileprivate func authorized(headers: [String: String], query: [String: String]) -> Bool {
@@ -165,6 +210,11 @@ final class ClientSession: ClientSink {
             respond(status: 400, contentType: "text/plain", body: Data("bad request".utf8))
             return
         }
+        if request.contentLength > HTTPServer.maxBodyBytes {
+            respondJSON(status: 413, object: ["error": "bodyTooLarge",
+                                              "message": "body exceeds \(HTTPServer.maxBodyBytes) bytes"])
+            return
+        }
         // Wait for the full body before routing POSTs.
         if request.contentLength > rest.count {
             return // buffer keeps header+partial body; next chunk re-enters here
@@ -178,6 +228,13 @@ final class ClientSession: ClientSink {
     // MARK: Routing
 
     private func route(_ request: HTTPRequest, body: Data, leftover: Data) {
+        guard HTTPServer.browserOriginAllowed(
+            headers: request.headers,
+            tokenConfigured: server?.config.token != nil) else {
+            respondJSON(status: 403, object: ["error": "forbiddenOrigin",
+                                              "message": "cross-origin browser requests require a token"])
+            return
+        }
         let isUpgrade = (request.headers["upgrade"] ?? "").lowercased() == "websocket"
         if isUpgrade {
             handleUpgrade(request, leftover: leftover)
@@ -433,6 +490,8 @@ final class ClientSession: ClientSink {
         case 204: reason = "No Content"
         case 400: reason = "Bad Request"
         case 401: reason = "Unauthorized"
+        case 403: reason = "Forbidden"
+        case 413: reason = "Payload Too Large"
         case 404: reason = "Not Found"
         case 503: reason = "Service Unavailable"
         default: reason = "Status"

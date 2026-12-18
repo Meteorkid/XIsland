@@ -103,8 +103,10 @@ test('signing EdDSA: private signs, public verifies, forged payload fails', () =
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const env = signEnvelope({ kind: 'deny', sessionId: 's' }, { alg: 'EdDSA', kid: 'phone-1', key: privateKey, now: NOW });
   assert.equal(verifyEnvelope(env, { keys: { 'phone-1': publicKey }, now: NOW }).kind, 'deny');
+  // Extending exp breaks the signature AND exceeds the lifetime bound;
+  // either way it is rejected (lifetime is checked first).
   assert.throws(() => verifyEnvelope({ ...env, exp: env.exp + 9999 }, { keys: { 'phone-1': publicKey }, now: NOW }),
-    (e) => e.code === 'bad_signature');
+    (e) => e.code === 'lifetime_too_long');
 });
 
 test('replay guard: second use of same envelope is rejected', () => {

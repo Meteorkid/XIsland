@@ -143,9 +143,9 @@ final class ApprovalRouter {
         }
         let ttl = min(max(ttlMs ?? Self.defaultTTLMs, 1_000), 24 * 3600 * 1000)
         let request = Request(
-            id: requestId, sessionId: sessionId, agent: agent, title: title,
+            id: requestId, sessionId: sessionId, agent: agent, title: Self.redactText(title),
             category: resolvedCategory, risk: resolvedRisk,
-            action: action ?? "", params: Self.redacted(params),
+            action: Self.redactText(action ?? ""), params: Self.redacted(params),
             createdAtMs: nowMs, expiresAtMs: nowMs + ttl,
             status: "pending", decisionKind: nil, decidedAtMs: nil,
             decisionText: nil)
@@ -262,11 +262,33 @@ final class ApprovalRouter {
         pattern: "(secret|token|password|passwd|api[_-]?key|credential|private)",
         options: [.caseInsensitive])
 
+    // Secrets also hide inside values under innocuous keys
+    // ({command: "curl -H 'Authorization: Bearer …'"}); redact both.
+    private static let secretValuePatterns: [(String, String)] = [
+        ("(\\bBearer\\s+)[A-Za-z0-9._~+/=-]{8,}", "$1•••"),
+        ("(\\b(?:secret|token|password|passwd|api[_-]?key|credential|authorization)\\b\\s*[:=]\\s*)[^\\s,;'\"&]+", "$1•••"),
+        ("\\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\\b", "•••"),
+        ("(\\b[a-z][a-z0-9+.-]*://)[^/@\\s:]+:[^/@\\s]+@", "$1•••@"),
+        ("/(?:Users|home)/[^/\\s'\"]+", "~"),
+    ]
+
+    static func redactText(_ text: String) -> String {
+        var out = text
+        for (pattern, template) in secretValuePatterns {
+            guard let regex = try? NSRegularExpression(
+                pattern: pattern, options: [.caseInsensitive]) else { continue }
+            out = regex.stringByReplacingMatches(
+                in: out, range: NSRange(out.startIndex..., in: out),
+                withTemplate: template)
+        }
+        return out
+    }
+
     static func redacted(_ params: [String: String]) -> [String: String] {
         Dictionary(uniqueKeysWithValues: params.map { key, value in
             let range = NSRange(key.startIndex..., in: key)
             let secret = secretKeyPattern?.firstMatch(in: key, range: range) != nil
-            return (key, secret ? "•••" : value)
+            return (key, secret ? "•••" : redactText(value))
         })
     }
 }

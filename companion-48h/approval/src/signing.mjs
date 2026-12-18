@@ -68,10 +68,51 @@ export class ReplayGuard {
  * Sign a payload. `key` is a Buffer/string secret for HS256, or a KeyObject /
  * PEM private key for EdDSA.
  */
+export const MAX_ENVELOPE_LIFETIME_SEC = 15 * 60;
+
+/** Reject algorithm/key-type confusion: an Ed25519 public key must never
+ * double as an HMAC secret (anyone can read a public key and forge HS256),
+ * and an HMAC secret must never be fed to EdDSA. Typed entries
+ * {alg|type, key} are honoured; plain KeyObjects/PEM are sniffed. */
+function assertKeyMatchesAlg(alg, key) {
+  if (key && typeof key === 'object' && !Buffer.isBuffer(key)
+      && ('alg' in key || 'type' in key) && 'key' in key) {
+    const declared = key.alg ?? (key.type === 'hmac' ? 'HS256' : key.type === 'ed25519' ? 'EdDSA' : null);
+    if (declared !== alg) {
+      const err = new Error(`key is registered for ${declared ?? key.type}, not ${alg}`);
+      err.code = 'alg_key_mismatch';
+      throw err;
+    }
+    return key.key;
+  }
+  const keyType = key && typeof key === 'object' ? key.type : null; // KeyObject: secret|public|private
+  const pem = typeof key === 'string' ? key : '';
+  const asymmetric = keyType === 'public' || keyType === 'private'
+    || /-----BEGIN (PUBLIC|PRIVATE) KEY-----/.test(pem);
+  if (alg === 'HS256' && asymmetric) {
+    const err = new Error('asymmetric key must not be used as an HMAC secret');
+    err.code = 'alg_key_mismatch';
+    throw err;
+  }
+  if (alg === 'EdDSA' && (keyType === 'secret' || Buffer.isBuffer(key))) {
+    const err = new Error('symmetric secret must not be used for EdDSA');
+    err.code = 'alg_key_mismatch';
+    throw err;
+  }
+  return key;
+}
+
 export function signEnvelope(payload, { alg = 'HS256', kid, key, now = new Date(), ttlMs = 5 * 60_000, nonce } = {}) {
-  if (!kid) throw new TypeError('signEnvelope: kid is required (key rotation depends on it)');
+  if (!kid || typeof kid !== 'string' || kid.length > 128) throw new TypeError('signEnvelope: kid is required (<=128 chars, key rotation depends on it)');
   if (!key) throw new TypeError('signEnvelope: key is required');
   if (!['HS256', 'EdDSA'].includes(alg)) throw new TypeError(`unsupported alg ${alg}`);
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_ENVELOPE_LIFETIME_SEC * 1000) {
+    throw new TypeError(`signEnvelope: ttlMs must be 1..${MAX_ENVELOPE_LIFETIME_SEC * 1000}`);
+  }
+  if (nonce !== undefined && (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 128)) {
+    throw new TypeError('signEnvelope: caller-supplied nonce must be 16..128 chars (use the random default)');
+  }
+  key = assertKeyMatchesAlg(alg, key);
   const iat = Math.floor(now.getTime() / 1000);
   const envelope = {
     v: 1, alg, kid, iat, exp: iat + Math.ceil(ttlMs / 1000),
@@ -90,15 +131,26 @@ export function signEnvelope(payload, { alg = 'HS256', kid, key, now = new Date(
  * envelope is still expiry- and signature-checked but replayable in-window,
  * which callers should only accept for read-only payloads.
  */
-export function verifyEnvelope(envelope, { keys, now = new Date(), replayGuard, maxSkewSec = 60 } = {}) {
+export function verifyEnvelope(envelope, { keys, now = new Date(), replayGuard, maxSkewSec = 60, maxLifetimeSec = MAX_ENVELOPE_LIFETIME_SEC } = {}) {
   if (!envelope || typeof envelope !== 'object') throw fail('malformed', 'envelope must be an object');
   const { v, alg, kid, iat, exp, nonce, payload, sig } = envelope;
-  if (v !== 1 || !['HS256', 'EdDSA'].includes(alg) || !kid || !nonce || typeof sig !== 'string'
+  if (v !== 1 || !['HS256', 'EdDSA'].includes(alg)
+      || typeof kid !== 'string' || !kid || kid.length > 128
+      || typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 128
+      || typeof sig !== 'string' || sig.length > 512
       || !Number.isInteger(iat) || !Number.isInteger(exp) || payload === undefined) {
     throw fail('malformed', 'envelope fields missing or invalid');
   }
-  const key = keys?.[kid];
-  if (!key) throw fail('unknown_kid', `unknown kid ${kid}`);
+  // A far-future exp makes a captured envelope a long-lived bearer token
+  // and pins its nonce in the replay guard; bound the lifetime outright.
+  if (exp <= iat || exp - iat > maxLifetimeSec) {
+    throw fail('lifetime_too_long', `envelope lifetime must be 1..${maxLifetimeSec}s`);
+  }
+  const registered = keys?.[kid];
+  if (!registered) throw fail('unknown_kid', `unknown kid ${kid}`);
+  let key;
+  try { key = assertKeyMatchesAlg(alg, registered); }
+  catch (e) { throw fail(e.code ?? 'alg_key_mismatch', e.message); }
   const nowSec = Math.floor(now.getTime() / 1000);
   if (iat > nowSec + maxSkewSec) throw fail('not_yet_valid', 'envelope issued in the future');
   if (exp <= nowSec) throw fail('expired', 'envelope expired');

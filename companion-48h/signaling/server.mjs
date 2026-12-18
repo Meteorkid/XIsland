@@ -63,11 +63,65 @@ const FRAME_KINDS = new Set(["frame-chunk"]);
 // frame-chunk / control / ack are live-only (see header note).
 const QUEUEABLE_STATUS_KINDS = new Set([
   "approval-request",
-  "approval-result",
   "progress",
   "state",
   "notice",
 ]);
+
+// Direction policy: a guest must not forge host traffic (approval
+// requests, frames, window lists) and a host must not forge guest
+// traffic (decisions, control commands, frame acks). Kinds not listed
+// (signal, notice, generic control) are checked by nested payload below.
+const HOST_ONLY = new Set([
+  "status:approval-request", "status:progress", "status:state",
+  "status:frame-chunk", "frame:frame-chunk",
+  "control:windows", "control:window-list", "control:injected",
+]);
+const GUEST_ONLY = new Set([
+  "status:approval-result",
+  "control:listWindows", "control:startCapture", "control:stopCapture",
+  "control:injectText",
+  "ack:frame", "ack:control", "ack:approval",
+]);
+const GUEST_CONTROL_ACTIONS = new Set([
+  "listWindows", "startCapture", "stopCapture", "injectText", "text",
+]);
+
+function nestedLiveKind(payload) {
+  // Wrapped v2 live commands ride inside queueable kinds (the PWA wraps
+  // injectText as status/notice); queueing them would replay a stale
+  // injection/decision when the peer reconnects minutes later.
+  if (!isPlainObject(payload)) return null;
+  if (payload.envelope && isPlainObject(payload.envelope)) return "approval-decision";
+  if (payload.type === "control" || payload.type === "approval") {
+    return payload.kind ?? payload.type;
+  }
+  if (GUEST_CONTROL_ACTIONS.has(payload.kind) || GUEST_CONTROL_ACTIONS.has(payload.action)) {
+    return payload.kind ?? payload.action;
+  }
+  if (payload.kind === "approval-decision") return payload.kind;
+  return null;
+}
+
+function directionAllowed(role, msg) {
+  const key = `${msg.type}:${msg.kind}`;
+  if (HOST_ONLY.has(key)) return role === "host";
+  if (GUEST_ONLY.has(key)) return role === "guest";
+  if (msg.kind === "control" && isPlainObject(msg.payload)) {
+    const action = msg.payload.action ?? msg.payload.kind;
+    if (GUEST_CONTROL_ACTIONS.has(action)) return role === "guest";
+    if (action === "windows" || action === "injected") return role === "host";
+  }
+  const nested = nestedLiveKind(msg.payload);
+  if (nested) return role === "guest"; // live commands/decisions are guest-originated
+  return true;
+}
+
+function isQueueable(msg) {
+  return msg.type === "status"
+    && QUEUEABLE_STATUS_KINDS.has(msg.kind)
+    && !nestedLiveKind(msg.payload);
+}
 
 const DEFAULTS = {
   pairingTtlMs: 5 * 60_000, // QR token lifetime
@@ -82,6 +136,8 @@ const DEFAULTS = {
   statusQueueMax: 50,
   statusQueueTtlMs: 10 * 60_000,
   maxConnections: 1000,
+  maxConnectionsPerIp: 20,
+  maxRooms: 10_000,
   heartbeatMs: 30_000,
   sweepMs: 30_000,
   trustProxy: false,
@@ -267,6 +323,10 @@ class WsConnection {
     const buf = this.buffer;
     if (buf.length < 2) return null;
     const fin = (buf[0] & 0x80) !== 0;
+    if ((buf[0] & 0x70) !== 0) { // RSV1-3: no extensions negotiated
+      this.close(1002, "reserved bits set");
+      return null;
+    }
     const opcode = buf[0] & 0x0f;
     const masked = (buf[1] & 0x80) !== 0;
     let length = buf[1] & 0x7f;
@@ -289,6 +349,10 @@ class WsConnection {
 
     if (length > this.maxPayloadBytes) {
       this.close(1009, "message too big");
+      return null;
+    }
+    if (opcode >= 0x8 && (!fin || length > 125)) { // control frames: never fragmented, <=125B
+      this.close(1002, "invalid control frame");
       return null;
     }
     // RFC 6455: client-to-server frames MUST be masked.
@@ -321,6 +385,14 @@ class WsConnection {
         return true;
       case 0x1: // text
       case 0x0: { // continuation
+        if (opcode === 0x0 && this.fragments.length === 0) {
+          this.close(1002, "continuation without start");
+          return false;
+        }
+        if (opcode === 0x1 && this.fragments.length > 0) {
+          this.close(1002, "new message inside fragmented message");
+          return false;
+        }
         this.fragments.push(payload);
         this.fragmentBytes += payload.length;
         if (this.fragmentBytes > this.maxPayloadBytes) {
@@ -434,6 +506,9 @@ export function createSignalingServer(options = {}) {
   // -- pairing ------------------------------------------------------------
 
   function createPairing(req, res, body) {
+    if (rooms.size >= config.maxRooms) {
+      return sendError(res, 503, "capacity", "too many active rooms; try again later");
+    }
     const keyError = validatePublicKey(body.hostPublicKey, "hostPublicKey");
     const nameError = validateName(body.hostName, "hostName");
     if (keyError || nameError) {
@@ -466,6 +541,7 @@ export function createSignalingServer(options = {}) {
       status: "pending", // pending | redeemed | expired | cancelled
       createdAt,
       expiresAt,
+      sessionExpiresAt: room.expiresAt,
       host: {
         name: body.hostName ?? "",
         publicKey: body.hostPublicKey.trim(),
@@ -674,6 +750,10 @@ export function createSignalingServer(options = {}) {
           ? { rttMs: Math.max(0, Math.min(10000, Math.round(msg.payload.rttMs))) } : {}),
       };
     }
+    if (!directionAllowed(role, msg)) {
+      return fail("forbidden_direction", `${msg.type}/${msg.kind} is not accepted from ${role}`);
+    }
+
     room.lastActivityAt = now();
     const peerRole = role === "host" ? "guest" : "host";
     const envelope = {
@@ -698,7 +778,7 @@ export function createSignalingServer(options = {}) {
       conn.sendJson({ type: "ack", delivered: true, queued: false, ...(id ? { id } : {}) });
       return;
     }
-    if (msg.type === "status" && QUEUEABLE_STATUS_KINDS.has(msg.kind)) {
+    if (isQueueable(msg)) {
       // Degraded channel: hold small approval/progress messages briefly so
       // they survive a peer reconnect. SDP/ICE, frame chunks, control and
       // acks are never queued — stale signaling/frames/injections are
@@ -730,9 +810,13 @@ export function createSignalingServer(options = {}) {
     const match = url.pathname.match(/^\/v1\/rooms\/([^/]+)\/ws$/);
     if (!match) return reject(404, "Not Found");
 
-    const limit = limiter.check(`wsConnect:${clientIp(req)}`, config.rateLimits.wsConnect);
+    const ip = clientIp(req);
+    const limit = limiter.check(`wsConnect:${ip}`, config.rateLimits.wsConnect);
     if (!limit.ok) return reject(429, "Too Many Requests");
     if (connections.size >= config.maxConnections) return reject(503, "Service Unavailable");
+    let sameIp = 0;
+    for (const c of connections) if (c.ip === ip) sameIp += 1;
+    if (sameIp >= config.maxConnectionsPerIp) return reject(503, "Service Unavailable");
 
     const room = rooms.get(decodeURIComponent(match[1]));
     if (!room) return reject(404, "Not Found");
@@ -771,6 +855,7 @@ export function createSignalingServer(options = {}) {
     });
     conn.room = room;
     conn.role = role;
+    conn.ip = ip;
     connections.add(conn);
 
     // One live connection per role: a reconnect replaces the stale socket.
@@ -832,15 +917,12 @@ export function createSignalingServer(options = {}) {
       }
 
       if (req.method === "GET" && (path === "/healthz" || path === "/readyz")) {
+        // Liveness only: room/connection counts are operational detail
+        // an anonymous caller does not need (capacity probing).
         return sendJson(res, 200, {
           ok: true,
           service: "x-island-signaling",
           uptimeSec: Math.floor((now() - startedAt) / 1000),
-          rooms: rooms.size,
-          connections: connections.size,
-          pairingsPending: [...pairings.values()].filter(
-            (p) => p.status === "pending" && now() <= p.expiresAt,
-          ).length,
         });
       }
 
@@ -876,6 +958,9 @@ export function createSignalingServer(options = {}) {
   });
 
   server.on("upgrade", handleUpgrade);
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
+  server.keepAliveTimeout = 5_000;
 
   // -- housekeeping ---------------------------------------------------------
 
@@ -894,12 +979,20 @@ export function createSignalingServer(options = {}) {
   const sweeper = setInterval(() => {
     limiter.sweep();
     const t = now();
-    for (const pairing of pairings.values()) {
-      if (pairing.status === "pending" && t > pairing.expiresAt) pairing.status = "expired";
-      // Keep tombstones for a while so late redeems get 410/409, not 404.
-      if (t > pairing.expiresAt + 10 * 60_000 && pairing.status !== "redeemed") {
-        pairings.delete(pairing.id);
+    for (const pairing of [...pairings.values()]) {
+      if (pairing.status === "pending" && t > pairing.expiresAt) {
+        pairing.status = "expired";
+        // The room was created for this pairing; an unredeemed QR must
+        // not pin a room (and its host token) for the full session TTL.
+        closeRoom(pairing.roomId, 4002, "pairing expired");
       }
+      // Keep tombstones for a while so late redeems get 410/409, not 404.
+      // Redeemed pairings live exactly as long as their session: after
+      // that the host token must stop answering pairing-status polls.
+      const tombstoneUntil = pairing.status === "redeemed"
+        ? (pairing.sessionExpiresAt ?? pairing.expiresAt) + 10 * 60_000
+        : pairing.expiresAt + 10 * 60_000;
+      if (t > tombstoneUntil) pairings.delete(pairing.id);
     }
     for (const room of [...rooms.values()]) {
       if (t > room.expiresAt) closeRoom(room.id, 4002, "session expired");

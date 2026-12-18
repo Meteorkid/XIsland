@@ -6,6 +6,10 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070b14">
   <meta name="description" content="XIsland 手机查看端：配对、远程画面、结构化审批与状态查看。">
+  <meta name="referrer" content="no-referrer">
+  <!-- 本页存有签名私钥/guestToken（localStorage），CSP 把脚本面收死：
+       只跑同源脚本，连接面放行 ws/wss/http/https 信令，图片只许同源/blob/data 帧。 -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws: wss: http: https:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="XIsland">

@@ -14,7 +14,7 @@
 // check the sender is the bound owner (bridge whitelist) and sign/verify the
 // decision envelope before applying it. A chat message alone is not authority.
 
-import { redactParams } from './model.mjs';
+import { redactParams, redactText } from './model.mjs';
 import { evaluateMute } from './mute.mjs';
 
 const RISK_MARK = { low: '🟢', medium: '🟡', high: '🟠', critical: '🔴' };
@@ -22,11 +22,11 @@ const CATEGORY_LABEL = { approval: '待审批', question: '待回答', alert: '�
 
 export function formatApprovalPush(request) {
   const lines = [
-    `${RISK_MARK[request.risk]} ${CATEGORY_LABEL[request.category]} · ${request.agent}`,
-    request.title,
+    `${RISK_MARK[request.risk]} ${CATEGORY_LABEL[request.category]} · ${redactText(request.agent)}`,
+    redactText(request.title),
   ];
-  if (request.project) lines.push(`项目：${request.project}`);
-  if (request.action) lines.push(`动作：${request.action}`);
+  if (request.project) lines.push(`项目：${redactText(request.project)}`);
+  if (request.action) lines.push(`动作：${redactText(request.action)}`);
   const params = redactParams(request.params);
   if (Object.keys(params).length) lines.push(`参数：${JSON.stringify(params)}`);
   const editable = Object.keys(request.editableParams);

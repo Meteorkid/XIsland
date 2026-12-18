@@ -21,8 +21,11 @@ struct AdaptiveController {
 
     private var samplesSinceChange = 0
     private var goodStreak = 0
-    /// Minimum samples between two adjustments (at 15 fps ≈ 0.5 s).
-    var cooldownSamples = 8
+    /// Minimum samples between two adjustments (at 15 fps ≈ 0.33 s).
+    /// 8 samples made weak-network step-downs take ~0.53 s per notch and,
+    /// combined with the old recovery gate, left the stream stuck at low
+    /// fps long after the network recovered (see Tools/frame_bench.py).
+    var cooldownSamples = 5
 
     init(fps: Double, quality: Double) {
         settings = Settings(
@@ -34,7 +37,10 @@ struct AdaptiveController {
 
     /// Target ceiling for one JPEG frame on the WS/chunk channel. Above
     /// this, chunk count and airtime grow faster than perceived quality.
-    var frameBytesCeiling = 140_000
+    /// 96 KB = at most 3 signaling chunks (32 KB raw each); at the 400 ms
+    /// trickle pacing that is 450 messages/min, inside the room service's
+    /// 600/min limit. The old 140 KB allowed 5 chunks = 750/min.
+    var frameBytesCeiling = 96_000
 
     /// Feed one delivered frame.
     /// - encodeMs: JPEG encode duration on the Mac.
@@ -48,7 +54,10 @@ struct AdaptiveController {
         samplesSinceChange += 1
         let frameBudgetMs = 1000.0 / settings.fps
         let encodeHeavy = encodeMs > frameBudgetMs * 0.7
-        let networkHeavy = (rttMs ?? 0) > 350
+        // Ack RTT includes phone decode/render, and on the signaling
+        // trickle channel it routinely exceeds 350 ms without the LAN
+        // path being weak; 450 ms avoids collapsing quality there.
+        let networkHeavy = (rttMs ?? 0) > 450
         let dropping = droppedRatio > 0.25
         // Oversized frames: quality first (cheapest bytes), scale is
         // reserved for encode-bound pressure in stepDown.
@@ -57,14 +66,18 @@ struct AdaptiveController {
         if encodeHeavy || networkHeavy || dropping || bytesHeavy {
             goodStreak = 0
             guard samplesSinceChange >= cooldownSamples else { return false }
-            return stepDown(encodeHeavy: encodeHeavy && !bytesHeavy)
+            return stepDown(encodeHeavy: encodeHeavy && !bytesHeavy,
+                            severeBytes: frameBytes > frameBytesCeiling * 3 / 2)
         }
 
         // Comfortable headroom: recover slowly, one notch at a time.
+        // Recovery byte gate is 80% of the ceiling, not 50%: a normal
+        // code window frame can sit between the two, which previously
+        // blocked recovery forever after a weak-network episode.
         if encodeMs < frameBudgetMs * 0.3 && (rttMs ?? 0) < 120 && droppedRatio < 0.05
-            && frameBytes < frameBytesCeiling / 2 {
+            && frameBytes < frameBytesCeiling * 4 / 5 {
             goodStreak += 1
-            guard goodStreak >= cooldownSamples * 3, samplesSinceChange >= cooldownSamples else {
+            guard goodStreak >= cooldownSamples * 2, samplesSinceChange >= cooldownSamples else {
                 return false
             }
             goodStreak = 0
@@ -74,13 +87,14 @@ struct AdaptiveController {
         return false
     }
 
-    private mutating func stepDown(encodeHeavy: Bool) -> Bool {
+    private mutating func stepDown(encodeHeavy: Bool, severeBytes: Bool = false) -> Bool {
         let before = settings
         if encodeHeavy && settings.scale > scaleBounds.lowerBound {
             // Encode cost is quadratic in pixels: shrink first.
             settings.scale = max(scaleBounds.lowerBound, settings.scale * 0.8)
         } else if settings.quality > qualityBounds.lowerBound + 0.01 {
-            settings.quality = max(qualityBounds.lowerBound, settings.quality - 0.08)
+            settings.quality = max(qualityBounds.lowerBound,
+                                       settings.quality - (severeBytes ? 0.12 : 0.08))
         } else if settings.fps > fpsBounds.lowerBound {
             settings.fps = max(fpsBounds.lowerBound, (settings.fps * 0.75).rounded())
         } else if settings.scale > scaleBounds.lowerBound {
@@ -94,6 +108,11 @@ struct AdaptiveController {
         let before = settings
         if settings.scale < scaleBounds.upperBound {
             settings.scale = min(scaleBounds.upperBound, settings.scale * 1.2)
+        } else if settings.fps < 15 {
+            // Smoothness first: restoring frame rate is what the hand
+            // feels. The old order raised quality to 0.75 before fps,
+            // so a stream degraded to 8 fps stayed there for ~24 s.
+            settings.fps = min(15, settings.fps + 2)
         } else if settings.quality < 0.75 {
             settings.quality = min(0.75, settings.quality + 0.05)
         } else if settings.fps < 20 {

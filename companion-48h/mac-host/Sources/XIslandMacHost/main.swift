@@ -189,7 +189,9 @@ func runServer(config: HostConfig) -> Int32 {
         if let path = ProcessInfo.processInfo.environment["XISLAND_APPROVAL_RECEIPTS"],
            !path.isEmpty {
             let handle = FileHandle(forWritingAtPath: path)
-                ?? { FileManager.default.createFile(atPath: path, contents: nil)
+                ?? { FileManager.default.createFile(
+                        atPath: path, contents: nil,
+                        attributes: [.posixPermissions: 0o600])
                      return FileHandle(forWritingAtPath: path) }()
             handle?.seekToEndOfFile()
             handle?.write(Data((line + "\n").utf8))

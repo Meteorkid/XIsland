@@ -385,11 +385,21 @@ function sendInjectText(text) {
    公钥 SPKI 经 redeem 的 devicePublicKey 注册，host 从配对状态取公钥验签，
    kid=deviceFingerprint 前 16 位。Ed25519 不可用返回 null，落 HS256 兜底。 */
 let signingIdentityPromise = null;
+/* 签名材料（Ed 私钥 / HS256 派生密钥）与配对同待遇：勾了「记住」才落
+   localStorage，否则只进 sessionStorage，关标签页即清。读时两处都查
+   （记住的优先），写时按当前勾选走。 */
+function signingStorage() {
+  return els.inRemember && els.inRemember.checked ? localStorage : sessionStorage;
+}
+function readSigningRaw() {
+  try { return localStorage.getItem(LS_SIGNING) || sessionStorage.getItem(LS_SIGNING); }
+  catch { return null; }
+}
 function loadSigningIdentity() {
   if (!signingIdentityPromise) {
     signingIdentityPromise = (async () => {
       try {
-        const raw = localStorage.getItem(LS_SIGNING);
+        const raw = readSigningRaw();
         if (raw) {
           const saved = JSON.parse(raw);
           if (saved.edPrivatePkcs8 && saved.edPublicSpki) {
@@ -404,7 +414,7 @@ function loadSigningIdentity() {
       try {
         const identity = await generateEd25519Identity();
         try {
-          localStorage.setItem(LS_SIGNING, JSON.stringify({
+          signingStorage().setItem(LS_SIGNING, JSON.stringify({
             edPrivatePkcs8: b64urlEncode(identity.privatePkcs8),
             edPublicSpki: b64urlEncode(identity.publicSpki),
           }));
@@ -479,9 +489,12 @@ async function redeemPairing() {
   if (identity) identity.registered = true;
   S.hs256KeyB64url = hs256KeyB64url;
   try {
-    const saved = JSON.parse(localStorage.getItem(LS_SIGNING) || '{}');
+    const saved = JSON.parse(readSigningRaw() || '{}');
     saved.hs256KeyB64url = S.hs256KeyB64url;
-    localStorage.setItem(LS_SIGNING, JSON.stringify(saved));
+    signingStorage().setItem(LS_SIGNING, JSON.stringify(saved));
+    if (signingStorage() === sessionStorage) {
+      try { localStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
+    }
   } catch { /* 存不下则仅本次会话可用 */ }
   if (S.deviceFingerprint) {
     addMessage('sys', '本机指纹 ' + S.deviceFingerprint.slice(0, 16)
@@ -1606,6 +1619,7 @@ els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect()
 $('btnForget').addEventListener('click', () => {
   localStorage.removeItem(LS_KEY);
   localStorage.removeItem(LS_SIGNING); // 私钥/派生材料一并清，下次配对重新生成身份
+  try { sessionStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
   signingIdentityPromise = null;
   S.signingAlg = ''; S.hs256KeyB64url = ''; S.deviceFingerprint = '';
   els.inRemember.checked = false;
@@ -1676,11 +1690,15 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   resetProgress();
   updateSendHint();
   const fromUrl = parsePairingText(location.href);
-  const hasUrlPairing = fromUrl && fromUrl.room && fromUrl.token;
+  const hasUrlPairing = fromUrl && fromUrl.token && (fromUrl.room || fromUrl.pairingId);
+  // 只要地址里带令牌类参数就立刻抹掉（配对 ID 链接、guestToken 链接
+  // 以前会留在地址栏/历史/Referer 里），demo 等无害参数保留。
+  if (/[?#&](token|code|guestToken|pairingId)=/.test(location.href)) {
+    const keep = new URLSearchParams(location.search).get('demo') === '1' ? '?demo=1' : '';
+    history.replaceState(null, '', location.pathname + keep);
+  }
   if (hasUrlPairing) {
     applyPairing(fromUrl);
-    // 令牌不留在地址栏 / 历史里
-    history.replaceState(null, '', location.pathname);
     connect();
   } else if (loadSavedPairing()) {
     setPill('idle', '已存配对，点连接');

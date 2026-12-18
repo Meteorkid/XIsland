@@ -521,15 +521,17 @@ try {
       "chunk peer_offline",
     );
     assert.equal(err.code, "peer_offline");
+    // injectText is guest-originated: a host sending it is a direction
+    // violation, rejected before any queueing question arises.
     fHost.send({
       type: "status", kind: "control", id: "ctl-offline",
       payload: { action: "injectText", text: "stale" },
     });
     const err2 = await fHost.waitFor(
       (m) => m.type === "error" && m.id === "ctl-offline",
-      "control peer_offline",
+      "control forbidden_direction",
     );
-    assert.equal(err2.code, "peer_offline");
+    assert.equal(err2.code, "forbidden_direction");
   });
 
   const redeemed2 = await httpJson(
@@ -572,6 +574,62 @@ try {
   fGuest.close();
 } finally {
   await framed.close();
+}
+
+// --- security regressions: direction, live-only queue, reclamation -------
+
+const sec = createSignalingServer({ heartbeatMs: 60_000, sweepMs: 50, pairingTtlMs: 120 });
+const secAddr = await sec.listen(0);
+const secBase = `http://127.0.0.1:${secAddr.port}`;
+try {
+  const created = await httpJson(secBase, "POST", "/v1/pairings", {
+    body: { hostPublicKey: HOST_KEY },
+  });
+  const redeemedSec = await httpJson(
+    secBase, "POST", `/v1/pairings/${created.json.pairingId}/redeem`,
+    { body: { token: created.json.token, devicePublicKey: DEVICE_KEY } },
+  );
+  const sGuest = await connectWs(
+    secAddr.port, `/v1/rooms/${created.json.roomId}/ws?token=${redeemedSec.json.guestToken}`);
+  await sGuest.waitFor((m) => m.type === "welcome", "sec guest welcome");
+
+  await check("guest cannot forge host approval-request / frame-chunk", async () => {
+    sGuest.send({ type: "status", kind: "approval-request", id: "forge-1",
+      payload: { requestId: "x", title: "fake" } });
+    const e1 = await sGuest.waitFor((m) => m.type === "error" && m.id === "forge-1", "forge-1");
+    assert.equal(e1.code, "forbidden_direction");
+    sGuest.send({ type: "status", kind: "frame-chunk", id: "forge-2",
+      payload: { seq: 1, index: 0, count: 1, data: "AAAA" } });
+    const e2 = await sGuest.waitFor((m) => m.type === "error" && m.id === "forge-2", "forge-2");
+    assert.equal(e2.code, "forbidden_direction");
+  });
+
+  await check("approval-result and notice-wrapped injectText are never queued", async () => {
+    // Host is offline: live decisions/injections must error, not replay later.
+    sGuest.send({ type: "status", kind: "approval-result", id: "live-1",
+      payload: { requestId: "r", envelope: { sig: "x" } } });
+    const e1 = await sGuest.waitFor((m) => m.type === "error" && m.id === "live-1", "live-1");
+    assert.equal(e1.code, "peer_offline");
+    sGuest.send({ v: 2, type: "status", kind: "notice", id: "live-2",
+      payload: { v: 2, type: "control", kind: "injectText", text: "stale injection" } });
+    const e2 = await sGuest.waitFor((m) => m.type === "error" && m.id === "live-2", "live-2");
+    assert.equal(e2.code, "peer_offline");
+  });
+
+  await check("expired unredeemed pairing reclaims its room", async () => {
+    const short = await httpJson(secBase, "POST", "/v1/pairings", {
+      body: { hostPublicKey: HOST_KEY },
+    });
+    assert.equal(short.status, 201);
+    await sleep(400); // pairingTtlMs=120, sweepMs=50
+    await assert.rejects(
+      connectWs(secAddr.port, `/v1/rooms/${short.json.roomId}/ws?token=${short.json.hostToken}`),
+      (e) => e.status === 404);
+  });
+
+  sGuest.close();
+} finally {
+  await sec.close();
 }
 
 console.log(`\nselftest passed: ${passed} checks`);

@@ -7,7 +7,7 @@
 // approval request (risk, editable parameters), a one-shot state machine,
 // and a "modify parameters" decision kind proposed for protocol v2.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export const PHASES = ['idle', 'processing', 'running', 'waitingApproval', 'waitingQuestion'];
 export const PHASE_PRIORITY = { waitingApproval: 4, waitingQuestion: 3, running: 2, processing: 1, idle: 0 };
@@ -25,10 +25,31 @@ export const RISK_LEVELS = ['low', 'medium', 'high', 'critical'];
 export const DECISION_KINDS = ['approve', 'deny', 'modify', 'answer'];
 export const REQUEST_STATUSES = ['pending', 'approved', 'denied', 'modified', 'answered', 'expired', 'cancelled'];
 
-const SECRET_KEY = /(secret|token|password|passwd|api[_-]?key|credential|private)/i;
+const SECRET_KEY = /(secret|token|password|passwd|api[_-]?key|credential|private|authorization|cookie|session)/i;
 
-/** Deep-copy params with secret-looking values replaced, for display/push text. */
+// Value-level patterns: secrets hide inside commands/URLs/env dumps under
+// innocuous keys ({command: "curl -H 'Authorization: Bearer …'"}), so key
+// names alone are not enough for push/display text.
+const SECRET_VALUE_PATTERNS = [
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, '•••'],
+  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1•••'],
+  [/(\b(?:secret|token|password|passwd|api[_-]?key|credential|authorization)\b\s*[:=]\s*)[^\s,;'"&]+/gi, '$1•••'],
+  [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g, '•••'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '•••'], // JWT
+  [/(\b[a-z][a-z0-9+.-]*:\/\/)[^/@\s:]+:[^/@\s]+@/gi, '$1•••@'], // URL credentials
+  [/\/(?:Users|home)\/[^/\s'"]+/g, '~'], // home paths leak the account name
+];
+
+/** Redact secret-looking substrings from free text (title/action/params). */
+export function redactText(text) {
+  let out = String(text ?? '');
+  for (const [pattern, replacement] of SECRET_VALUE_PATTERNS) out = out.replace(pattern, replacement);
+  return out;
+}
+
+/** Deep-copy params with secret-looking keys AND values replaced, for display/push text. */
 export function redactParams(value) {
+  if (typeof value === 'string') return redactText(value);
   if (Array.isArray(value)) return value.map(redactParams);
   if (value && typeof value === 'object') {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, SECRET_KEY.test(k) ? '•••' : redactParams(v)]));
@@ -81,11 +102,29 @@ export function validateModifiedParams(schema, params) {
   return params;
 }
 
-/** Short human-typable code for chat replies, derived deterministically from the id. */
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L look-alikes
+
+/**
+ * Short human-typable code for chat replies. This code is a bearer
+ * credential for decideByCode, so it MUST be random: deriving it from the
+ * request id let anyone who saw the id (phone, relay, logs) recompute it.
+ */
+export function randomShortCode() {
+  let code = '';
+  while (code.length < 6) {
+    for (const b of randomBytes(8)) {
+      if (b >= 248) continue; // rejection sampling: 248 = 31*8, unbiased
+      code += CODE_ALPHABET[b % CODE_ALPHABET.length];
+      if (code.length === 6) break;
+    }
+  }
+  return code;
+}
+
+/** @deprecated Deterministic legacy derivation; never use for authorization. */
 export function shortCodeFor(id) {
-  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L look-alikes
   const digest = createHash('sha256').update(String(id)).digest();
-  return [...digest.subarray(0, 6)].map((b) => alphabet[b % alphabet.length]).join('');
+  return [...digest.subarray(0, 6)].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('');
 }
 
 export function createApprovalRequest(input) {
@@ -96,7 +135,12 @@ export function createApprovalRequest(input) {
   const risk = input.risk ?? 'medium';
   if (!RISK_LEVELS.includes(risk)) throw new TypeError(`risk must be one of ${RISK_LEVELS.join('/')}`);
   const createdAt = input.createdAt ? new Date(input.createdAt) : new Date();
-  const expiresAt = input.expiresAt ? new Date(input.expiresAt) : new Date(createdAt.getTime() + 15 * 60_000);
+  if (input.ttlMs !== undefined && (!Number.isFinite(input.ttlMs) || input.ttlMs <= 0)) {
+    throw new TypeError('ttlMs must be a positive number');
+  }
+  const expiresAt = input.expiresAt
+    ? new Date(input.expiresAt)
+    : new Date(createdAt.getTime() + (input.ttlMs ?? 15 * 60_000));
   if (Number.isNaN(createdAt) || Number.isNaN(expiresAt) || expiresAt <= createdAt) {
     throw new TypeError('expiresAt must be after createdAt');
   }
@@ -112,7 +156,7 @@ export function createApprovalRequest(input) {
     params: structuredClone(input.params ?? {}),
     editableParams: validateEditableSchema(structuredClone(input.editableParams ?? {})),
     status: 'pending',
-    code: shortCodeFor(input.id),
+    code: randomShortCode(),
     createdAt: createdAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
     decision: null,
@@ -188,7 +232,7 @@ export class ApprovalRegistry {
   add(request) {
     if (this.#byId.has(request.id)) throw new Error(`duplicate request id ${request.id}`);
     const clash = this.#byCode.get(request.code);
-    if (clash && clash.status === 'pending') throw new Error(`short code collision for ${request.code}; regenerate the request id`);
+    if (clash && clash.status === 'pending') throw new Error('short code collision; recreate the request for a fresh code');
     this.#byId.set(request.id, request);
     this.#byCode.set(request.code, request);
     return request;

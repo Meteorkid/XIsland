@@ -122,7 +122,7 @@ XISLAND_PAIRING_TOKEN=<qr-token> swift run XIslandMacHost --lan \
 {"type":"permissions"}
 ```
 
-服务端 → 客户端（文本帧）：`hello`（含权限与捕获状态）、`windows`、`captureStarted`、`captureStopped`、`quality`、`injected`、`pong`、`permissions`、`stats`（每 30 帧：当前 fps/quality/scale/seq）、`error`（`{code, message}`，code 如 `windowNotFound` / `captureFailed` / `injectFailed` / `badJSON`）。
+服务端 → 客户端（文本帧）：`hello`（含权限与捕获状态）、`windows`、`captureStarted`、`captureStopped`、`quality`、`injected`、`pong`、`permissions`、`stats`（首帧立即、之后每 1 秒或 30 帧：fps/actualFps/quality/scale/seq/avgFrameBytes/avgEncodeMs/estBitrateKbps 按实际投递帧率算/firstFrameLatencyMs/heartbeat）、`error`（`{code, message}`，code 如 `windowNotFound` / `captureFailed` / `injectFailed` / `badJSON`）。
 
 多客户端共享一条捕获流：后发 `startCapture` 的客户端会切换所有人看的窗口（last writer wins）。伴侣场景是一个手机看一个窗口，这是刻意取舍。
 
@@ -177,8 +177,9 @@ PWA 侧把 JPEG 切片成 `Blob` 喂 `<img>`/canvas 即可，冒烟页 `Embedded
 
 - 编码耗时吃掉帧预算 70% 以上 → 先缩分辨率（编码成本与像素数平方相关），`scale` 1.0 → 0.4；
 - 否则先降 JPEG 质量（0.85 → 0.35），再降帧率（30 → 2）；
-- 客户端 ack RTT > 350ms 或丢帧率 > 25% 同样触发降级；
-- 连续舒适（编码 < 预算 30%、RTT < 120ms、丢帧 < 5%）才逐级回升，回升上限 fps 20 / quality 0.75，避免顶格抖动。
+- 客户端 ack RTT > 450ms 或丢帧率 > 25% 同样触发降级（ack 含手机解码渲染，信令 trickle 通道 350ms 属常态，不因此塌质量）；
+- 单帧 > 96KB 先降质量（>144KB 步长加大），96KB = 信令最多 3 片、400ms 节流下 450 条/分钟，不撞房间 600 条/分钟限速；
+- 连续舒适（编码 < 预算 30%、RTT < 120ms、丢帧 < 5%、单帧 < 上限 80%）才逐级回升，回升先恢复帧率到 15、再升质量（上限 fps 20 / quality 0.75），避免弱网后卡在低帧率。调优依据与复测脚本：`Tools/frame_bench.py`。
 
 全链路最新帧优先：编码忙时新帧直接丢弃计数，socket 上一帧未刷完时新帧也不排队——实时画面里旧帧没有价值，排队只会累积延迟。
 
