@@ -12,6 +12,7 @@ import {
   FrameChunkReassembler, parseBinaryFrame,
   buildFrameAck, mixedContentGuard, MIXED_CONTENT_HINT, sameOriginWsUrl,
 } from './bridge-v2.mjs';
+import { PathSelector, classifyCandidate, DEFAULT_STUN_SERVERS, PATH_LABELS as PROBE_LABELS } from './path-probe.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -34,12 +35,8 @@ const els = {
 const LS_KEY = 'xisland-pwa-pairing-v1';
 // 签名身份仅存本机：Ed25519 私钥 PKCS8 / HS256 派生密钥，绝不发送
 const LS_SIGNING = 'xisland-pwa-signing-v1';
-const PATH_LABELS = {
-  host: '直连（局域网）',
-  srflx: 'NAT 穿透',
-  prflx: 'NAT 穿透',
-  relay: '中继',
-};
+const PATH_LABELS = PROBE_LABELS; // lan/ipv6/stun/relay-chunk/state，只露类型+RTT
+const pathSelector = new PathSelector(); // 首帧优先：state 起步，分片先出帧，直连通了再切
 const STATE_META = {
   approval: { label: '待审批', icon: '✋', order: 0 },
   running: { label: '进行中', icon: '●', order: 1 },
@@ -103,13 +100,21 @@ function setPill(kind, text) {
   els.dot.className = 'dot dot-' + kind;
   els.pillText.textContent = text;
 }
-function setPathType(type) {
-  if (!type || S.pathType === type) return;
-  S.pathType = type;
-  const label = PATH_LABELS[type] || '未知';
-  els.progressPath.textContent = '路径类型 · ' + label;
-  els.chipPath.textContent = '路径 · ' + label;
-  setStep('path', 'is-done');
+function setPathType(type, rttMs = null) {
+  if (!type) return;
+  const cur = pathSelector.report(type, rttMs);
+  S.pathType = cur.kind;
+  const ui = pathSelector.uiState(); // 只有类型与 RTT，绝无 IP/端口
+  els.progressPath.textContent = '路径类型 · ' + ui.text;
+  els.chipPath.textContent = '路径 · ' + ui.text;
+  setStep('path', cur.kind === 'state' ? 'is-active' : 'is-done');
+}
+function failPathType(type) {
+  const cur = pathSelector.fail(type);
+  S.pathType = cur.kind;
+  const ui = pathSelector.uiState();
+  els.progressPath.textContent = '路径类型 · ' + ui.text;
+  els.chipPath.textContent = '路径 · ' + ui.text;
 }
 
 /* ---------- 配对解析：URL / xisland:// / JSON / 查询串 ---------- */
@@ -645,7 +650,7 @@ function ensurePeer() {
   if (S.pc) return S.pc;
   const iceServers = S.iceServers && S.iceServers.length
     ? S.iceServers
-    : [{ urls: ['stun:stun.l.google.com:19302'] }];
+    : DEFAULT_STUN_SERVERS; // 公共 STUN 只回显映射地址，可由配对 iceServers 覆盖/关闭
   const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
   S.pc = pc;
   pc.ontrack = (ev) => {
@@ -680,12 +685,13 @@ function ensurePeer() {
         }
       }, 6000);
     } else if (st === 'failed') {
-      enterDegraded('画面通道没打通（可能需要中继）');
+      ['lan', 'ipv6', 'stun'].forEach(failPathType);
+      enterDegraded('直连没打通，已降级（零中转）');
     }
   };
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'connected') { setStep('negotiate', 'is-done'); refreshPathType(); }
-    if (pc.connectionState === 'failed') enterDegraded('画面通道没打通（可能需要中继）');
+    if (pc.connectionState === 'failed') { ['lan', 'ipv6', 'stun'].forEach(failPathType); enterDegraded('直连没打通，已降级（零中转）'); }
   };
   return pc;
 }
@@ -797,7 +803,12 @@ async function refreshPathType() {
     }
     if (pair && pair.localCandidateId) {
       const local = stats.get(pair.localCandidateId);
-      if (local && local.candidateType) setPathType(local.candidateType); // 只取类型，不碰地址
+      if (local) {
+        // 地址只进 classify 判类别，出参只有 lan/ipv6/stun；RTT 取 pair 统计
+        const rtt = typeof pair.currentRoundTripTime === 'number'
+          ? pair.currentRoundTripTime * 1000 : null;
+        setPathType(classifyCandidate(local), rtt);
+      }
     }
   } catch { /* stats 不可用时路径保持未知 */ }
 }
@@ -862,6 +873,9 @@ async function handleSignalMessage(msg) {
     setPill('connecting', S.peerPresent ? 'Mac 在房间里，协商中…' : '已进房间，等 Mac…');
     sendApp({ kind: 'hello', role: 'viewer', caps: ['video', 'frame', 'approval', 'status', 'text'] });
     sendApp({ kind: 'request-status' });
+    // 首帧优先：不等直连探测，先要一张分片帧/状态，永不黑屏
+    setPathType('state');
+    sendApp({ kind: 'request-snapshot' });
     return;
   }
   if (msg && (msg.type === 'ack' || msg.type === 'pong')) return;
@@ -1123,6 +1137,7 @@ function upsertApproval(a) {
   const id = requestId;
   const sessionId = a.sessionId != null ? String(a.sessionId) : '';
   if (sessionId) S.activeSessionId = sessionId;
+  pathSelector.trackApproval(requestId); // 路径切换不丢审批
   S.approvals.set(id, {
     id,
     requestId,
@@ -1359,6 +1374,7 @@ function showFrameData(msg) {
 }
 // frame-chunk 重组：按 seq/index/count 收齐拼 JPEG，超时丢弃（重组器内部），显示后 ack
 function handleFrameChunk(chunk) {
+  setPathType('relay-chunk');
   const done = S.chunkReassembler.add(chunk);
   if (!done) return;
   if (!acceptFrameSeq(done.seq)) return;

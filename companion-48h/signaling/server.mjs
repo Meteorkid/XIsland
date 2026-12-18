@@ -39,6 +39,7 @@ const STATUS_KINDS = new Set([
   "frame-chunk", // host -> guest JPEG slice: payload {seq,index,count,data}
   "control", // guest -> host commands / host -> guest receipts, payload {action,...}
   "ack", // guest -> host frame ack, payload {seq}
+  "path-probe", // path report {kind,rttMs} only; live-only, never queued
 ]);
 
 // v2 envelope types accepted alongside the legacy status-kind form:
@@ -84,6 +85,7 @@ const DEFAULTS = {
   heartbeatMs: 30_000,
   sweepMs: 30_000,
   trustProxy: false,
+  iceServers: null, // null = public STUN defaults; [] disables hole-punching
   corsOrigin: "*",
   rateLimits: {
     // fixed windows, per client IP
@@ -662,6 +664,16 @@ export function createSignalingServer(options = {}) {
       }
     }
 
+    if (msg.kind === "path-probe") {
+      // Privacy: path reports carry kind + RTT only. Strip anything else
+      // (address/port/candidate) even if a buggy client sends it.
+      const kinds = new Set(["lan", "ipv6", "stun", "relay-chunk", "state"]);
+      msg.payload = {
+        kind: kinds.has(msg.payload.kind) ? msg.payload.kind : "state",
+        ...(Number.isFinite(msg.payload.rttMs)
+          ? { rttMs: Math.max(0, Math.min(10000, Math.round(msg.payload.rttMs))) } : {}),
+      };
+    }
     room.lastActivityAt = now();
     const peerRole = role === "host" ? "guest" : "host";
     const envelope = {
@@ -775,6 +787,18 @@ export function createSignalingServer(options = {}) {
       role,
       peerPresent: Boolean(peer && !peer.closed),
       sessionExpiresAt: iso(room.expiresAt),
+      // Zero-relay path policy: LAN / IPv6 / STUN hole-punch, then
+      // frame-chunk, then state mode. No TURN is offered, ever.
+      // Public STUN only echoes the caller's mapped address back to
+      // itself; it sees source IP + timing, never media/approvals.
+      pathPolicy: {
+        zeroRelay: true,
+        kinds: ["lan", "ipv6", "stun", "relay-chunk", "state"],
+        iceServers: config.iceServers ?? [
+          { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+          { urls: ["stun:stun.cloudflare.com:3478"] },
+        ],
+      },
       ts: iso(now()),
     });
     peer?.sendJson({ type: "peer-joined", role, ts: iso(now()) });
