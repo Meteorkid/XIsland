@@ -596,7 +596,7 @@ function renderWindows() {
     const thumb = document.createElement('div');
     thumb.className = 'window-thumb';
     thumb.style.aspectRatio = String(win.aspect);
-    thumb.style.background = 'linear-gradient(160deg, #3a3a3c, #2c2c2e)';
+    thumb.style.background = 'linear-gradient(155deg, #eef2f5, #d9e1e8)';
     const dots = document.createElement('span');
     dots.className = 'window-dots';
     dots.innerHTML = '<i></i><i></i><i></i>';
@@ -2003,18 +2003,18 @@ function drawDemoFrame(win) {
   c.width = 960; c.height = 600;
   const g = c.getContext('2d');
   const grad = g.createLinearGradient(0, 0, 960, 600);
-  grad.addColorStop(0, '#2c2c2e'); grad.addColorStop(1, '#161618');
+  grad.addColorStop(0, '#fdfcfa'); grad.addColorStop(1, '#e9eff4');
   g.fillStyle = grad; g.fillRect(0, 0, 960, 600);
-  g.fillStyle = 'rgba(255,255,255,.10)';
+  g.fillStyle = 'rgba(255,255,255,.75)';
   g.beginPath(); g.roundRect(70, 80, 820, 440, 36); g.fill();
-  g.fillStyle = 'rgba(255,255,255,.16)';
+  g.fillStyle = 'rgba(27,27,27,.05)';
   g.beginPath(); g.roundRect(70, 80, 820, 64, 32); g.fill();
   ['#ff5f57', '#febc2e', '#28c840'].forEach((col, i) => {
     g.fillStyle = col; g.beginPath(); g.arc(116 + i * 40, 112, 11, 0, 7); g.fill();
   });
-  g.fillStyle = '#ffffff'; g.font = '600 40px -apple-system, sans-serif';
+  g.fillStyle = '#1b1b1b'; g.font = '600 40px -apple-system, sans-serif';
   g.fillText(win ? win.title.slice(0, 26) : '演示画面', 120, 230);
-  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(235,235,245,.6)';
+  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(27,27,27,.55)';
   g.fillText('演示画面 · 配对真实 Mac 后这里是实时画面；', 120, 300);
   g.fillText('双指捏合试试缩放，打不通时自动降级状态模式。', 120, 352);
   els.frameImg.src = c.toDataURL('image/png');

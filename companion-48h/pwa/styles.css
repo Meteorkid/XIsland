@@ -515,3 +515,103 @@ body.is-degraded .stage { filter: saturate(.5); }
   }
 }
 [hidden] { display: none !important; }
+
+/* ---------- v3 液态玻璃主题（设计令牌独立实现） ----------
+   学到的方法：暖纸底色 + 墨色文字、thinMaterial 半透明卡（大圆角 24、
+   内边距 18）、胶囊形墨色主按钮、次级按钮 5.5% 墨色填充、悬浮层
+   regularMaterial + 轻阴影、弹簧动效（约 .42s 低回弹）与 .16s 按压反馈。
+   全部为本项目自有实现，未复制任何第三方代码/素材/品牌。 */
+:root {
+  --paper: #f8f7f3; --ink: #1b1b1b;
+  --bg: var(--paper); --grouped: rgba(255,255,255,.62);
+  --elevated: rgba(255,255,255,.78); --elevated-2: rgba(27,27,27,.07);
+  --separator: rgba(27,27,27,.09);
+  --label: var(--ink); --label-2: rgba(27,27,27,.62); --label-3: rgba(27,27,27,.44);
+  --fill: rgba(27,27,27,.055); --fill-2: rgba(27,27,27,.045);
+  --blue: #0071e3; --green: #248a3d; --red: #d70015; --orange: #c93400;
+  --radius-card: 24px; --radius-ctl: 999px;
+  --spring: cubic-bezier(.32,1.18,.38,1);
+  --shadow: 0 10px 30px rgba(27,27,27,.10);
+}
+body {
+  background:
+    radial-gradient(120% 60% at 85% -10%, rgba(90,200,250,.20), transparent 60%),
+    radial-gradient(100% 55% at -10% 0%, rgba(120,120,235,.14), transparent 55%),
+    var(--paper);
+  background-attachment: fixed;
+}
+.topbar { background: rgba(248,247,243,.66); border-bottom: none; }
+.island-pill {
+  background: rgba(255,255,255,.62); border: .5px solid rgba(255,255,255,.7);
+  box-shadow: 0 8px 24px rgba(27,27,27,.10), inset 0 1px 0 rgba(255,255,255,.85);
+}
+.glass {
+  background: var(--grouped);
+  backdrop-filter: blur(22px) saturate(170%); -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border: .5px solid rgba(255,255,255,.65);
+  box-shadow: 0 10px 30px rgba(27,27,27,.07), inset 0 1px 0 rgba(255,255,255,.8);
+}
+.card { padding: 18px; }
+.stage-empty { background: linear-gradient(160deg, #fdfcfa, #eef3f6); }
+.banner-degraded { background: rgba(255,159,10,.18); color: #7a3c00; }
+.banner strong { color: #c93400; }
+.p-dot { background: rgba(27,27,27,.16); border-color: #fff; }
+.progress::before { background: rgba(27,27,27,.10); }
+.btn {
+  color: var(--ink); background: var(--fill); font-weight: 500;
+  transition: opacity .16s ease-out, transform .42s var(--spring), background .16s ease-out;
+}
+.btn:active { opacity: .72; transform: scale(.975); }
+.btn-primary { background: var(--ink); color: #fff; }
+.btn-ghost { background: var(--fill); color: var(--ink); }
+.btn-danger-ghost { background: rgba(215,0,21,.09); color: var(--red); }
+.btn[aria-pressed="true"], .btn-ghost[aria-pressed="true"], .btn-follow[aria-pressed="true"] {
+  background: var(--ink); color: #fff;
+}
+.approval { background: rgba(255,255,255,.82); border-radius: 20px; box-shadow: 0 6px 20px rgba(27,27,27,.06); }
+.risk { background: var(--fill); }
+.risk-low { background: rgba(36,138,61,.12); } .risk-medium { background: rgba(255,159,10,.18); color:#b25000; }
+.risk-high { background: rgba(215,0,21,.10); }
+.approval-countdown { background: rgba(27,27,27,.10); }
+.btn-approve { background: var(--ink); color: #fff; border-radius: 999px; }
+.btn-deny { background: var(--fill); color: var(--red); border-radius: 999px; }
+.btn-approve.is-confirming { background: #b25000; }
+.status-ico { background: var(--fill); }
+.window-card { background: rgba(255,255,255,.82); border-radius: 20px; box-shadow: 0 6px 20px rgba(27,27,27,.05); }
+.window-thumb { background: linear-gradient(155deg, #e8edf1, #d7dee5); }
+.window-thumb::before { background: rgba(255,255,255,.55); }
+.window-dots i { background: rgba(27,27,27,.28); }
+.window-initials { color: rgba(27,27,27,.72); }
+.window-skeleton { background: rgba(255,255,255,.6); }
+.msg-me { background: var(--ink); }
+.msg-host { background: rgba(255,255,255,.85); }
+.composer-tools .btn[aria-pressed="true"] { background: rgba(215,0,21,.12); color: var(--red); }
+.vkeyboard { background: rgba(210,214,220,.55); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); border-radius: 20px; }
+.vk-key { background: #fff; color: var(--ink); box-shadow: 0 1px 0 rgba(27,27,27,.28); border-radius: 10px; }
+.vk-key:active { background: #e9ebee; }
+.vk-key.is-wide, .vk-mods .vk-key { background: #b9bfc8; }
+.vk-key.is-armed, .vk-mods .vk-key.is-armed { background: var(--ink); color: #fff; }
+.segmented { background: rgba(27,27,27,.07); border-radius: 999px; padding: 3px; }
+.segmented button { border-radius: 999px; transition: background .2s ease-out; }
+.segmented button[aria-pressed="true"] { background: #fff; box-shadow: 0 3px 10px rgba(27,27,27,.14); }
+.touchpad { background: rgba(255,255,255,.7); border: .5px solid rgba(255,255,255,.7); }
+.touchpad-dot { background: var(--ink); box-shadow: 0 6px 18px rgba(27,27,27,.3); }
+.switch { background: rgba(27,27,27,.16); transition: background .25s ease-out; }
+.switch-knob { transition: transform .42s var(--spring); }
+.switch[aria-checked="true"] { background: #34c759; }
+.check-row input { border-color: rgba(27,27,27,.3); }
+.check-row input:checked { background: var(--ink); border-color: var(--ink); }
+.tabbar {
+  background: rgba(255,255,255,.62); border: .5px solid rgba(255,255,255,.72);
+  box-shadow: 0 14px 36px rgba(27,27,27,.16), inset 0 1px 0 rgba(255,255,255,.9);
+  transition: transform .42s var(--spring);
+}
+.tabbar a { color: rgba(27,27,27,.52); transition: color .16s ease-out, background .16s ease-out; }
+.tabbar a.is-active { color: var(--ink); background: rgba(27,27,27,.07); }
+.toast {
+  background: rgba(27,27,27,.86); border: none; color: #fff;
+  box-shadow: 0 14px 36px rgba(27,27,27,.28);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .island-pill, .tabbar, .topbar { background-color: #fff; }
+}
