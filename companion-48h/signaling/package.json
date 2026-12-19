@@ -1,0 +1,1 @@
+{"description":"Zero-dependency QR pairing + WebRTC signaling + status relay for XIsland companion","engines":{"node":">=18"},"name":"x-island-signaling","private":true,"scripts":{"start":"node server.mjs","test":"node test/selftest.mjs"},"type":"module","version":"0.1.0"}

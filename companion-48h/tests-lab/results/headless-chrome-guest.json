@@ -1,0 +1,184 @@
+{
+  "mode": "local-werift-host",
+  "browser": "HeadlessChrome/160.0.8195.19",
+  "chromePath": "/home/hatch/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell",
+  "mediaSource": "ffmpeg testsrc2 320x240@15 (generated), 60 frames @15fps",
+  "checks": [
+    {
+      "id": "chrome",
+      "label": "headless Chrome launched (throwaway profile, muted)",
+      "status": "pass",
+      "detail": "HeadlessChrome/160.0.8195.19 via /home/hatch/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell"
+    },
+    {
+      "id": "ws",
+      "label": "guest joined signaling room (WebSocket open + welcome)",
+      "status": "pass",
+      "detail": "recv: welcome/, status/state, signal/sdp-offer, signal/ice-candidate, ack/"
+    },
+    {
+      "id": "hello",
+      "label": "host hello capability bit received",
+      "status": "pass",
+      "detail": "via datachannel, webrtc.enabled=true"
+    },
+    {
+      "id": "sdp-offer",
+      "label": "SDP offer shape valid (host offerer)",
+      "status": "pass",
+      "detail": "video direction=sendonly"
+    },
+    {
+      "id": "sdp-answer",
+      "label": "SDP answer shape valid + offer/answer pair consistent",
+      "status": "pass",
+      "detail": "video direction=recvonly, negotiated H264 pt=96"
+    },
+    {
+      "id": "trickle",
+      "label": "ICE trickle crossed the room both ways",
+      "status": "pass",
+      "detail": "guest sent udp/host×2; host sent tcp/host×2, udp/host×1"
+    },
+    {
+      "id": "zero-relay",
+      "label": "zero-relay: no relay candidates",
+      "status": "pass",
+      "detail": "candidate kinds: udp/host×3, tcp/host×2"
+    },
+    {
+      "id": "ice",
+      "label": "ICE connected in browser",
+      "status": "pass",
+      "detail": "iceConnectionState=connected"
+    },
+    {
+      "id": "dtls",
+      "label": "DTLS connected (connectionState + transport stats)",
+      "status": "pass",
+      "detail": "connectionState=connected, dtlsState=connected"
+    },
+    {
+      "id": "selected-pair",
+      "label": "selected candidate pair succeeded",
+      "status": "pass",
+      "detail": "tcp/prflx <-> tcp/host, rtt=5.0ms"
+    },
+    {
+      "id": "ontrack",
+      "label": "ontrack fired with a video track",
+      "status": "pass",
+      "detail": "{\"kind\":\"video\",\"muted\":true}"
+    },
+    {
+      "id": "datachannel",
+      "label": "DataChannel 'companion' open in browser",
+      "status": "pass",
+      "detail": "label=companion"
+    },
+    {
+      "id": "dc-hello",
+      "label": "guest hello envelope reached host over DataChannel",
+      "status": "pass",
+      "detail": "host app messages: hello"
+    },
+    {
+      "id": "host-validation",
+      "label": "host structurally validated browser SDP/candidates",
+      "status": "pass",
+      "detail": "no validation errors"
+    },
+    {
+      "id": "decode-size",
+      "label": "video element has decoded dimensions",
+      "status": "pass",
+      "detail": "320x240, readyState=4, paused=false"
+    },
+    {
+      "id": "decode-time",
+      "label": "video currentTime advances (real playback)",
+      "status": "pass",
+      "detail": "currentTime 0.00s -> 3.24s -> 6.34s (Δ6.34s)"
+    },
+    {
+      "id": "inbound-rtp",
+      "label": "getStats inbound-rtp framesDecoded grows (H264)",
+      "status": "pass",
+      "detail": "framesDecoded 0 -> 95, framesReceived=96, packets=214, bytes=156624, codec=video/H264 pt=96"
+    },
+    {
+      "id": "dc-ack",
+      "label": "XI frame envelope over DC -> v2 ack back to host",
+      "status": "pass",
+      "detail": "ack seq=42 via=datachannel"
+    },
+    {
+      "id": "page-errors",
+      "label": "no page errors during negotiation/media",
+      "status": "pass",
+      "detail": "none"
+    }
+  ],
+  "hostSent": {
+    "frames": 97,
+    "packets": 216
+  },
+  "finalState": {
+    "iceState": "connected",
+    "connectionState": "connected",
+    "signalingState": "stable",
+    "dcOpen": true,
+    "video": {
+      "currentTime": 6.335132,
+      "videoWidth": 320,
+      "videoHeight": 240,
+      "readyState": 4,
+      "paused": false
+    },
+    "stats": {
+      "codecs": [
+        "video/H264"
+      ],
+      "pair": {
+        "state": "succeeded",
+        "nominated": true,
+        "localProtocol": "tcp",
+        "localType": "prflx",
+        "remoteProtocol": "tcp",
+        "remoteType": "host",
+        "currentRoundTripTime": 0.005
+      },
+      "inbound": {
+        "framesDecoded": 95,
+        "framesReceived": 96,
+        "framesDropped": 0,
+        "packetsReceived": 214,
+        "bytesReceived": 156624,
+        "frameWidth": 320,
+        "frameHeight": 240,
+        "keyFramesDecoded": 7
+      },
+      "inboundCodec": "video/H264 pt=96",
+      "dtlsState": "connected"
+    },
+    "events": [
+      "ws-open",
+      "hello-in:webrtc.enabled=true",
+      "ontrack:video",
+      "answer-sent",
+      "ice-state:checking",
+      "connection-state:connecting",
+      "ice-end-of-candidates",
+      "ice-state:connected",
+      "connection-state:connected",
+      "dc-open:companion",
+      "dc-in:hello"
+    ]
+  },
+  "summary": {
+    "pass": 19,
+    "fail": 0,
+    "skip": 0,
+    "ok": true
+  }
+}

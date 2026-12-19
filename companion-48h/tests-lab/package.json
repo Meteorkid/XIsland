@@ -1,0 +1,23 @@
+{
+  "name": "xisland-companion-tests-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Connection-impairment + WebRTC negotiation simulation lab for the XIsland companion 48h sprint (clean-room; production code stays zero-dependency, werift is a lab-only devDependency)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "stress": "node scripts/stress-signaling.mjs && node scripts/stress-state.mjs",
+    "stress:signaling": "node scripts/stress-signaling.mjs",
+    "stress:state": "node scripts/stress-state.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:webrtc": "node --test test/webrtc-e2e.test.mjs",
+    "test:chrome": "node scripts/headless-chrome-guest.mjs",
+    "bench:latency": "node scripts/bench-stream-latency.mjs",
+    "bench:jpeg": "python3 scripts/bench-jpeg-decode.py"
+  },
+  "devDependencies": {
+    "werift": "0.29.4"
+  }
+}

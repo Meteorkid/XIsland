@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Sample Info.plist for wrapping the CLI binary in a .app bundle so TCC
+     grants (Screen Recording / Accessibility) attach to XIslandMacHost
+     itself instead of Terminal. See README "Packaging as an app". -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>XIslandMacHost</string>
+	<key>CFBundleDisplayName</key>
+	<string>XIsland Mac Host</string>
+	<key>CFBundleIdentifier</key>
+	<string>top.imagentx.xisland.machost</string>
+	<key>CFBundleExecutable</key>
+	<string>XIslandMacHost</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<!-- Menu-bar / background agent: no Dock icon, no main window. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>XIsland Mac Host serves captured window frames to your paired phone on the local network.</string>
+</dict>
+</plist>

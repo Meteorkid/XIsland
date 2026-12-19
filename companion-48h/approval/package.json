@@ -1,0 +1,18 @@
+{
+  "description": "XIsland companion approval status channel: structured approval events, signed decisions, WeChat push adapter, category muting, snapshot generator (clean-room, zero dependencies).",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "name": "@xisland/companion-approval",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/model.mjs && node --check src/signing.mjs && node --check src/mute.mjs && node --check src/snapshot.mjs && node --check src/wechat.mjs && node --check src/index.mjs && node --test \"test/*.test.mjs\"",
+    "demo": "node examples/demo.mjs",
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
