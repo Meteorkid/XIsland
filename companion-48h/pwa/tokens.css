@@ -17,7 +17,7 @@
   --fill-strong: rgba(27,27,27,.10);      /* 开关关态/进度轨 */
   --separator: rgba(27,27,27,.09);
   --blue: #0066cc; --green: #1d7a34; --red: #c8000f; --orange: #b23c00;
-  --red-strong: #680006; /* tint-red 上的拒绝/危险文字（v3.7 对比度修复） */
+  --red-strong: #560004; /* tint-red 上的拒绝/危险文字（v3.7 对比度修复） */
 
   /* 字阶（SF Pro / PingFang，行高落 4pt 基线网格） */
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
@@ -105,7 +105,7 @@
   --shadow-glass-float: 0 22px 52px rgba(38,64,120,.22), 0 6px 18px rgba(38,64,120,.14);
   --tint-blue: linear-gradient(160deg, rgba(0,82,190,.96), rgba(0,64,160,.94)); /* v3.7 加深：白字 AA */
   --tint-green: linear-gradient(160deg, rgba(18,110,48,.96), rgba(10,84,36,.94)); /* v3.7 加深：白字 AA */
-  --tint-red: linear-gradient(160deg, rgba(255,122,112,.54), rgba(250,98,90,.44)); /* v3.7 加强，与批准同组 */
+  --tint-red: linear-gradient(160deg, rgba(255,122,112,.70), rgba(250,98,90,.60)); /* v3.7 加强，与批准同组 */
   --clear-glass: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.32));
   --glass-hud: linear-gradient(160deg, rgba(255,255,255,.80), rgba(255,255,255,.62)); /* v3.7 HUD 悬浮材质 */
   /* v3.6 无极调节：--env-opacity 与玻璃三档由 glass.js 按 0–100

@@ -194,8 +194,8 @@ for (const v of [0, 50, 100]) {
   assert.ok(approve >= 4.5, `批准 ${v} 对比度 ${approve.toFixed(2)} < 4.5`);
   const rl = Glass.mapping(v, false).tintRed, rd = Glass.mapping(v, true).tintRed;
   const denyL = Math.min(...[...envL, ...cardL, [255,255,255]].flatMap((bg) => [
-    cratio([104,0,6], mix([255,122,112], rl.top, bg)),
-    cratio([104,0,6], mix([250,98,90], rl.bot, bg))]));
+    cratio([86,0,4], mix([255,122,112], rl.top, bg)),
+    cratio([86,0,4], mix([250,98,90], rl.bot, bg))]));
   const denyD = Math.min(...[...envD, ...cardD].flatMap((bg) => [
     cratio([255,200,190], mix([182,32,40], rd.top, bg)),
     cratio([255,200,190], mix([132,2,12], rd.bot, bg))]));
@@ -205,16 +205,16 @@ for (const v of [0, 50, 100]) {
 }
 // 锚点与 tokens 兜底同步（50 档）
 assert.deepEqual(Glass.mapping(50, false).tintGreen, { top: 0.96, bot: 0.94 });
-assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.42, bot: 0.32 });
-assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.66, bot: 0.56 });
-assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(255,122,112,.54)'));
-assert.ok(tokens.includes('--red-strong: #680006') && tokens.includes('--red-strong: #ffc8be'));
+assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.58, bot: 0.48 });
+assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.82, bot: 0.72 });
+assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(255,122,112,.70)'));
+assert.ok(tokens.includes('--red-strong: #560004') && tokens.includes('--red-strong: #ffc8be'));
 // risk 徽章文字对比（同口径 card composite）
 for (const [txt, tint, a] of [[[10,84,32],[48,199,89],.22],[[130,42,0],[255,159,10],.24],[[140,0,10],[255,105,97],.22]]) {
   const r = Math.min(...cardL.map((bg) => cratio(txt, mix(tint, a, bg))));
   assert.ok(r >= 4.5, `risk 浅对比度 ${r.toFixed(2)} < 4.5`);
 }
-for (const [txt, tint, a] of [[[120,240,150],[30,150,70],.30],[[255,200,120],[200,110,10],.30],[[255,190,180],[200,40,45],.32]]) {
+for (const [txt, tint, a] of [[[143,245,168],[12,76,36],.92],[[255,220,160],[110,52,0],.92],[[255,201,192],[132,18,28],.92]]) {
   const r = Math.min(...cardD.map((bg) => cratio(txt, mix(tint, a, bg))));
   assert.ok(r >= 4.5, `risk 深对比度 ${r.toFixed(2)} < 4.5`);
 }
@@ -238,4 +238,10 @@ assert.ok(v37.includes('linear-gradient(160deg, #16264a, #0d1830)'), '深色预�
 assert.ok(html.includes('name="mobile-web-app-capable"'), '须补 mobile-web-app-capable');
 assert.ok(html.includes('连续调节，不分档；双击恢复默认。') && app.includes('连续调节，不分档；双击恢复默认。'), 'fine-print 须缩短防孤字（HTML+app.js 同步）');
 assert.ok(v37.includes('text-wrap: balance'), 'fine-print 须 balance 断行');
+// 豆包 v3.7 复跑修复断言
+assert.ok(v37.includes('background: rgba(12,76,36,.92)'), '深色风险徽章须固定深底');
+assert.ok(/\.chip-window \{[^}]*text-overflow: ellipsis;/.test(v37), 'chipWindow 须省略号');
+assert.ok(v37.includes('rgba(40,52,78,.60)'), '深色修饰键须暗于字母键');
+for (const alias of ['--text:','--muted:','--faint:','--accent:','--stroke:','--glass-strong:','--yellow:'])
+  assert.ok(!styles.includes(alias), 'v2 别名死 token 残留 ' + alias);
 console.log('test-ui-tokens v3.7 回退修复断言通过');
