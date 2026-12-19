@@ -9,7 +9,7 @@
 - 未验证：真机 iPhone Safari、真手机扫码全链路、三场景 NAT 直连率、语音麦克风真人测试；原生端、Windows 被控端、Live Activity/Widgets、服务端 Web Push 未做。本版不宣称 Companion 完成或定版。
 - 试用与授权口径不变：7 天完整试用、¥12.9 买断、激活码最多 3 台；31 款客户端能力矩阵不变。
 
-详见 [2.5.0 更新说明](docs/releases/2.5.0.md)。DMG 产物与 SHA256 待 Mac 打包上传后补齐，补齐前不要发布本版 Release。
+详见 [2.5.0 更新说明](docs/releases/2.5.0.md)。DMG 与 manifest/sig 已在 Mac 打包并上传 Release，SHA256 已补入发行说明的 Checksums 节，`Casks/x-island.rb` 的 `version` 与 `sha256` 已同步为 2.5.0。
 
 ## v2.4.4 (2026-12-17)
 
