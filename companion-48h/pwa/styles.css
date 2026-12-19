@@ -892,7 +892,7 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
 .btn-approve, .btn-deny { min-height: var(--btn-h-lg); padding: 15px 20px; border-radius: 999px; line-height: 20px; }
 .btn-send { min-height: var(--btn-h-lg); padding: 15px 20px; }
 /* 状态胶囊 Medium 34 */
-.island-pill { min-height: var(--btn-h-md); padding: 7px 12px; }
+.island-pill { min-height: var(--btn-h-md); padding: 6px 12px; /* 6+20+6+边框2=34 */ }
 /* 分段控件 Large：轨 48、内衬 2、段间隔 4、段高 44、段半径 22 */
 .segmented { padding: 2px; gap: 4px; border-radius: 999px; }
 .segmented button { min-height: 44px; padding: 12px 16px; border-radius: 999px; line-height: 20px; }
@@ -927,3 +927,137 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
    舞台严格同心 24 − (内衬 12 + 边框 1) = 11 */
 .tabbar { padding: 3px; }
 .stage { border-radius: 11px; }
+
+/* ---------- v3.4 逐屏审计收敛（token 单一来源） ----------
+   基线实测（390/320/430/横屏 + 深色）抓到的问题逐项修：
+   状态胶囊 40≠34、搜索框 46、深色输入/开关底色不可见、320 宽
+   卡头按钮被挤两行、toast 多行成巨型胶囊遮操作、进度线深色消失。
+   数值全部引用 tokens.css，不再逐屏写死。 */
+
+/* 材质统一走 token */
+.glass { background: var(--glass-bg); border-color: var(--glass-border);
+  box-shadow: var(--shadow-card), var(--glass-spec); }
+.island-pill, .tabbar { background: var(--glass-float-bg); border-color: var(--glass-border);
+  box-shadow: var(--shadow-float), var(--glass-spec); }
+.approval, .window-card { box-shadow: var(--shadow-inner); }
+.chip, .zoom-controls { background: var(--hud-bg); }
+
+/* 行高漂移修复：控件内文字行高与档位对齐，高度回到实测值 */
+.island-pill { min-height: var(--btn-h-md); padding: 6px 12px; /* 6+20+6+边框2=34 */
+  font-size: 14px; line-height: 20px; }
+.search-field input, .field input { min-height: var(--hit-min); padding: 12px 14px;
+  line-height: 20px; background: var(--fill-2); }
+.composer textarea { line-height: var(--lh-callout); background: var(--fill-2); }
+.approval-answer input { background: var(--fill-2); line-height: 20px; }
+.tabbar a { line-height: 14px; }
+.chip { line-height: var(--lh-caption); }
+.btn { line-height: 20px; }
+
+/* 深色不可见修复：输入/开关/分段轨/复选框/进度线走 token */
+.switch { background: var(--fill-strong); }
+.segmented { background: var(--fill-2); }
+.check-row input { border-color: var(--label-3); }
+.progress::before { background: var(--fill-strong); }
+.p-dot { background: var(--fill-strong); border-color: var(--paper); }
+.progress li.is-done .p-dot { background: var(--green); }
+.progress li.is-active .p-dot { background: var(--orange); }
+.progress li.is-failed .p-dot { background: var(--red); }
+
+/* 卡头：标题不缩、元信息省略、按钮不被挤成两行（320 宽实测） */
+.card-head h2 { flex: none; }
+.card-head-note { flex: 1 1 auto; min-width: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.card-head .btn { flex: none; white-space: nowrap; }
+
+/* 顶栏小屏：标题降一档，胶囊不挤品牌 */
+@media (max-width: 360px) {
+  .brand img { width: 34px; height: 34px; }
+  .brand strong { font-size: 24px; line-height: 30px; }
+  .brand span { font-size: var(--fs-caption); line-height: var(--lh-caption); }
+  .island-pill { max-width: 44vw; }
+}
+
+/* 未配对英雄区：主/次按钮整行堆叠（Apple 大按钮惯例），左基线 */
+.stage-actions { flex-direction: column; align-items: stretch; max-width: 340px; }
+.stage-actions .btn { width: 100%; }
+.stage-glyph { width: 48px; height: 48px; }
+
+/* toast：多行不再是巨型胶囊；不挡点击；避开底栏 */
+.toast { width: max-content; max-width: min(92vw, 420px); border-radius: 20px;
+  padding: 12px 16px; pointer-events: none; text-wrap: balance; }
+
+/* 审批按钮文案不换行跳版；风险徽章行高对齐 */
+.btn-approve, .btn-deny { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.risk { line-height: var(--lh-caption); }
+.count-badge { line-height: var(--lh-footnote); font-variant-numeric: tabular-nums; }
+.tab-badge { font-variant-numeric: tabular-nums; }
+
+/* 焦点可见：全部可交互元素统一焦点环（键盘可达） */
+a:focus-visible, button:focus-visible, input:focus-visible,
+textarea:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+  outline: 3px solid var(--blue); outline-offset: 2px;
+}
+.switch:focus-visible, .tabbar a:focus-visible { outline-offset: 3px; }
+
+/* 横屏/平板窄段：内容收至可读宽，不再整屏拉长 */
+@media (min-width: 600px) and (max-width: 899px) {
+  .topbar, .layout, .footer { max-width: 680px; }
+}
+
+/* 滚动锚点避开吸顶栏；底栏避让已由 body padding 承担 */
+section[id], .stage { scroll-margin-top: 92px; }
+
+/* 动态数字等宽，状态切换不跳版 */
+.island-pill, .chip, .zoom-level, .progress-detail, .window-meta {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 减少透明度：全部玻璃面转实色 */
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .island-pill, .tabbar, .topbar, .approval, .window-card,
+  .vkeyboard, .touchpad, .chip, .zoom-controls {
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  .glass, .approval, .window-card, .vkeyboard, .touchpad { background: #fff; }
+  .island-pill, .tabbar, .topbar { background: #fff; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  .glass, .approval, .window-card, .vkeyboard, .touchpad,
+  .island-pill, .tabbar, .topbar { background: #23221f; }
+}
+
+/* 减少动效：关弹簧位移与呼吸动画（全局时长压制之外再去 transform） */
+@media (prefers-reduced-motion: reduce) {
+  .btn:active, .window-card:active, .tabbar a:active,
+  .tabbar a.is-active svg { transform: none; }
+  .dot-connecting, .progress li.is-active .p-dot, .window-skeleton { animation: none; }
+}
+
+/* v3.4 第二遍截图修正 */
+.stage-actions { width: 100%; }
+.stage-empty h1 { text-wrap: balance; }
+.approval::before { top: 14px; bottom: 14px; border-radius: 3px; }
+.topbar { background: rgba(248,247,243,.84); }
+@media (prefers-color-scheme: dark) { .topbar { background: rgba(20,19,17,.84); } }
+.touchpad { background: var(--fill-2); border: .5px solid var(--separator);
+  box-shadow: inset 0 1px 3px rgba(27,27,27,.05); }
+.touchpad-dot { width: 22px; height: 22px; margin: -11px 0 0 -11px; }
+.touchpad-card .card-head { flex-wrap: wrap; }
+.touchpad-card .card-head-note { flex-basis: 100%; text-align: left; order: 3;
+  white-space: normal; }
+.segmented button[aria-pressed="true"] { box-shadow: 0 2px 8px rgba(27,27,27,.10); }
+.push-row { padding: 12px 0; }
+.push-row + .push-row { border-top: .5px solid var(--separator); }
+.setting-block .pair-actions { margin-top: var(--sp-3); align-items: center; }
+.status-ico { border-radius: 9px; }
+.composer textarea { min-height: var(--btn-h-lg); }
+
+/* v3.4 审计修正：截断与跳版 */
+.approval h3 { min-width: 0; overflow-wrap: anywhere; }
+.attachment-meta strong { overflow-wrap: anywhere; }
+.progress-detail { min-height: var(--lh-footnote); }
+.segmented button { white-space: nowrap; }
+.window-skeleton { min-height: 168px; }
+.status-title, .status-detail { overflow-wrap: anywhere; }
+/* 窗口缩略图统一 16/10（覆盖 JS 内联真实宽高比，同排等高不跳版） */
+.window-thumb { aspect-ratio: 16/10 !important; }

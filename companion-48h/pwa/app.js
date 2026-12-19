@@ -159,6 +159,8 @@ function setStep(step, cls) {
   if (!li) return;
   li.classList.remove('is-active', 'is-done', 'is-failed');
   if (cls) li.classList.add(cls);
+  if (cls === 'is-active') li.setAttribute('aria-current', 'step');
+  else li.removeAttribute('aria-current');
   if (cls === 'is-active' && STEP_DETAIL[step]) setProgressDetail(STEP_DETAIL[step]);
 }
 const STEP_DETAIL = {
@@ -592,7 +594,9 @@ function renderWindows() {
     card.type = 'button';
     card.className = 'window-card'
       + (String(win.captureId) === String(S.selectedCaptureId) ? ' is-selected' : '');
-    card.setAttribute('aria-label', '查看窗口：' + win.appName + ' ' + win.title);
+    const selected = String(win.captureId) === String(S.selectedCaptureId);
+    card.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    card.setAttribute('aria-label', (selected ? '正在看：' : '查看窗口：') + win.appName + ' ' + win.title);
     const thumb = document.createElement('div');
     thumb.className = 'window-thumb';
     thumb.style.aspectRatio = String(win.aspect);
@@ -2476,7 +2480,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
     for (const a of links) {
       const on = a === byId.get(best);
       a.classList.toggle('is-active', on);
-      if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      if (on) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current');
     }
   }, { threshold: [0, .25, .5, .75] });
   for (const id of byId.keys()) { const el = document.getElementById(id); if (el) io.observe(el); }

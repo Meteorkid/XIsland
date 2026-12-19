@@ -17,6 +17,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -71,7 +72,7 @@
               <button class="zoom-btn" id="btnZoomIn" type="button" aria-label="放大画面">＋</button>
             </span>
           </div>
-          <div class="scan-overlay" id="scanOverlay" hidden>
+          <div class="scan-overlay" id="scanOverlay" hidden role="dialog" aria-modal="true" aria-label="扫码配对" aria-describedby="scanHint">
             <video id="scanVideo" playsinline muted></video>
             <div class="scan-frame" aria-hidden="true"></div>
             <p id="scanHint">把 Mac 上的配对二维码放进框里</p>
@@ -127,7 +128,7 @@
           <h2>虚拟触控板</h2>
           <span class="card-head-note">单指移动 · 轻点左键 · 双指轻点右键 · 双指滑动滚动</span>
         </div>
-        <div class="touchpad" id="touchpad" role="application" aria-label="触控板区域">
+        <div class="touchpad" id="touchpad" role="group" tabindex="0" aria-label="触控板区域" aria-describedby="touchpadHint">
           <span class="touchpad-dot" id="touchpadDot" aria-hidden="true"></span>
           <span class="touchpad-hint" id="touchpadHint">在这里滑动，Mac 光标跟着动</span>
         </div>
@@ -166,9 +167,9 @@
       <section class="glass card" aria-label="文字输入">
         <div class="card-head">
           <h2>发文字给 Mac</h2>
-          <button class="btn btn-ghost btn-small" id="btnToggleKeyboard" type="button" aria-expanded="false">虚拟键盘</button>
+          <button class="btn btn-ghost btn-small" id="btnToggleKeyboard" type="button" aria-expanded="false" aria-controls="vkeyboard">虚拟键盘</button>
         </div>
-        <div class="msg-log" id="msgLog" aria-live="polite"></div>
+        <div class="msg-log" id="msgLog" role="log" aria-live="polite" aria-label="消息记录"></div>
         <div class="vkeyboard" id="vkeyboard" hidden>
           <div class="vk-head">
             <div class="segmented" role="group" aria-label="虚拟键盘发送方式">
@@ -197,7 +198,7 @@
             <strong>虚拟触控板</strong>
             <span>默认关。打开后画面下方出现触控板，不用时关掉不占地方。</span>
           </div>
-          <button class="switch" id="setTouchpad" type="button" role="switch" aria-checked="false" aria-label="虚拟触控板"><span class="switch-knob"></span></button>
+          <button class="switch" id="setTouchpad" type="button" role="switch" aria-checked="false" aria-label="虚拟触控板" aria-controls="touchpadCard"><span class="switch-knob"></span></button>
         </div>
 
         <div class="setting-block">
@@ -273,10 +274,10 @@
   </footer>
 
   <nav class="tabbar" aria-label="页面导航">
-    <a href="#stage" data-tab="stage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6"/></svg><span>画面</span></a>
-    <a href="#windowsCard" data-tab="windows"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg><span>窗口</span></a>
-    <a href="#approvalCard" data-tab="approval"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/></svg><span>审批</span><span class="tab-badge" id="tabApprovalBadge" hidden>0</span></a>
-    <a href="#settingsCard" data-tab="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 12h3.5M12 12h8M4 17h11M19.5 17H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9.5" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg><span>设置</span></a>
+    <a href="#stage" data-tab="stage"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6"/></svg><span>画面</span></a>
+    <a href="#windowsCard" data-tab="windows"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg><span>窗口</span></a>
+    <a href="#approvalCard" data-tab="approval"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/></svg><span>审批</span><span class="tab-badge" id="tabApprovalBadge" hidden aria-hidden="true">0</span></a>
+    <a href="#settingsCard" data-tab="settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 12h3.5M12 12h8M4 17h11M19.5 17H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9.5" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg><span>设置</span></a>
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

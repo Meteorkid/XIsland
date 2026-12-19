@@ -1,0 +1,102 @@
+/* XIsland companion 设计令牌 — 单一来源（v3.4 收敛）
+   数值依据：Apple HIG（字阶/44pt 命中区/胶囊几何）、WWDC25 Liquid Glass
+   （同心圆角、悬浮层材质）、开源实测（按钮三档 50/34/28、开关 51×31、
+   底栏胶囊 62、Segmented Large 48/段 44）。见
+   proactivity/2026-12-18-sharkode/UI-v33按键数值比例调研.md。
+   逐屏样式只引用这里的 token，不再各自写死数值，避免 patch 漂移。
+   Clean-room 独立实现，未复制任何第三方代码/素材/品牌。 */
+:root {
+  /* 颜色与材质（浅色：暖纸底 + 墨色） */
+  --paper: #f8f7f3; --ink: #1b1b1b;
+  --bg: var(--paper);
+  --label: var(--ink);
+  --label-2: rgba(27,27,27,.72);          /* 纸底 ≈7.4:1 */
+  --label-3: rgba(27,27,27,.66);          /* 纸底 ≈5.6:1，过 WCAG AA */
+  --fill: rgba(27,27,27,.055);            /* 次级按钮填充 */
+  --fill-2: rgba(27,27,27,.045);          /* 输入/分段轨 */
+  --fill-strong: rgba(27,27,27,.10);      /* 开关关态/进度轨 */
+  --separator: rgba(27,27,27,.09);
+  --blue: #0066cc; --green: #1d7a34; --red: #c8000f; --orange: #b23c00;
+  --glass-bg: linear-gradient(165deg, rgba(255,255,255,.72), rgba(255,255,255,.48));
+  --glass-float-bg: linear-gradient(165deg, rgba(255,255,255,.70), rgba(255,255,255,.45));
+  --glass-border: rgba(255,255,255,.75);
+  --glass-spec: inset 0 1px 0 rgba(255,255,255,.95), inset 1px 0 0 rgba(255,255,255,.35),
+                inset -1px 0 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(27,27,27,.05);
+  --shadow-card: 0 12px 36px rgba(27,27,27,.08);
+  --shadow-float: 0 14px 38px rgba(27,27,27,.14);
+  --shadow-inner: 0 8px 24px rgba(27,27,27,.06), inset 0 1px 0 rgba(255,255,255,.9);
+  --hud-bg: rgba(27,27,27,.68);
+  --on-ink: #fff;                          /* 墨色面上的文字 */
+  --ink-surface: var(--ink);               /* 主按钮/选中面 */
+
+  /* 字阶（SF Pro / PingFang，行高落 4pt 基线网格） */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+          "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  --fs-title1: 28px; --lh-title1: 34px;
+  --fs-title3: 20px; --lh-title3: 25px;
+  --fs-headline: 17px; --lh-headline: 22px;
+  --fs-body: 17px; --lh-body: 24px;
+  --fs-callout: 16px; --lh-callout: 22px;
+  --fs-subhead: 15px; --lh-subhead: 20px;
+  --fs-footnote: 13px; --lh-footnote: 18px;
+  --fs-caption: 12px; --lh-caption: 16px;
+
+  /* 间距（4/8pt 网格） */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px;
+  --card-pad: 20px; --card-gap: 16px; --page-pad: 16px;
+
+  /* 圆角：胶囊半径 = 高/2；嵌套同心 inner = outer − padding */
+  --r-card: 24px; --r-inner: 16px; --r-stage: 11px; --r-field: 12px; --r-key: 8px;
+  --r-capsule: 999px;
+
+  /* 按钮三档（开源实测 iOS glass 尺寸） */
+  --btn-h-lg: 50px; --btn-h-md: 34px; --btn-h-sm: 28px;
+  --hit-min: 44px;                         /* HIG 最小命中区 */
+
+  /* 动效：弹簧低回弹 + 按压反馈 */
+  --spring: cubic-bezier(.32,1.18,.38,1);
+  --dur-press: .16s; --dur-spring: .42s; --dur-fade: .2s;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #141311; --ink: #f5f3ee;
+    --bg: var(--paper);
+    --label: var(--ink);
+    --label-2: rgba(245,243,238,.78);
+    --label-3: rgba(245,243,238,.68);
+    --fill: rgba(255,255,255,.08);
+    --fill-2: rgba(255,255,255,.06);
+    --fill-strong: rgba(255,255,255,.16);
+    --separator: rgba(255,255,255,.10);
+    --blue: #409cff; --green: #32d74b; --red: #ff6961; --orange: #ffa340;
+    --glass-bg: linear-gradient(165deg, rgba(255,255,255,.11), rgba(255,255,255,.05));
+    --glass-float-bg: linear-gradient(165deg, rgba(255,255,255,.14), rgba(255,255,255,.06));
+    --glass-border: rgba(255,255,255,.14);
+    --glass-spec: inset 0 1px 0 rgba(255,255,255,.20);
+    --shadow-card: 0 12px 36px rgba(0,0,0,.40);
+    --shadow-float: 0 14px 38px rgba(0,0,0,.50);
+    --shadow-inner: 0 8px 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14);
+    --hud-bg: rgba(20,19,17,.72);
+    --on-ink: #141311;
+    --ink-surface: #f5f3ee;
+  }
+}
+
+/* 高对比度：文字与描边加深、玻璃更不透明 */
+@media (prefers-contrast: more) {
+  :root {
+    --label-2: rgba(27,27,27,.88); --label-3: rgba(27,27,27,.80);
+    --separator: rgba(27,27,27,.28); --fill: rgba(27,27,27,.10); --fill-2: rgba(27,27,27,.08);
+    --glass-bg: rgba(255,255,255,.92); --glass-float-bg: rgba(255,255,255,.94);
+    --glass-border: rgba(27,27,27,.22);
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    --label-2: rgba(245,243,238,.94); --label-3: rgba(245,243,238,.86);
+    --separator: rgba(255,255,255,.34); --fill: rgba(255,255,255,.14); --fill-2: rgba(255,255,255,.11);
+    --glass-bg: rgba(38,37,34,.96); --glass-float-bg: rgba(42,41,38,.97);
+    --glass-border: rgba(255,255,255,.34);
+  }
+}
