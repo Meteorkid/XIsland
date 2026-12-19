@@ -57,6 +57,7 @@
     shadowFloat: [[0.12, 0.22, 0.30], [0.08, 0.14, 0.20]],
     label2: [0.84, 0.72, 0.72], label3: [0.78, 0.66, 0.66],
     labelRgb: '27,27,27', envOpacity: [1, 1, 0.68],
+    hud: { top: [0.66, 0.80, 0.92], bot: [0.52, 0.62, 0.78], rgb: '255,255,255' },
   };
   var DARK = {
     thin:    { top: [0.07, 0.16, 0.34], bot: [0.03, 0.08, 0.22] },
@@ -77,14 +78,18 @@
     shadowFloat: [[0.38, 0.55, 0.68], [0.26, 0.40, 0.52]],
     label2: [0.9, 0.82, 0.84], label3: [0.84, 0.72, 0.76],
     labelRgb: '245,243,238', envOpacity: [1, 1, 0.8],
+    hud: { top: [0.74, 0.82, 0.90], bot: [0.64, 0.72, 0.82], rgb: '14,24,46' },
   };
   var COMMON = {
     blurThin: [14, 22, 30], blur: [16, 26, 34], blurFloat: [18, 30, 38],
     sat: [150, 180, 205], satFloat: [155, 190, 210],
-    tintBlue:   { top: [0.78, 0.92, 0.98], bot: [0.72, 0.88, 0.96], rgbTop: '10,132,255', rgbBot: '0,102,204' },
-    tintGreen:  { top: [0.78, 0.92, 0.98], bot: [0.74, 0.90, 0.96], rgbTop: '48,199,89', rgbBot: '29,122,52' },
-    tintRedL:   { top: [0.18, 0.30, 0.44], bot: [0.12, 0.22, 0.34], rgbTop: '255,105,97', rgbBot: '200,0,15' },
-    tintRedD:   { top: [0.24, 0.38, 0.52], bot: [0.16, 0.28, 0.42], rgbTop: '255,105,97', rgbBot: '200,0,15' },
+    /* v3.7: tintBlue 加深色相+提高 alpha，白字滑杆三点/最差底均 ≥4.5（豆包 v3.6 低-1） */
+    tintBlue:   { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '0,82,190', rgbBot: '0,64,160' },
+    /* v3.7: tintGreen 加深色相+提高 alpha，白字滑杆三点/浅深/最差底均 ≥4.5 */
+    tintGreen:  { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '18,110,48', rgbBot: '10,84,36' },
+    /* v3.7: tintRed 显著加强与批准同组；文字改 --red-strong 保对比 */
+    tintRedL:   { top: [0.42, 0.54, 0.66], bot: [0.32, 0.44, 0.56], rgbTop: '255,122,112', rgbBot: '250,98,90' },
+    tintRedD:   { top: [0.46, 0.58, 0.70], bot: [0.36, 0.48, 0.60], rgbTop: '182,32,40', rgbBot: '132,2,12' },
   };
 
   /* 数值映射（测试与报告共用）：返回各档 alpha/blur/sat 等原始数值 */
@@ -104,7 +109,11 @@
       envOpacity: f(interp(v, P.envOpacity)),
       label2: f(interp(v, P.label2)), label3: f(interp(v, P.label3)),
       tintBlueTop: f(interp(v, COMMON.tintBlue.top)),
+      tintBlue: tier(COMMON.tintBlue),
+      tintGreen: tier(COMMON.tintGreen),
+      tintRed: tier(dark ? COMMON.tintRedD : COMMON.tintRedL),
       tintRedTop: f(interp(v, (dark ? COMMON.tintRedD : COMMON.tintRedL).top)),
+      hud: tier(P.hud),
     };
   }
 
@@ -130,19 +139,19 @@
     var v = clamp(value), dark = !!opts.dark, P = dark ? DARK : LIGHT;
     if (opts.reducedTransparency) {
       var solid = dark
-        ? { thin: '#131e35', regular: '#16203a', thick: '#1b2947', clear: '#182540',
+        ? { thin: '#131e35', regular: '#16203a', thick: '#1b2947', clear: '#182540', hud: '#1b2947',
             edge: 'rgba(255,255,255,.28)', soft: 'rgba(255,255,255,.18)' }
-        : { thin: '#eef3fa', regular: '#f4f7fb', thick: '#ffffff', clear: '#f8fafc',
+        : { thin: '#eef3fa', regular: '#f4f7fb', thick: '#ffffff', clear: '#f8fafc', hud: '#ffffff',
             edge: 'rgba(27,27,27,.18)', soft: 'rgba(27,27,27,.12)' };
       return base(solid, dark, P, v, 0, 100, dark ? 0.3 : 0.35);
     }
     if (opts.contrastMore) {
       var hc = dark
         ? { thin: 'rgba(24,32,52,.96)', regular: 'rgba(26,35,56,.97)',
-            thick: 'rgba(30,40,62,.98)', clear: 'rgba(26,35,56,.97)',
+            thick: 'rgba(30,40,62,.98)', clear: 'rgba(26,35,56,.97)', hud: 'rgba(18,28,52,.97)',
             edge: 'rgba(255,255,255,.48)', soft: 'rgba(255,255,255,.36)' }
         : { thin: 'rgba(255,255,255,.94)', regular: 'rgba(255,255,255,.96)',
-            thick: 'rgba(255,255,255,.98)', clear: 'rgba(255,255,255,.96)',
+            thick: 'rgba(255,255,255,.98)', clear: 'rgba(255,255,255,.96)', hud: 'rgba(255,255,255,.97)',
             edge: 'rgba(27,27,27,.34)', soft: 'rgba(27,27,27,.24)' };
       var t = base(hc, dark, P, v, 12, 140, 0.45);
       t['--label-2'] = rgba(P.labelRgb, dark ? 0.94 : 0.88);
@@ -158,6 +167,7 @@
       regular: grad(rgbTop, m.regular.top, rgbBot, m.regular.bot, P.scrimRgb, m.scrim),
       thick: grad(rgbTop, m.thick.top, rgbBot, m.thick.bot, P.scrimRgb, m.scrim),
       clear: grad(clearRgb, m.clear.top, clearRgb, m.clear.bot, P.scrimRgb, m.scrim),
+      hud: grad(P.hud.rgb, m.hud.top, P.hud.rgb, m.hud.bot, null, 0),
       edge: rgba('255,255,255', m.edge), soft: rgba('255,255,255', m.edgeSoft),
     };
     var out = base(g, dark, P, v, null, null, m.envOpacity);
@@ -175,7 +185,7 @@
     var spec = specular(P, v);
     var out = {
       '--glass-thin': g.thin, '--glass-regular': g.regular,
-      '--glass-thick': g.thick, '--clear-glass': g.clear,
+      '--glass-thick': g.thick, '--clear-glass': g.clear, '--glass-hud': g.hud,
       '--glass-edge': g.edge, '--glass-edge-soft': g.soft,
       '--glass-specular': spec,
       '--shadow-glass': shadow(P, v, false),
@@ -186,9 +196,6 @@
                            COMMON.tintGreen.rgbBot, interp(v, COMMON.tintGreen.bot), null, 0),
       '--tint-red': grad(red.rgbTop, interp(v, red.top), red.rgbBot, interp(v, red.bot), null, 0),
       '--env-opacity': String(envOpacity),
-      /* 旧变量名同步，避免逐屏漂移 */
-      '--glass-bg': g.regular, '--glass-float-bg': g.thick,
-      '--glass-border': g.soft, '--glass-spec': spec,
     };
     if (blur != null) {
       out['--glass-blur'] = blur + 'px';

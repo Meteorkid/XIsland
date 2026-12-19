@@ -93,7 +93,7 @@ assert.ok(hc['--glass-regular'].includes('.96'), 'contrast 须近实色');
 assert.ok(Glass.tokens(0, { dark: true, reducedTransparency: true })['--glass-thick'] === '#1b2947');
 // 首屏 boot + 持久化 + 跨标签同步接线
 assert.ok(html.indexOf('glass.js') < html.indexOf('tokens.css'), 'glass.js 须在样式表前首屏应用');
-assert.ok(sw.includes("'./glass.js'") && sw.includes('xisland-pwa-v7'), 'SW 须含 glass.js 并升版');
+assert.ok(sw.includes("'./glass.js'") && sw.includes('xisland-pwa-v8'), 'SW 须含 glass.js 并升版');
 assert.ok(app.includes("addEventListener('storage'") && app.includes('Glass.save'), '须持久化+跨标签同步');
 assert.ok(html.includes('step="any"') && html.includes('aria-valuetext'), '滑杆连续+aria 读数');
 assert.ok(styles.includes('.glass-slider') && styles.includes('var(--env-opacity'), '滑杆/环境层样式须在');
@@ -122,3 +122,120 @@ for (const v of [0, 50, 100]) {
   console.log(`glass 对比度 ${v}: 浅 ${worstL.toFixed(2)}:1 深 ${worstD.toFixed(2)}:1`);
 }
 console.log('test-ui-tokens v3.6 无极调节断言通过');
+
+// v3.7 豆包 v3.5 回退修复回归
+const glassSrc = readFileSync(new URL('./glass.js', import.meta.url), 'utf8');
+const v37 = styles.slice(styles.indexOf('v3.7 豆包'));
+assert.ok(v37.length > 1000, '缺 v3.7 修复层');
+// 2 几何 padding/border 口径（视觉高 = padding×2 + line-height + border×2）
+for (const rule of [
+  '.btn { min-height: var(--btn-h-lg); padding: 14px 20px',          // 14+20+14+2=50
+  '.btn-small, .stage-toolbar .btn {\n  min-height: var(--btn-h-md); padding: 6px 12px', // 6+20+6+2=34
+  'min-height: var(--btn-h-sm); padding: 4px 10px',                   // 4+18+4+2=28
+  '.btn-sm::after { content: ""; position: absolute; inset: -8px 0; }', // 命中 28+16=44
+  '.search-field input, .field input { min-height: var(--hit-min); padding: 11px 14px', // 11+20+11+2=44
+  '.segmented { padding: 1px;',                                       // 轨 1+1+44+1+1=48
+  'min-height: var(--hit-min); padding: 11px 16px',                   // 段 11+20+11+2=44
+  '.switch { width: 51px; height: 31px; }',
+  '.switch-knob { width: 27px; height: 27px; top: 1px; left: 1px; }',
+  'transform: translateX(20px)',
+  '.island-pill { min-height: var(--btn-h-md); padding: 6px 12px',    // 胶囊 34
+  '.tabbar { width: min(calc(100% - 32px), 420px); padding: 3px; }',  // 底栏 3+54+3+2=62
+  '.tabbar a {\n  flex: 1;',
+  '.approval-actions { max-width: 520px; }',
+]) assert.ok(v37.includes(rule), '缺 v3.7 几何规则: ' + rule);
+// btn-sm 实际使用（设置页恢复默认），且 --btn-h-sm 有消费点
+assert.ok(html.includes('btn btn-ghost btn-sm" id="btnGlassReset"'), '恢复默认须用 btn-sm');
+assert.ok(styles.includes('var(--btn-h-sm)'), '--btn-h-sm 须有消费点');
+// 3 risk 级联顺序：clear 规则之后 risk 只加边框，分级底色在其后
+const iStatus = v37.indexOf('.status-ico { background: var(--clear-glass)');
+const iRisk = v37.indexOf('.risk { background: transparent;');
+const iLow = v37.indexOf('.risk-low {'), iMed = v37.indexOf('.risk-medium {'), iHigh = v37.indexOf('.risk-high {');
+assert.ok(iStatus >= 0 && iRisk > iStatus && iLow > iRisk && iMed > iLow && iHigh > iMed,
+  'risk 级联顺序须 status-ico < risk < low/medium/high');
+assert.ok(!styles.includes('.status-ico, .risk { background: var(--clear-glass)'),
+  'v3.5 冲掉分级底色的合并规则须删除');
+// 5 topbar thick + float blur/sat + edge
+assert.ok(/\.topbar \{\n  background: var\(--glass-thick\);/.test(v37), 'topbar 须 thick');
+assert.ok(v37.includes('blur(var(--glass-blur-float)) saturate(var(--glass-sat-float))'), 'topbar 须 float blur/sat');
+// 6 死 token 无残留（名字拼接避免断言文本本身成为引用）
+const dead = ['glass-bg','glass-float-bg','hud-bg','shadow-inner','shadow-card',
+              'shadow-float','on-ink','ink-surface','glass-border'].map((n) => '--' + n);
+for (const src of [tokens, styles, glassSrc, app, html]) {
+  for (const d of dead) assert.ok(!src.includes(d), '死 token 残留 ' + d);
+  assert.ok(!/--glass-spec(?![a-z-])/.test(src), '死 token 残留 --glass-spec');
+}
+// 7 thumb tone：app.js hash 分配 + styles 6 tone
+assert.ok(app.includes('function thumbToneClass') && app.includes('thumb-tone-'), 'app.js 须分配 thumb tone');
+for (let i = 0; i < 6; i += 1) assert.ok(v37.includes('.thumb-tone-' + i + ' {'), '缺 thumb-tone-' + i);
+// 8 键盘分层
+assert.ok(v37.includes('.vk-key {\n  background: var(--glass-thick)'), '字母键须 thick 更亮');
+assert.ok(v37.includes('rgba(105,125,165,.58)'), '修饰键须蓝灰 fill');
+// 10 scrim 不挡点击
+assert.ok(/body::after \{[^}]*pointer-events: none;/.test(v37), '底栏 scrim 须不挡点击');
+// 11 hud token：tokens 兜底 + glass.js 映射 + chip/zoom 引用 + 无字面量覆盖
+assert.ok(tokens.includes('--glass-hud:'), 'tokens 须有 --glass-hud 兜底');
+assert.ok(glassSrc.includes("'--glass-hud': g.hud"), 'glass.js 须映射 --glass-hud');
+assert.ok(v37.includes('.chip, .zoom-controls {\n  background: var(--glass-hud)'), 'chip/zoom 须引用 hud token');
+assert.ok(!styles.includes('rgba(10,18,36,.58)'), '深色 chip 字面量须删除');
+assert.ok(Glass.tokens(50, { reducedTransparency: true })['--glass-hud'] === '#ffffff');
+assert.ok(Glass.tokens(50, { dark: true, reducedTransparency: true })['--glass-hud'] === '#1b2947');
+assert.ok(Glass.tokens(50, { contrastMore: true })['--glass-hud'].includes('.97'));
+// 1+4 对比度三点。口径：按钮渐变顶/底色 at 滑杆 0/50/100，composite over
+// 最差环境底 = {4 个 aurora env 色 over env-base、审批卡 thin 底 over env、
+// 浅色另加纯白}；批准白字、拒绝 --red-strong 字，均须 ≥4.5。
+const cardL = envL.map((e) => mix([255,255,255], 0.34, e));
+const cardD = envD.map((e) => mix([160,190,255], 0.08, mix([6,12,26], 0.10, e)));
+for (const v of [0, 50, 100]) {
+  const g = Glass.mapping(v, false).tintGreen;
+  const approve = Math.min(...[...envL, ...cardL, [255,255,255], ...envD].flatMap((bg) => [
+    cratio([255,255,255], mix([18,110,48], g.top, bg)),
+    cratio([255,255,255], mix([10,84,36], g.bot, bg))]));
+  assert.ok(approve >= 4.5, `批准 ${v} 对比度 ${approve.toFixed(2)} < 4.5`);
+  const rl = Glass.mapping(v, false).tintRed, rd = Glass.mapping(v, true).tintRed;
+  const denyL = Math.min(...[...envL, ...cardL, [255,255,255]].flatMap((bg) => [
+    cratio([104,0,6], mix([255,122,112], rl.top, bg)),
+    cratio([104,0,6], mix([250,98,90], rl.bot, bg))]));
+  const denyD = Math.min(...[...envD, ...cardD].flatMap((bg) => [
+    cratio([255,200,190], mix([182,32,40], rd.top, bg)),
+    cratio([255,200,190], mix([132,2,12], rd.bot, bg))]));
+  assert.ok(denyL >= 4.5, `拒绝浅 ${v} 对比度 ${denyL.toFixed(2)} < 4.5`);
+  assert.ok(denyD >= 4.5, `拒绝深 ${v} 对比度 ${denyD.toFixed(2)} < 4.5`);
+  console.log(`v3.7 对比度 ${v}: 批准 ${approve.toFixed(2)}:1 拒绝浅 ${denyL.toFixed(2)}:1 拒绝深 ${denyD.toFixed(2)}:1`);
+}
+// 锚点与 tokens 兜底同步（50 档）
+assert.deepEqual(Glass.mapping(50, false).tintGreen, { top: 0.96, bot: 0.94 });
+assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.42, bot: 0.32 });
+assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.66, bot: 0.56 });
+assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(255,122,112,.54)'));
+assert.ok(tokens.includes('--red-strong: #680006') && tokens.includes('--red-strong: #ffc8be'));
+// risk 徽章文字对比（同口径 card composite）
+for (const [txt, tint, a] of [[[10,84,32],[48,199,89],.22],[[130,42,0],[255,159,10],.24],[[140,0,10],[255,105,97],.22]]) {
+  const r = Math.min(...cardL.map((bg) => cratio(txt, mix(tint, a, bg))));
+  assert.ok(r >= 4.5, `risk 浅对比度 ${r.toFixed(2)} < 4.5`);
+}
+for (const [txt, tint, a] of [[[120,240,150],[30,150,70],.30],[[255,200,120],[200,110,10],.30],[[255,190,180],[200,40,45],.32]]) {
+  const r = Math.min(...cardD.map((bg) => cratio(txt, mix(tint, a, bg))));
+  assert.ok(r >= 4.5, `risk 深对比度 ${r.toFixed(2)} < 4.5`);
+}
+// hud 最差底：浅色墨字 over 纯黑画面、深色白字 over 纯白画面，滑杆三点 bot 档
+for (const v of [0, 50, 100]) {
+  const hl = Glass.mapping(v, false).hud, hd = Glass.mapping(v, true).hud;
+  assert.ok(cratio([27,27,27], mix([255,255,255], hl.bot, [0,0,0])) >= 4.5, `hud 浅 ${v} 对比不足`);
+  assert.ok(cratio([245,243,238], mix([14,24,46], hd.bot, [255,255,255])) >= 4.5, `hud 深 ${v} 对比不足`);
+}
+// v3.6 豆包问题合并：tint-blue 白字三点、深色预览底、meta、fine-print
+for (const v of [0, 50, 100]) {
+  const b = Glass.mapping(v, false).tintBlue;
+  const blue = Math.min(...[...envL, ...cardL, [255,255,255], ...envD].flatMap((bg) => [
+    cratio([255,255,255], mix([0,82,190], b.top, bg)),
+    cratio([255,255,255], mix([0,64,160], b.bot, bg))]));
+  assert.ok(blue >= 4.5, `tint-blue ${v} 对比度 ${blue.toFixed(2)} < 4.5`);
+  console.log(`v3.7 tint-blue ${v}: ${blue.toFixed(2)}:1`);
+}
+assert.ok(tokens.includes('rgba(0,82,190,.96)'), 'tokens tint-blue 兜底须同步');
+assert.ok(v37.includes('linear-gradient(160deg, #16264a, #0d1830)'), '深色预览底须跟主题');
+assert.ok(html.includes('name="mobile-web-app-capable"'), '须补 mobile-web-app-capable');
+assert.ok(html.includes('连续调节，不分档；双击恢复默认。') && app.includes('连续调节，不分档；双击恢复默认。'), 'fine-print 须缩短防孤字（HTML+app.js 同步）');
+assert.ok(v37.includes('text-wrap: balance'), 'fine-print 须 balance 断行');
+console.log('test-ui-tokens v3.7 回退修复断言通过');

@@ -10,6 +10,7 @@
   <!-- 本页存有签名私钥/guestToken（localStorage），CSP 把脚本面收死：
        只跑同源脚本，连接面放行 ws/wss/http/https 信令，图片只许同源/blob/data 帧。 -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws: wss: http: https:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="apple-mobile-web-app-title" content="XIsland">
@@ -227,8 +228,8 @@
             </span>
           </div>
           <div class="glass-slider-foot">
-            <p class="fine-print" id="glassTintNote">无极调节，不分档；双击滑杆恢复默认。</p>
-            <button class="btn btn-ghost btn-small" id="btnGlassReset" type="button">恢复默认</button>
+            <p class="fine-print" id="glassTintNote">连续调节，不分档；双击恢复默认。</p>
+            <button class="btn btn-ghost btn-sm" id="btnGlassReset" type="button">恢复默认</button>
           </div>
         </div>
 

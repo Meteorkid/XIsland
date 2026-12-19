@@ -713,8 +713,6 @@ body {
   --label-2: rgba(27,27,27,.72);   /* 对纸底 ≈ 7.4:1 */
   --label-3: rgba(27,27,27,.66);   /* 对纸底 ≈ 5.6:1，过 WCAG AA 正文 */
   --blue: #0066cc; --green: #1d7a34; --red: #c8000f; --orange: #b23c00;
-  --glass-spec: inset 0 1px 0 rgba(255,255,255,.95), inset 1px 0 0 rgba(255,255,255,.35),
-                inset -1px 0 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(27,27,27,.05);
 }
 body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; }
 
@@ -787,12 +785,10 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
   background: linear-gradient(165deg, rgba(255,255,255,.72), rgba(255,255,255,.48));
   backdrop-filter: blur(26px) saturate(190%); -webkit-backdrop-filter: blur(26px) saturate(190%);
   border: .5px solid rgba(255,255,255,.75);
-  box-shadow: 0 12px 36px rgba(27,27,27,.08), var(--glass-spec);
 }
 .island-pill, .tabbar {
   background: linear-gradient(165deg, rgba(255,255,255,.7), rgba(255,255,255,.45));
   backdrop-filter: blur(28px) saturate(200%); -webkit-backdrop-filter: blur(28px) saturate(200%);
-  box-shadow: 0 14px 38px rgba(27,27,27,.14), var(--glass-spec);
 }
 .chip, .zoom-controls {
   background: rgba(27,27,27,.44);
@@ -934,13 +930,7 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
    卡头按钮被挤两行、toast 多行成巨型胶囊遮操作、进度线深色消失。
    数值全部引用 tokens.css，不再逐屏写死。 */
 
-/* 材质统一走 token */
-.glass { background: var(--glass-bg); border-color: var(--glass-border);
-  box-shadow: var(--shadow-card), var(--glass-spec); }
-.island-pill, .tabbar { background: var(--glass-float-bg); border-color: var(--glass-border);
-  box-shadow: var(--shadow-float), var(--glass-spec); }
-.approval, .window-card { box-shadow: var(--shadow-inner); }
-.chip, .zoom-controls { background: var(--hud-bg); }
+/* 材质统一走 token（v3.7 删除 v3.4 失效材质规则，现行见 v3.5/v3.7） */
 
 /* 行高漂移修复：控件内文字行高与档位对齐，高度回到实测值 */
 .island-pill { min-height: var(--btn-h-md); padding: 6px 12px; /* 6+20+6+边框2=34 */
@@ -1197,7 +1187,7 @@ body { background: var(--env-base); }
 .switch-knob { background: linear-gradient(160deg, #fff, rgba(255,255,255,.82));
   box-shadow: 0 3px 10px rgba(38,64,120,.30), inset 0 1px 0 #fff; }
 .switch[aria-checked="true"] { background: var(--tint-green); }
-.status-ico, .risk { background: var(--clear-glass); border: 1px solid var(--glass-edge-soft); }
+.status-ico { background: var(--clear-glass); border: 1px solid var(--glass-edge-soft); } /* v3.7: risk 分级底色见文末，不再合并冲掉 */
 .tabbar a { color: var(--label-2); }
 .tabbar a.is-active {
   color: var(--label); background: var(--clear-glass);
@@ -1238,10 +1228,6 @@ body { background: var(--env-base); }
 /* v3.5 截图自检修正：空舞台不再压成灰块，透出环境色 */
 .stage { background: linear-gradient(150deg, var(--env-a), var(--env-b) 55%, var(--env-c)); }
 .stage-empty { background: var(--glass-thin); border-radius: 11px; }
-@media (prefers-color-scheme: dark) {
-  .chip, .zoom-controls { background: rgba(10,18,36,.58); color: #fff; }
-  .zoom-btn { color: #fff; }
-}
 
 /* ---------- v3.6 液态玻璃无极调节（外观设置） ----------
    学 Apple Settings > Appearance > Liquid Glass 滑杆：左清透右浓郁、
@@ -1366,3 +1352,177 @@ body { background: var(--env-base); }
 @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
   .glass-preview-card, .glass-preview-capsule { background: #1b2947; }
 }
+
+/* ---------- v3.7 豆包 v3.5 回退修复 ----------
+   几何口径：border-box 下视觉高 = padding-block×2 + line-height + border×2。
+   v3.5 给控件加 1px border 却未扣 padding，内容高已等于 min-height，
+   于是三档系统性 +2（50→52、34→36、44→46）。本节逐个扣回 1px×2，
+   视觉高精确回到主 50 / 次 34 / 小 28 / 搜索 44 / 分段轨 48 段 44 /
+   状态胶囊 34 / 底栏 62 / switch 51×31。左对齐、胶囊半径=高/2、
+   同心圆角、液态玻璃、无极滑杆、触控板默认关整卡不出现均保留。
+   Clean-room 独立实现，未复制任何第三方代码/素材。 */
+
+/* 1+4 对比度：tint-green 加深、tint-red 加强（tokens/glass.js 同步），
+   拒绝/危险/录音文字改 --red-strong；预览「批准」与开关开态同步 tint-green */
+.btn-deny, .btn-danger-ghost { color: var(--red-strong); }
+.composer-tools .btn[aria-pressed="true"] { color: var(--red-strong); }
+.glass-preview-btn { background: var(--tint-green); }
+.switch[aria-checked="true"] { background: var(--tint-green); }
+
+/* 2 几何：主按钮 50（14+20+14+2） */
+.btn { min-height: var(--btn-h-lg); padding: 14px 20px; line-height: 20px; }
+.btn-approve, .btn-deny, .btn-answer { min-height: var(--btn-h-lg); padding: 14px 20px; line-height: 20px; }
+.btn-send { min-height: var(--btn-h-lg); padding: 14px 22px; line-height: 20px; }
+.approval-answer input { min-height: var(--btn-h-lg); padding: 0 18px; line-height: 20px; }
+.composer textarea { padding: 11px 16px; } /* rows=2: 11+44+11+2=68，border 已计入 */
+.attachment-meta .field select { height: var(--hit-min); min-height: var(--hit-min); padding: 10px; line-height: 20px; }
+/* 次按钮 34（6+20+6+2），命中外扩到 44 */
+.btn-small, .stage-toolbar .btn {
+  min-height: var(--btn-h-md); padding: 6px 12px; line-height: 20px;
+}
+.btn-small::after, .stage-toolbar .btn::after { inset: -5px 0; }
+/* 小按钮 28（4+18+4+2），::after 命中外扩到 44；用于设置页「恢复默认」 */
+.btn-sm {
+  position: relative; min-height: var(--btn-h-sm); padding: 4px 10px;
+  font-size: var(--fs-footnote); line-height: var(--lh-footnote); border-radius: var(--r-capsule);
+}
+.btn-sm::after { content: ""; position: absolute; inset: -8px 0; }
+/* 搜索/表单 44（11+20+11+2） */
+.search-field input, .field input { min-height: var(--hit-min); padding: 11px 14px; line-height: 20px; }
+/* 分段：轨 48 = border1 + padding1 + 段44 + padding1 + border1（同心：24−2=22=44/2）；
+   段统一 1px 透明边框，选中态只换边框色不跳版 */
+.segmented { padding: 1px; gap: 4px; }
+.segmented button {
+  min-height: var(--hit-min); padding: 11px 16px; line-height: 20px;
+  border: 1px solid transparent;
+}
+.segmented button[aria-pressed="true"] { border-color: var(--glass-edge); }
+/* 状态胶囊 34（6+20+6+2） */
+.island-pill { min-height: var(--btn-h-md); padding: 6px 12px; line-height: 20px; }
+/* 开关 51×31、钮 27、行程 20：钮偏移按 border-box 内缩 1px 对称；命中高 45 */
+.switch { width: 51px; height: 31px; }
+.switch-knob { width: 27px; height: 27px; top: 1px; left: 1px; }
+.switch[aria-checked="true"] .switch-knob { transform: translateX(20px); }
+.switch::after { inset: -7px -4px; }
+/* 预览胶囊/按钮 34（6+20+6+2） */
+.glass-preview-capsule, .glass-preview-btn {
+  min-height: var(--btn-h-md); padding: 6px 14px; line-height: 20px;
+}
+.glass-preview-btn { padding-inline: 18px; }
+
+/* 3 风险徽章级联：status-ico 保留 clear；risk 只加边框，
+   分级底色在其后恢复（修复 v3.5 同规则冲掉分级底色） */
+.status-ico { background: var(--clear-glass); border: 1px solid var(--glass-edge-soft); }
+.risk { background: transparent; border: 1px solid var(--glass-edge-soft); }
+.risk-low { color: #0a5420; background: rgba(48,199,89,.22); }
+.risk-medium { color: #822a00; background: rgba(255,159,10,.24); }
+.risk-high { color: #8c000a; background: rgba(255,105,97,.22); }
+@media (prefers-color-scheme: dark) {
+  .risk-low { color: #78f096; background: rgba(30,150,70,.30); }
+  .risk-medium { color: #ffc878; background: rgba(200,110,10,.30); }
+  .risk-high { color: #ffbeb4; background: rgba(200,40,45,.32); }
+}
+
+/* 5 顶栏悬浮层改 thick（悬浮层比内容卡更厚），吸顶不透底 */
+.topbar {
+  background: var(--glass-thick);
+  backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  -webkit-backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-glass-float), var(--glass-specular);
+}
+
+/* 7 窗口缩略图确定性 tone（app.js 按 appName+title hash 分配），
+   6 种和谐色相/角度，首字母白字可辨；真实截图覆盖后无影响 */
+.window-thumb[class*="thumb-tone-"] { border: 1px solid var(--glass-edge-soft); }
+.window-thumb.thumb-tone-0 { background: linear-gradient(150deg, #3a6fd8, #7a5fd0); }
+.window-thumb.thumb-tone-1 { background: linear-gradient(135deg, #0f8a7a, #35b58a); }
+.window-thumb.thumb-tone-2 { background: linear-gradient(160deg, #c94f6d, #d97a2b); }
+.window-thumb.thumb-tone-3 { background: linear-gradient(120deg, #2b5f7a, #2ba3b8); }
+.window-thumb.thumb-tone-4 { background: linear-gradient(145deg, #6d3a8a, #b04a7a); }
+.window-thumb.thumb-tone-5 { background: linear-gradient(155deg, #5a7a2b, #8aa83a); }
+.window-thumb[class*="thumb-tone-"]::before { background: rgba(0,0,0,.18); }
+.window-thumb[class*="thumb-tone-"] .window-initials { color: rgba(255,255,255,.96); }
+.window-thumb[class*="thumb-tone-"] .window-dots i { background: rgba(255,255,255,.85); }
+
+/* 8 虚拟键盘：底加深一档 tinted，字母键更亮 thick，修饰/宽键蓝灰 fill；
+   键高 44、圆角 8 不变 */
+.vkeyboard {
+  background: linear-gradient(160deg, rgba(120,140,175,.40), rgba(90,110,150,.32));
+  border: 1px solid var(--glass-edge-soft);
+}
+.vk-key {
+  background: var(--glass-thick); color: var(--label);
+  border: 1px solid var(--glass-edge);
+  box-shadow: 0 2px 6px rgba(38,64,120,.20), inset 0 1px 0 rgba(255,255,255,.95);
+}
+.vk-key.is-wide, .vk-mods .vk-key {
+  background: linear-gradient(160deg, rgba(105,125,165,.58), rgba(85,105,145,.50));
+  color: var(--label);
+}
+.vk-key.is-armed, .vk-mods .vk-key.is-armed { background: var(--tint-blue); color: #fff; }
+@media (prefers-color-scheme: dark) {
+  .vkeyboard { background: linear-gradient(160deg, rgba(30,45,75,.62), rgba(20,32,56,.55)); }
+  .vk-key { box-shadow: 0 2px 6px rgba(0,0,0,.40), inset 0 1px 0 rgba(255,255,255,.35); }
+  .vk-key.is-wide, .vk-mods .vk-key {
+    background: linear-gradient(160deg, rgba(120,150,200,.34), rgba(95,125,175,.28));
+  }
+}
+
+/* 9 横屏审批双按钮不拉满：max-width 520 左对齐，窄屏整行 */
+.approval-actions { max-width: 520px; }
+
+/* 10 底栏加宽托底：宽 min(100%−32, 420)，链接 flex:1，总高仍 62
+   （padding3 + 丸54 + padding3 + border2）；底部环境色渐隐 scrim
+   只托底不挡点击（pointer-events:none） */
+.tabbar { width: min(calc(100% - 32px), 420px); padding: 3px; }
+.tabbar a {
+  flex: 1; min-width: 0; min-height: 54px; padding: 6px 8px;
+  border: 1px solid transparent;
+}
+.tabbar a.is-active { border-color: var(--glass-edge-soft); }
+body::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: 112px;
+  z-index: 24; pointer-events: none;
+  background: linear-gradient(180deg, transparent, var(--env-base) 82%);
+  opacity: .55;
+}
+@media (min-width: 900px) { body::after { display: none; } }
+
+/* 11 HUD 统一 --glass-hud token（tokens 兜底 + glass.js 随滑杆映射）；
+   chip/zoom 胶囊高统一 34，zoom 钮 28（同心 17−3=14）命中外扩 44 */
+.chip, .zoom-controls {
+  background: var(--glass-hud); color: var(--label);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat-float));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat-float));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+}
+.chip { min-height: var(--btn-h-md); padding: 8px 12px; line-height: 16px;
+  display: inline-flex; align-items: center; flex: none; }
+.chip-window { flex: 0 1 auto; min-width: 0; } /* 窗口名可截断，路径 chip 不截断 */
+.zoom-controls { padding: 2px; }
+.zoom-btn { min-width: 34px; min-height: 28px; color: var(--label); }
+.zoom-btn::after { inset: -8px -5px; }
+@media (prefers-reduced-transparency: reduce) {
+  .chip, .zoom-controls { background: #ffffff; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  .chip, .zoom-controls { background: #1b2947; }
+}
+
+/* v3.6 豆包问题合并修复：深色预览底跟主题走（原写死浅色极光底 +
+   深色亮 tint 造成近白字压浅底 1.36–2.97:1）；深色改深海军极光，
+   预览卡 regular 玻璃 composite 后标题/副标/胶囊三点均可读 */
+@media (prefers-color-scheme: dark) {
+  .glass-preview {
+    background:
+      radial-gradient(80% 90% at 88% 0%, rgba(120,90,220,.50), transparent 62%),
+      radial-gradient(75% 85% at 0% 8%, rgba(40,110,220,.55), transparent 60%),
+      radial-gradient(80% 90% at 100% 100%, rgba(30,170,160,.45), transparent 62%),
+      radial-gradient(75% 85% at 4% 100%, rgba(200,120,80,.40), transparent 60%),
+      linear-gradient(160deg, #16264a, #0d1830);
+  }
+}
+/* fine-print 孤字换行（390 宽）：文案缩短 + balance 均衡断行 */
+.glass-slider-foot .fine-print { text-wrap: balance; }

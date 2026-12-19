@@ -567,6 +567,14 @@ function updateWindowChip() {
   els.chipWindow.hidden = !win;
   if (win) els.chipWindow.textContent = win.appName + ' · ' + win.title;
 }
+/* 缩略图占位 tone：按 appName+title 确定性 hash 分 6 种（v3.7），
+   同一窗口每次同色、四卡不雷同；真实截图覆盖后无影响 */
+function thumbToneClass(win) {
+  const s = String(win.appName || '') + '\n' + String(win.title || '');
+  let h = 0;
+  for (let i = 0; i < s.length; i += 1) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  return 'thumb-tone-' + (h % 6);
+}
 function renderWindows() {
   const list = filterWindows(S.windows, els.windowSearch.value);
   els.windowsNote.textContent = S.windows.length
@@ -600,7 +608,7 @@ function renderWindows() {
     card.setAttribute('aria-pressed', selected ? 'true' : 'false');
     card.setAttribute('aria-label', (selected ? '正在看：' : '查看窗口：') + win.appName + ' ' + win.title);
     const thumb = document.createElement('div');
-    thumb.className = 'window-thumb';
+    thumb.className = 'window-thumb ' + thumbToneClass(win);
     thumb.style.aspectRatio = String(win.aspect);
     const dots = document.createElement('span');
     dots.className = 'window-dots';
@@ -2290,7 +2298,7 @@ function applyTouchpadSetting() {
       ? '系统已开启「减少透明度」，玻璃按无障碍设置显示为实色，滑杆暂不生效。'
       : opts.contrastMore
         ? '系统已开启「增加对比度」，玻璃按无障碍设置加深，滑杆暂不生效。'
-        : '无极调节，不分档；双击滑杆恢复默认。';
+        : '连续调节，不分档；双击恢复默认。';
   };
   if (Glass && els.glassTint) {
     syncGlassUI();

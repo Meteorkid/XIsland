@@ -17,17 +17,7 @@
   --fill-strong: rgba(27,27,27,.10);      /* 开关关态/进度轨 */
   --separator: rgba(27,27,27,.09);
   --blue: #0066cc; --green: #1d7a34; --red: #c8000f; --orange: #b23c00;
-  --glass-bg: linear-gradient(165deg, rgba(255,255,255,.72), rgba(255,255,255,.48));
-  --glass-float-bg: linear-gradient(165deg, rgba(255,255,255,.70), rgba(255,255,255,.45));
-  --glass-border: rgba(255,255,255,.75);
-  --glass-spec: inset 0 1px 0 rgba(255,255,255,.95), inset 1px 0 0 rgba(255,255,255,.35),
-                inset -1px 0 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(27,27,27,.05);
-  --shadow-card: 0 12px 36px rgba(27,27,27,.08);
-  --shadow-float: 0 14px 38px rgba(27,27,27,.14);
-  --shadow-inner: 0 8px 24px rgba(27,27,27,.06), inset 0 1px 0 rgba(255,255,255,.9);
-  --hud-bg: rgba(27,27,27,.68);
-  --on-ink: #fff;                          /* 墨色面上的文字 */
-  --ink-surface: var(--ink);               /* 主按钮/选中面 */
+  --red-strong: #680006; /* tint-red 上的拒绝/危险文字（v3.7 对比度修复） */
 
   /* 字阶（SF Pro / PingFang，行高落 4pt 基线网格） */
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
@@ -70,16 +60,7 @@
     --fill-strong: rgba(255,255,255,.16);
     --separator: rgba(255,255,255,.10);
     --blue: #409cff; --green: #32d74b; --red: #ff6961; --orange: #ffa340;
-    --glass-bg: linear-gradient(165deg, rgba(255,255,255,.11), rgba(255,255,255,.05));
-    --glass-float-bg: linear-gradient(165deg, rgba(255,255,255,.14), rgba(255,255,255,.06));
-    --glass-border: rgba(255,255,255,.14);
-    --glass-spec: inset 0 1px 0 rgba(255,255,255,.20);
-    --shadow-card: 0 12px 36px rgba(0,0,0,.40);
-    --shadow-float: 0 14px 38px rgba(0,0,0,.50);
-    --shadow-inner: 0 8px 24px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14);
-    --hud-bg: rgba(20,19,17,.72);
-    --on-ink: #141311;
-    --ink-surface: #f5f3ee;
+    --red-strong: #ffc8be;
   }
 }
 
@@ -88,16 +69,12 @@
   :root {
     --label-2: rgba(27,27,27,.88); --label-3: rgba(27,27,27,.80);
     --separator: rgba(27,27,27,.28); --fill: rgba(27,27,27,.10); --fill-2: rgba(27,27,27,.08);
-    --glass-bg: rgba(255,255,255,.92); --glass-float-bg: rgba(255,255,255,.94);
-    --glass-border: rgba(27,27,27,.22);
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
     --label-2: rgba(245,243,238,.94); --label-3: rgba(245,243,238,.86);
     --separator: rgba(255,255,255,.34); --fill: rgba(255,255,255,.14); --fill-2: rgba(255,255,255,.11);
-    --glass-bg: rgba(38,37,34,.96); --glass-float-bg: rgba(42,41,38,.97);
-    --glass-border: rgba(255,255,255,.34);
   }
 }
 
@@ -126,10 +103,11 @@
                     inset 0 -1px 0 rgba(255,255,255,.45);
   --shadow-glass: 0 18px 44px rgba(38,64,120,.16), 0 4px 14px rgba(38,64,120,.10);
   --shadow-glass-float: 0 22px 52px rgba(38,64,120,.22), 0 6px 18px rgba(38,64,120,.14);
-  --tint-blue: linear-gradient(160deg, rgba(10,132,255,.92), rgba(0,102,204,.88));
-  --tint-green: linear-gradient(160deg, rgba(48,199,89,.92), rgba(29,122,52,.90));
-  --tint-red: linear-gradient(160deg, rgba(255,105,97,.30), rgba(200,0,15,.22));
+  --tint-blue: linear-gradient(160deg, rgba(0,82,190,.96), rgba(0,64,160,.94)); /* v3.7 加深：白字 AA */
+  --tint-green: linear-gradient(160deg, rgba(18,110,48,.96), rgba(10,84,36,.94)); /* v3.7 加深：白字 AA */
+  --tint-red: linear-gradient(160deg, rgba(255,122,112,.54), rgba(250,98,90,.44)); /* v3.7 加强，与批准同组 */
   --clear-glass: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.32));
+  --glass-hud: linear-gradient(160deg, rgba(255,255,255,.80), rgba(255,255,255,.62)); /* v3.7 HUD 悬浮材质 */
   /* v3.6 无极调节：--env-opacity 与玻璃三档由 glass.js 按 0–100
      连续映射写入 <html> 内联变量（50 = 上面 v3.5 值）；此处为无 JS 兜底 */
   --env-opacity: 1;
@@ -155,7 +133,8 @@
     --shadow-glass: 0 18px 44px rgba(0,0,0,.45), 0 4px 14px rgba(0,0,0,.35);
     --shadow-glass-float: 0 22px 52px rgba(0,0,0,.55), 0 6px 18px rgba(0,0,0,.40);
     --clear-glass: linear-gradient(160deg, rgba(255,255,255,.20), rgba(255,255,255,.10));
-    --tint-red: linear-gradient(160deg, rgba(255,105,97,.38), rgba(200,0,15,.28));
+    --glass-hud: linear-gradient(160deg, rgba(14,24,46,.82), rgba(14,24,46,.72));
+    --tint-red: linear-gradient(160deg, rgba(182,32,40,.58), rgba(132,2,12,.48));
   }
 }
 /* 高对比度：玻璃趋实色，环境层弱化（无障碍优先） */
@@ -164,6 +143,7 @@
     --env-a: rgba(64,156,255,.18); --env-b: rgba(150,120,255,.14);
     --env-c: rgba(64,220,205,.12); --env-d: rgba(255,183,140,.12);
     --glass-thin: rgba(255,255,255,.94); --glass-regular: rgba(255,255,255,.96);
+    --glass-hud: rgba(255,255,255,.97);
     --glass-thick: rgba(255,255,255,.98); --clear-glass: rgba(255,255,255,.96);
     --glass-edge: rgba(27,27,27,.30);
   }
@@ -171,6 +151,7 @@
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root {
     --glass-thin: rgba(24,32,52,.96); --glass-regular: rgba(26,35,56,.97);
+    --glass-hud: rgba(18,28,52,.97);
     --glass-thick: rgba(30,40,62,.98); --clear-glass: rgba(26,35,56,.97);
     --glass-edge: rgba(255,255,255,.40);
   }
