@@ -43,3 +43,17 @@ const ratio = (lum(paper) + 0.05) / (lum(mixed) + 0.05);
 assert.ok(ratio >= 4.5, `label-3 对比度 ${ratio.toFixed(2)} < 4.5`);
 
 console.log('test-ui-tokens 全部通过（label-3 对比度 ' + ratio.toFixed(2) + ':1）');
+
+// v3.5 Liquid Glass 回归：环境层 + 玻璃三档 + tinted/clear + 无障碍回退
+for (const t of ['--env-a:', '--env-b:', '--env-c:', '--env-d:',
+                 '--glass-thin:', '--glass-regular:', '--glass-thick:',
+                 '--glass-blur: 26px', '--glass-sat: 180%',
+                 '--tint-blue:', '--tint-green:', '--clear-glass:']) {
+  assert.ok(tokens.includes(t), '缺 v3.5 材质 token ' + t);
+}
+assert.ok(styles.includes('.ambient {'), '缺 aurora 环境层');
+assert.ok(styles.includes('background: var(--glass-regular)'), '内容卡须 regular 玻璃');
+assert.ok(styles.includes('background: var(--glass-thick)'), '悬浮层须 thick 玻璃');
+assert.ok(styles.includes('background: var(--tint-blue)'), '主按钮须 tinted glass');
+assert.ok(styles.includes('prefers-reduced-transparency: reduce'), '缺减少透明度回退');
+console.log('test-ui-tokens v3.5 Liquid Glass 断言通过');

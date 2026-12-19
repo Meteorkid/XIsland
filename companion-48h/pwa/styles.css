@@ -1061,3 +1061,184 @@ section[id], .stage { scroll-margin-top: 92px; }
 .status-title, .status-detail { overflow-wrap: anywhere; }
 /* 窗口缩略图统一 16/10（覆盖 JS 内联真实宽高比，同排等高不跳版） */
 .window-thumb { aspect-ratio: 16/10 !important; }
+
+/* ---------- v3.5 Liquid Glass（Meteorkid 反馈：要液态玻璃，不要简约白） ----------
+   环境 aurora 层 < 内容玻璃卡(regular) < 悬浮层(thick)；内嵌元素 thin/clear。
+   全部引用 tokens.css 材质令牌；几何/字阶/左对齐沿用 v3.2–v3.4 定版。 */
+body { background: var(--env-base); }
+.ambient {
+  display: block; position: fixed; inset: 0; z-index: 0; overflow: hidden;
+  pointer-events: none;
+  background:
+    radial-gradient(90% 55% at 88% -8%, var(--env-b), transparent 62%),
+    radial-gradient(85% 50% at -12% 4%, var(--env-a), transparent 60%),
+    radial-gradient(80% 48% at 105% 52%, var(--env-c), transparent 62%),
+    radial-gradient(85% 52% at -8% 96%, var(--env-d), transparent 62%),
+    linear-gradient(175deg, var(--env-base), var(--env-base));
+}
+.ambient .orb { position: absolute; border-radius: 50%; filter: blur(46px); }
+.orb-a { width: 340px; height: 340px; left: -110px; top: 6%; background: var(--env-a); }
+.orb-b { width: 300px; height: 300px; right: -100px; top: 34%; background: var(--env-b); }
+.orb-c { width: 320px; height: 320px; left: -60px; bottom: -90px; background: var(--env-c); }
+@media (prefers-reduced-motion: reduce) { .ambient .orb { filter: blur(46px); } }
+
+/* 内容玻璃卡：regular，真半透明 + 折射亮边 */
+.glass {
+  background: var(--glass-regular);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+}
+/* 悬浮层：thick，更厚更亮 */
+.island-pill, .tabbar, .toast {
+  background: var(--glass-thick);
+  backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  -webkit-backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-glass-float), var(--glass-specular);
+  color: var(--label);
+}
+.topbar {
+  background: var(--glass-thin);
+  backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-edge-soft); border-radius: 999px;
+  padding-inline: 16px; box-shadow: var(--shadow-glass), var(--glass-specular);
+}
+.chip, .zoom-controls {
+  background: var(--glass-thick); color: var(--label);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat-float));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat-float));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+}
+.zoom-btn { color: var(--label); }
+.zoom-btn:active { background: var(--fill-strong); }
+
+/* 内嵌玻璃：审批/窗口卡/键盘/触控板/舞台空态 */
+.approval, .window-card, .msg-host, .window-skeleton {
+  background: var(--glass-thin);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+}
+.stage-empty {
+  background: var(--glass-thin);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+}
+.vkeyboard, .touchpad {
+  background: var(--glass-thin);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: var(--glass-specular);
+}
+.vk-key {
+  background: var(--clear-glass); color: var(--label);
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: 0 2px 6px rgba(38,64,120,.14), inset 0 1px 0 rgba(255,255,255,.8);
+}
+.vk-key.is-wide, .vk-mods .vk-key { background: var(--fill-strong); }
+.vk-key.is-armed, .vk-mods .vk-key.is-armed { background: var(--tint-blue); color: #fff; }
+.window-thumb {
+  background: linear-gradient(150deg, var(--env-a), var(--env-b) 55%, var(--env-c));
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.75), inset 0 -14px 24px -14px rgba(255,255,255,.6);
+}
+.window-thumb::before { background: rgba(255,255,255,.38); }
+.window-initials { color: rgba(255,255,255,.95); text-shadow: 0 1px 8px rgba(20,40,90,.35); }
+.window-dots i { background: rgba(255,255,255,.85); }
+
+/* 按钮：主 tinted glass，次 clear glass */
+.btn {
+  background: var(--clear-glass); color: var(--label);
+  border: 1px solid var(--glass-edge-soft);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  box-shadow: 0 6px 18px rgba(38,64,120,.14), var(--glass-specular);
+}
+.btn-primary { background: var(--tint-blue); color: #fff; border-color: rgba(255,255,255,.45); }
+.btn-ghost { background: var(--clear-glass); color: var(--label); }
+.btn-danger-ghost { background: var(--tint-red); color: var(--red); }
+.btn[aria-pressed="true"], .btn-ghost[aria-pressed="true"], .btn-follow[aria-pressed="true"] {
+  background: var(--tint-blue); color: #fff;
+}
+.composer-tools .btn[aria-pressed="true"] { background: var(--tint-red); color: var(--red); }
+.btn-approve { background: var(--tint-green); color: #fff; border-color: rgba(255,255,255,.45); }
+.btn-deny { background: var(--tint-red); color: var(--red); }
+.btn-approve.is-confirming { background: linear-gradient(160deg, rgba(255,159,10,.95), rgba(178,60,0,.92)); color: #fff; }
+.msg-me { background: var(--tint-blue); color: #fff; }
+
+/* 输入/搜索/分段/开关轨道：clear glass */
+.search-field input, .field input, .composer textarea, .approval-answer input,
+.attachment-meta .field select {
+  background: var(--clear-glass); color: var(--label);
+  border: 1px solid var(--glass-edge-soft);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.7), inset 0 2px 6px rgba(38,64,120,.08);
+}
+.segmented {
+  background: var(--glass-thin); border: 1px solid var(--glass-edge-soft);
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  box-shadow: var(--glass-specular);
+}
+.segmented button[aria-pressed="true"] {
+  background: var(--glass-thick); color: var(--label);
+  border: 1px solid var(--glass-edge);
+  box-shadow: 0 4px 12px rgba(38,64,120,.18), inset 0 1px 0 rgba(255,255,255,.95);
+}
+.switch { background: var(--fill-strong); border: 1px solid var(--glass-edge-soft);
+  box-shadow: inset 0 2px 6px rgba(38,64,120,.18); }
+.switch-knob { background: linear-gradient(160deg, #fff, rgba(255,255,255,.82));
+  box-shadow: 0 3px 10px rgba(38,64,120,.30), inset 0 1px 0 #fff; }
+.switch[aria-checked="true"] { background: var(--tint-green); }
+.status-ico, .risk { background: var(--clear-glass); border: 1px solid var(--glass-edge-soft); }
+.tabbar a { color: var(--label-2); }
+.tabbar a.is-active {
+  color: var(--label); background: var(--clear-glass);
+  border: 1px solid var(--glass-edge-soft);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 4px 12px rgba(38,64,120,.14);
+}
+.progress::before { background: var(--fill-strong); }
+.p-dot { border-color: rgba(255,255,255,.85); box-shadow: 0 1px 4px rgba(38,64,120,.25); }
+.banner-degraded {
+  background: linear-gradient(160deg, rgba(255,183,90,.42), rgba(255,159,10,.28));
+  border: 1px solid rgba(255,255,255,.55); color: #6b3400;
+  backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-sat));
+}
+@media (prefers-color-scheme: dark) {
+  .banner-degraded { color: #ffd9a0; }
+  .vk-key { box-shadow: 0 2px 6px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.35); }
+  .btn { box-shadow: 0 6px 18px rgba(0,0,0,.35), var(--glass-specular); }
+  .segmented button[aria-pressed="true"] { box-shadow: 0 4px 12px rgba(0,0,0,.4), inset 0 1px 0 rgba(255,255,255,.5); }
+  .window-initials { text-shadow: 0 1px 8px rgba(0,0,0,.5); }
+}
+
+/* 减少透明度：环境层保留但玻璃转实色（无障碍优先） */
+@media (prefers-reduced-transparency: reduce) {
+  .glass, .approval, .window-card, .vkeyboard, .touchpad, .stage-empty,
+  .island-pill, .tabbar, .topbar, .toast, .chip, .zoom-controls,
+  .btn, .segmented, .search-field input, .field input, .composer textarea {
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  .glass, .approval, .window-card, .vkeyboard, .touchpad, .stage-empty { background: #f4f7fb; }
+  .island-pill, .tabbar, .topbar, .toast, .chip, .zoom-controls { background: #ffffff; }
+  .ambient { opacity: .35; }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  .glass, .approval, .window-card, .vkeyboard, .touchpad, .stage-empty { background: #16203a; }
+  .island-pill, .tabbar, .topbar, .toast, .chip, .zoom-controls { background: #1b2947; }
+}
+/* v3.5 截图自检修正：空舞台不再压成灰块，透出环境色 */
+.stage { background: linear-gradient(150deg, var(--env-a), var(--env-b) 55%, var(--env-c)); }
+.stage-empty { background: var(--glass-thin); border-radius: 11px; }
+@media (prefers-color-scheme: dark) {
+  .chip, .zoom-controls { background: rgba(10,18,36,.58); color: #fff; }
+  .zoom-btn { color: #fff; }
+}
