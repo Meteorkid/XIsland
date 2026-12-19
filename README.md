@@ -68,7 +68,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.3 release notes](docs/releases/2.4.3.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
+The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.4.4 release notes](docs/releases/2.4.4.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
 
 | Agent | Target integration route | Current status |
 |---|---|---|
