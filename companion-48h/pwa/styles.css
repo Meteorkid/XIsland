@@ -1242,3 +1242,127 @@ body { background: var(--env-base); }
   .chip, .zoom-controls { background: rgba(10,18,36,.58); color: #fff; }
   .zoom-btn { color: #fff; }
 }
+
+/* ---------- v3.6 液态玻璃无极调节（外观设置） ----------
+   学 Apple Settings > Appearance > Liquid Glass 滑杆：左清透右浓郁、
+   连续无分档；材质数值由 glass.js 单一映射写入 CSS 变量，
+   这里只引用变量。Reduce Transparency / Increase Contrast 优先。 */
+.ambient { opacity: var(--env-opacity, 1); }
+@media (prefers-reduced-transparency: reduce) { .ambient { opacity: .35; } }
+
+.appearance-block { text-align: left; }
+.glass-preview {
+  margin-top: var(--sp-3); border-radius: var(--r-inner); overflow: hidden;
+  padding: var(--sp-4);
+  background:
+    radial-gradient(80% 90% at 88% 0%, rgba(150,120,255,.75), transparent 62%),
+    radial-gradient(75% 85% at 0% 8%, rgba(64,156,255,.75), transparent 60%),
+    radial-gradient(80% 90% at 100% 100%, rgba(64,220,205,.65), transparent 62%),
+    radial-gradient(75% 85% at 4% 100%, rgba(255,183,140,.70), transparent 60%),
+    linear-gradient(160deg, #dbe7f7, #e9eef6);
+  border: 1px solid var(--glass-edge-soft);
+}
+.glass-preview-card {
+  background: var(--glass-regular);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-sat));
+  border: 1px solid var(--glass-edge-soft); border-radius: var(--r-inner);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+  padding: var(--sp-4); text-align: left; color: var(--label);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.glass-preview-card strong { font-size: var(--fs-headline); line-height: var(--lh-headline); }
+.glass-preview-card > span { font-size: var(--fs-subhead); line-height: var(--lh-subhead); color: var(--label-2); }
+.glass-preview-row { display: flex; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
+.glass-preview-capsule {
+  display: inline-flex; align-items: center; gap: 6px; min-height: var(--btn-h-md);
+  padding-inline: 14px; border-radius: var(--r-capsule);
+  background: var(--glass-thick); color: var(--label);
+  backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  -webkit-backdrop-filter: blur(var(--glass-blur-float)) saturate(var(--glass-sat-float));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-glass), var(--glass-specular);
+  font-size: var(--fs-subhead); font-weight: 600;
+}
+.glass-preview-btn {
+  display: inline-flex; align-items: center; min-height: var(--btn-h-md);
+  padding-inline: 18px; border-radius: var(--r-capsule);
+  background: var(--tint-blue); color: #fff;
+  border: 1px solid rgba(255,255,255,.45);
+  box-shadow: 0 6px 18px rgba(38,64,120,.20), var(--glass-specular);
+  font-size: var(--fs-subhead); font-weight: 600;
+}
+.glass-slider-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  margin-top: var(--sp-4); text-align: left;
+}
+.glass-slider-head label { font-size: var(--fs-body); line-height: var(--lh-body); font-weight: 600; }
+.glass-slider-head output {
+  font-size: var(--fs-body); line-height: var(--lh-body); color: var(--label-2);
+  font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right;
+}
+.glass-slider-row { display: flex; align-items: center; gap: var(--sp-3); }
+.glass-end {
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+  font-size: var(--fs-footnote); line-height: var(--lh-footnote); color: var(--label-2);
+}
+.glass-end svg { width: 16px; height: 16px; }
+.glass-slider {
+  --glass-fill: 50%;
+  flex: 1; min-width: 0; height: var(--hit-min); margin: 0;
+  -webkit-appearance: none; appearance: none; background: transparent; cursor: pointer;
+}
+.glass-slider::-webkit-slider-runnable-track {
+  height: 6px; border-radius: var(--r-capsule);
+  background: linear-gradient(90deg, var(--blue) var(--glass-fill), var(--fill-strong) var(--glass-fill));
+  box-shadow: inset 0 1px 2px rgba(38,64,120,.22), inset 0 -1px 0 rgba(255,255,255,.55);
+}
+.glass-slider::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 28px; height: 28px; margin-top: -11px; border-radius: 50%;
+  background: linear-gradient(160deg, rgba(255,255,255,.96), rgba(255,255,255,.62));
+  border: 1px solid var(--glass-edge);
+  box-shadow: 0 4px 14px rgba(38,64,120,.30), inset 0 1px 0 #fff,
+              inset 0 -6px 10px -6px rgba(120,170,255,.55);
+  transition: transform var(--dur-spring) var(--spring), box-shadow var(--dur-press) ease;
+}
+.glass-slider:active::-webkit-slider-thumb {
+  transform: scale(1.18);
+  box-shadow: 0 8px 22px rgba(38,64,120,.38), inset 0 1px 0 #fff,
+              inset 0 -8px 12px -6px rgba(120,170,255,.75);
+}
+.glass-slider::-moz-range-track {
+  height: 6px; border-radius: var(--r-capsule); background: var(--fill-strong);
+  box-shadow: inset 0 1px 2px rgba(38,64,120,.22);
+}
+.glass-slider::-moz-range-progress {
+  height: 6px; border-radius: var(--r-capsule); background: var(--blue);
+}
+.glass-slider::-moz-range-thumb {
+  width: 27px; height: 27px; border-radius: 50%;
+  background: linear-gradient(160deg, rgba(255,255,255,.96), rgba(255,255,255,.62));
+  border: 1px solid var(--glass-edge);
+  box-shadow: 0 4px 14px rgba(38,64,120,.30), inset 0 1px 0 #fff;
+  transition: transform var(--dur-spring) var(--spring);
+}
+.glass-slider:active::-moz-range-thumb { transform: scale(1.18); }
+.glass-slider:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; border-radius: var(--r-capsule); }
+.glass-slider:disabled { opacity: .45; cursor: not-allowed; }
+.glass-slider-foot {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3);
+}
+.glass-slider-foot .fine-print { text-align: left; margin: 0; flex: 1; min-width: 0; }
+.glass-slider-foot .btn { flex: none; white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) {
+  .glass-slider::-webkit-slider-thumb, .glass-slider::-moz-range-thumb { transition: none; }
+  .glass-slider:active::-webkit-slider-thumb,
+  .glass-slider:active::-moz-range-thumb { transform: none; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass-preview-card, .glass-preview-capsule {
+    backdrop-filter: none; -webkit-backdrop-filter: none; background: #ffffff;
+  }
+}
+@media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
+  .glass-preview-card, .glass-preview-capsule { background: #1b2947; }
+}

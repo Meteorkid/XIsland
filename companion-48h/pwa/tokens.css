@@ -130,6 +130,10 @@
   --tint-green: linear-gradient(160deg, rgba(48,199,89,.92), rgba(29,122,52,.90));
   --tint-red: linear-gradient(160deg, rgba(255,105,97,.30), rgba(200,0,15,.22));
   --clear-glass: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.32));
+  /* v3.6 无极调节：--env-opacity 与玻璃三档由 glass.js 按 0–100
+     连续映射写入 <html> 内联变量（50 = 上面 v3.5 值）；此处为无 JS 兜底 */
+  --env-opacity: 1;
+  --slider-thumb: 28px; --slider-track: 6px;
 }
 @media (prefers-color-scheme: dark) {
   :root {

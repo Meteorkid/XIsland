@@ -17,6 +17,8 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <!-- 玻璃透明度首屏应用（防闪烁）：经典脚本在样式表前同步执行 -->
+  <script src="./glass.js"></script>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -192,6 +194,43 @@
       <!-- 设置 -->
       <section class="glass card" id="settingsCard" aria-label="设置">
         <div class="card-head"><h2>设置</h2></div>
+
+        <div class="setting-block appearance-block">
+          <div class="setting-text">
+            <strong>外观 · 液态玻璃</strong>
+            <span>拖动调节玻璃透明度，左清透、右浓郁，全界面实时变化。</span>
+          </div>
+          <div class="glass-preview" aria-hidden="true">
+            <div class="glass-preview-card">
+              <strong>预览</strong>
+              <span>玻璃卡片与按钮</span>
+              <div class="glass-preview-row">
+                <span class="glass-preview-capsule"><i class="dot dot-live"></i>已连接</span>
+                <span class="glass-preview-btn">批准</span>
+              </div>
+            </div>
+          </div>
+          <div class="glass-slider-head">
+            <label for="glassTint">透明度</label>
+            <output id="glassTintValue" for="glassTint">50%</output>
+          </div>
+          <div class="glass-slider-row">
+            <span class="glass-end">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/></svg>
+              清透
+            </span>
+            <input class="glass-slider" id="glassTint" type="range" min="0" max="100" step="any" value="50"
+                   aria-label="液态玻璃透明度" aria-valuetext="50%">
+            <span class="glass-end">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="8"/></svg>
+              浓郁
+            </span>
+          </div>
+          <div class="glass-slider-foot">
+            <p class="fine-print" id="glassTintNote">无极调节，不分档；双击滑杆恢复默认。</p>
+            <button class="btn btn-ghost btn-small" id="btnGlassReset" type="button">恢复默认</button>
+          </div>
+        </div>
 
         <div class="setting-row">
           <div class="setting-text">

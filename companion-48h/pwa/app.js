@@ -54,6 +54,8 @@ const els = {
   setTouchpad: $('setTouchpad'), setHaptics: $('setHaptics'),
   qualitySeg: $('qualitySeg'), qualityHint: $('qualityHint'),
   pushMuteRows: $('pushMuteRows'), btnNotifyPerm: $('btnNotifyPerm'), notifyState: $('notifyState'),
+  glassTint: $('glassTint'), glassTintValue: $('glassTintValue'),
+  glassTintNote: $('glassTintNote'), btnGlassReset: $('btnGlassReset'),
   tabApprovalBadge: $('tabApprovalBadge'),
 };
 
@@ -2269,6 +2271,60 @@ function applyTouchpadSetting() {
 
 /* ---------- 设置页构建 ---------- */
 (function buildSettings() {
+  /* 外观 · 液态玻璃无极调节（v3.6）：单一 0–100 值连续映射，
+     glass.js 已在首屏绘制前应用；这里负责滑杆同步/持久化/跨标签。 */
+  const Glass = window.XIslandGlass;
+  let glassValue = Glass ? Glass.read() : 50;
+  const syncGlassUI = (applyVars = true) => {
+    if (!Glass) return;
+    const { opts } = applyVars ? Glass.apply(glassValue) : { opts: Glass.mediaOpts() };
+    const pct = Math.round(glassValue);
+    els.glassTint.value = String(glassValue);
+    els.glassTint.style.setProperty('--glass-fill', glassValue + '%');
+    els.glassTint.setAttribute('aria-valuetext', pct + '%');
+    els.glassTintValue.textContent = pct + '%';
+    const blocked = opts.reducedTransparency || opts.contrastMore;
+    els.glassTint.disabled = blocked;
+    els.btnGlassReset.disabled = blocked;
+    els.glassTintNote.textContent = opts.reducedTransparency
+      ? '系统已开启「减少透明度」，玻璃按无障碍设置显示为实色，滑杆暂不生效。'
+      : opts.contrastMore
+        ? '系统已开启「增加对比度」，玻璃按无障碍设置加深，滑杆暂不生效。'
+        : '无极调节，不分档；双击滑杆恢复默认。';
+  };
+  if (Glass && els.glassTint) {
+    syncGlassUI();
+    els.glassTint.addEventListener('input', () => {
+      glassValue = Glass.clamp(parseFloat(els.glassTint.value));
+      Glass.apply(glassValue);
+      Glass.save(glassValue);
+      const pct = Math.round(glassValue);
+      els.glassTint.style.setProperty('--glass-fill', glassValue + '%');
+      els.glassTint.setAttribute('aria-valuetext', pct + '%');
+      els.glassTintValue.textContent = pct + '%';
+    });
+    const resetGlass = () => {
+      glassValue = Glass.DEFAULT;
+      Glass.save(glassValue);
+      syncGlassUI();
+      buzz(20);
+      toast('液态玻璃已恢复默认');
+    };
+    els.btnGlassReset.addEventListener('click', resetGlass);
+    els.glassTint.addEventListener('dblclick', resetGlass);
+    window.addEventListener('storage', (e) => {
+      if (e.key !== Glass.KEY) return;
+      glassValue = Glass.clamp(e.newValue);
+      syncGlassUI();
+    });
+    for (const q of ['(prefers-color-scheme: dark)',
+                     '(prefers-reduced-transparency: reduce)',
+                     '(prefers-contrast: more)']) {
+      const mq = window.matchMedia(q);
+      if (mq.addEventListener) mq.addEventListener('change', () => syncGlassUI());
+    }
+  }
+
   els.setTouchpad.addEventListener('click', () => {
     settings.touchpad = !settings.touchpad;
     saveSettings(); applyTouchpadSetting(); buzz(20);
