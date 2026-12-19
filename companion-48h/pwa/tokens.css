@@ -36,7 +36,7 @@
   --card-pad: 20px; --card-gap: 16px; --page-pad: 16px;
 
   /* 圆角：胶囊半径 = 高/2；嵌套同心 inner = outer − padding */
-  --r-card: 24px; --r-inner: 16px; --r-stage: 11px; --r-field: 12px; --r-key: 8px;
+  --r-inner: 16px; --r-stage: 11px; --r-field: 12px; --r-key: 8px;
   --r-capsule: 999px;
 
   /* 按钮三档（开源实测 iOS glass 尺寸） */
@@ -45,7 +45,7 @@
 
   /* 动效：弹簧低回弹 + 按压反馈 */
   --spring: cubic-bezier(.32,1.18,.38,1);
-  --dur-press: .16s; --dur-spring: .42s; --dur-fade: .2s;
+  --dur-press: .16s; --dur-spring: .42s;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -105,13 +105,12 @@
   --shadow-glass-float: 0 22px 52px rgba(38,64,120,.22), 0 6px 18px rgba(38,64,120,.14);
   --tint-blue: linear-gradient(160deg, rgba(0,82,190,.96), rgba(0,64,160,.94)); /* v3.7 加深：白字 AA */
   --tint-green: linear-gradient(160deg, rgba(18,110,48,.96), rgba(10,84,36,.94)); /* v3.7 加深：白字 AA */
-  --tint-red: linear-gradient(160deg, rgba(255,122,112,.70), rgba(250,98,90,.60)); /* v3.7 加强，与批准同组 */
+  --tint-red: linear-gradient(160deg, rgba(186,32,44,.96), rgba(150,18,32,.94)); /* v3.7 加强，与批准同组 */
   --clear-glass: linear-gradient(160deg, rgba(255,255,255,.55), rgba(255,255,255,.32));
   --glass-hud: linear-gradient(160deg, rgba(255,255,255,.80), rgba(255,255,255,.62)); /* v3.7 HUD 悬浮材质 */
   /* v3.6 无极调节：--env-opacity 与玻璃三档由 glass.js 按 0–100
      连续映射写入 <html> 内联变量（50 = 上面 v3.5 值）；此处为无 JS 兜底 */
   --env-opacity: 1;
-  --slider-thumb: 28px; --slider-track: 6px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -134,7 +133,7 @@
     --shadow-glass-float: 0 22px 52px rgba(0,0,0,.55), 0 6px 18px rgba(0,0,0,.40);
     --clear-glass: linear-gradient(160deg, rgba(255,255,255,.20), rgba(255,255,255,.10));
     --glass-hud: linear-gradient(160deg, rgba(14,24,46,.82), rgba(14,24,46,.72));
-    --tint-red: linear-gradient(160deg, rgba(182,32,40,.58), rgba(132,2,12,.48));
+    --tint-red: linear-gradient(160deg, rgba(186,32,44,.96), rgba(150,18,32,.94));
   }
 }
 /* 高对比度：玻璃趋实色，环境层弱化（无障碍优先） */

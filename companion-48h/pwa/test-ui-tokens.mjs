@@ -12,7 +12,6 @@ const sw = readFileSync(new URL('./sw.js', import.meta.url), 'utf8');
 assert.ok(html.indexOf('tokens.css') < html.indexOf('styles.css'), 'tokens.css 须先于 styles.css 加载');
 assert.ok(sw.includes("'./tokens.css'"), 'SW 离线壳须含 tokens.css');
 for (const t of ['--btn-h-lg: 50px', '--btn-h-md: 34px', '--btn-h-sm: 28px',
-                 '--r-card: 24px', '--r-inner: 16px', '--hit-min: 44px',
                  '--fs-body: 17px', '--lh-body: 24px']) {
   assert.ok(tokens.includes(t), '缺 token ' + t);
 }
@@ -194,20 +193,20 @@ for (const v of [0, 50, 100]) {
   assert.ok(approve >= 4.5, `批准 ${v} 对比度 ${approve.toFixed(2)} < 4.5`);
   const rl = Glass.mapping(v, false).tintRed, rd = Glass.mapping(v, true).tintRed;
   const denyL = Math.min(...[...envL, ...cardL, [255,255,255]].flatMap((bg) => [
-    cratio([86,0,4], mix([255,122,112], rl.top, bg)),
-    cratio([86,0,4], mix([250,98,90], rl.bot, bg))]));
+    cratio([255,255,255], mix([186,32,44], rl.top, bg)),
+    cratio([255,255,255], mix([150,18,32], rl.bot, bg))]));
   const denyD = Math.min(...[...envD, ...cardD].flatMap((bg) => [
-    cratio([255,200,190], mix([182,32,40], rd.top, bg)),
-    cratio([255,200,190], mix([132,2,12], rd.bot, bg))]));
+    cratio([255,255,255], mix([186,32,44], rd.top, bg)),
+    cratio([255,255,255], mix([150,18,32], rd.bot, bg))]));
   assert.ok(denyL >= 4.5, `拒绝浅 ${v} 对比度 ${denyL.toFixed(2)} < 4.5`);
   assert.ok(denyD >= 4.5, `拒绝深 ${v} 对比度 ${denyD.toFixed(2)} < 4.5`);
   console.log(`v3.7 对比度 ${v}: 批准 ${approve.toFixed(2)}:1 拒绝浅 ${denyL.toFixed(2)}:1 拒绝深 ${denyD.toFixed(2)}:1`);
 }
 // 锚点与 tokens 兜底同步（50 档）
 assert.deepEqual(Glass.mapping(50, false).tintGreen, { top: 0.96, bot: 0.94 });
-assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.58, bot: 0.48 });
-assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.82, bot: 0.72 });
-assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(255,122,112,.70)'));
+assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.90, bot: 0.88 });
+assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.99, bot: 0.98 });
+assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(186,32,44,.96)'));
 assert.ok(tokens.includes('--red-strong: #560004') && tokens.includes('--red-strong: #ffc8be'));
 // risk 徽章文字对比（同口径 card composite）
 for (const [txt, tint, a] of [[[10,84,32],[48,199,89],.22],[[130,42,0],[255,159,10],.24],[[140,0,10],[255,105,97],.22]]) {
@@ -242,6 +241,8 @@ assert.ok(v37.includes('text-wrap: balance'), 'fine-print 须 balance 断行');
 assert.ok(v37.includes('background: rgba(12,76,36,.92)'), '深色风险徽章须固定深底');
 assert.ok(/\.chip-window \{[^}]*text-overflow: ellipsis;/.test(v37), 'chipWindow 须省略号');
 assert.ok(v37.includes('rgba(40,52,78,.60)'), '深色修饰键须暗于字母键');
+assert.ok(v37.includes('.btn-deny { color: #fff; }'), '拒绝须白字实色');
+for (const d of ['--r-card:','--slider-thumb:','--slider-track:','--dur-fade:']) assert.ok(!tokens.includes(d) && !styles.includes(d), '冗余 token 残留 ' + d);
 for (const alias of ['--text:','--muted:','--faint:','--accent:','--stroke:','--glass-strong:','--yellow:'])
   assert.ok(!styles.includes(alias), 'v2 别名死 token 残留 ' + alias);
 console.log('test-ui-tokens v3.7 回退修复断言通过');

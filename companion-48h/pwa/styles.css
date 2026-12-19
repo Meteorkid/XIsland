@@ -855,7 +855,6 @@ body { font-size: 17px; line-height: 24px; letter-spacing: 0; text-align: left; 
    卡片/舞台用连续曲率近似（CSS 无 squircle，半径略放大读感更近，
    支持 corner-shape 时启用）。 */
 :root {
-  --r-card: 24px;          /* 内容卡（sheet 34 / widget 22 之间） */
   --r-inner: 16px;         /* 卡内嵌套卡：24 − 8 间隔 */
   --r-stage: 12px;         /* 舞台：卡 24 − 内衬 12，同心 */
   --r-field: 12px;         /* 输入框圆角矩形（非胶囊） */
@@ -1531,3 +1530,6 @@ body::after {
 .chip-window {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* 拒绝与批准等权重实色 tint + 白字（豆包 v3.7.1 定向复测） */
+.btn-deny { color: #fff; }
