@@ -22,6 +22,11 @@ if xisland_distribution_build; then
     X_ISLAND_SKIP_PATH_CONFIGURE=1
 fi
 
+if [[ "${X_ISLAND_BUILD_DMG:-0}" == 1 ]]; then
+    xisland_require_update_key
+    umask 022
+fi
+
 # 从 VERSION 文件读取版本号（单一版本源）
 VERSION=$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')
 
@@ -284,13 +289,7 @@ if [[ "${X_ISLAND_BUILD_DMG:-0}" == "1" ]]; then
     echo "  Size:   $(du -h "$DMG_PATH" | cut -f1)"
     echo "  SHA256: $SHA256"
     echo ""
-    UPDATE_PRIVATE_KEY="${X_ISLAND_UPDATE_SIGNING_KEY:-$HOME/.xisland/update-signing/xisland-update-2026-11.private.key}"
-    if [[ -f "$UPDATE_PRIVATE_KEY" ]]; then
-        bash Scripts/sign-update.sh "$NORMALIZED_VERSION" "$DMG_PATH"
-    else
-        echo "Warning: update signing private key not found; DMG has no manifest/signature." >&2
-        echo "  Expected: $UPDATE_PRIVATE_KEY" >&2
-    fi
+    bash Scripts/sign-update.sh "$NORMALIZED_VERSION" "$DMG_PATH"
     echo ""
     echo "To upload to GitHub release:"
     echo "  gh release upload v$VERSION $DMG_PATH"

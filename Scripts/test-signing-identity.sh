@@ -58,6 +58,10 @@ PY
 expected="$(X_ISLAND_BUILD_DMG=1 xisland_signing_identity)"
 [[ "$expected" =~ ^[[:xdigit:]]{40}$ ]]
 export TEST_RELEASE_ID="$expected"
+export X_ISLAND_UPDATE_SIGNING_KEY="$fixture/update-key-fixture"
+echo 1.0 > "$fixture/VERSION"
+echo test-id > "$fixture/Config/UpdateSigningKeyID.txt"
+echo test-key > "$fixture/Config/UpdateSigningPublicKey.txt"
 cat > "$fixture/Scripts/build.sh" <<'SH'
 set -eu
 [[ "$CODESIGN_IDENTITY" == "$TEST_RELEASE_ID" && "$X_ISLAND_BUILD_DMG" == 0 ]]
@@ -66,6 +70,13 @@ bin="$X_ISLAND_BUILD_DIR/X Island.app/Contents/MacOS"
 mkdir -p "$bin"
 touch "$bin/XIsland" "$bin/di-bridge" "$bin/xisland-update-verify"
 chmod 755 "$bin/"*
+python3 - "$bin/../Info.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'wb') as out:
+    plistlib.dump(dict(CFBundleIdentifier='dev.xisland.app', CFBundleVersion='1.0',
+                       CFBundleShortVersionString='1.0', XIslandUpdateKeyID='test-id',
+                       XIslandUpdatePublicKey='test-key'), out)
+PY
 SH
 cat > "$fixture/bin/codesign" <<'SH'
 #!/bin/bash
@@ -99,6 +110,8 @@ check_package() {
     fi
 }
 # 72 表示已到达模拟的 create-dmg，1 表示入口拒绝包。
+check_package no-key '' 1
+echo mock > "$X_ISLAND_UPDATE_SIGNING_KEY"
 check_package missing '' 72
 for scenario in invalid local mixed mixed-verifier missing-tool adhoc; do
     check_package "$scenario" '' 1
@@ -109,5 +122,14 @@ check_package release "$expected" 72
 chmod 700 "$fixture/.build/X Island.app/Contents/MacOS/di-bridge"
 check_package release '' 1
 chmod 755 "$fixture/.build/X Island.app/Contents/MacOS/di-bridge"
+chmod 700 "$fixture/.build/X Island.app/Contents"
+check_package release '' 1
+chmod 755 "$fixture/.build/X Island.app/Contents"
+chmod 600 "$fixture/.build/X Island.app/Contents/Info.plist"
+check_package release '' 1
+chmod 644 "$fixture/.build/X Island.app/Contents/Info.plist"
+echo wrong > "$fixture/Config/UpdateSigningPublicKey.txt"
+check_package release '' 1
+echo test-key > "$fixture/Config/UpdateSigningPublicKey.txt"
 check_package release '' 72
 echo 'Signing selection and package safeguards passed.'

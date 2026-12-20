@@ -12,6 +12,10 @@ VERSION="${1:-$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')}"
 DMG_OUTPUT="$BUILD_DIR/XIsland-${VERSION}.dmg"
 
 cd "$PROJECT_DIR"
+[[ "$VERSION" == "$(tr -d '[:space:]' < VERSION)" ]] || { echo "VERSION mismatch." >&2; exit 1; }
+source "$SCRIPT_DIR/lib/signing-identity.sh"
+xisland_require_update_key
+umask 022
 release_identity="$(python3 -B "$SCRIPT_DIR/release_signing.py" identity)"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then

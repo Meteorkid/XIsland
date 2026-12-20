@@ -39,3 +39,11 @@ xisland_signing_identity() {
     done
     printf '%s\n' '-'
 }
+
+xisland_require_update_key() {
+    local key="${X_ISLAND_UPDATE_SIGNING_KEY:-$HOME/.xisland/update-signing/xisland-update-2026-11.private.key}"
+    if [[ ! -f "$key" || ! -r "$key" || ! -s "$key" ]]; then
+        echo "Release packaging requires the existing Ed25519 update signing key." >&2
+        return 1
+    fi
+}

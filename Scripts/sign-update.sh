@@ -5,8 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 VERSION="${1:-$(tr -d '[:space:]' < "$PROJECT_DIR/VERSION")}"
 DMG_PATH="${2:-$PROJECT_DIR/.build/XIsland-${VERSION}.dmg}"
-MANIFEST_PATH="$PROJECT_DIR/.build/XIsland-${VERSION}.manifest.json"
-SIGNATURE_PATH="$PROJECT_DIR/.build/XIsland-${VERSION}.manifest.sig"
+OUTPUT_DIR="$(dirname "$DMG_PATH")"
+MANIFEST_PATH="$OUTPUT_DIR/XIsland-${VERSION}.manifest.json"
+SIGNATURE_PATH="$OUTPUT_DIR/XIsland-${VERSION}.manifest.sig"
 PRIVATE_KEY="${X_ISLAND_UPDATE_SIGNING_KEY:-$HOME/.xisland/update-signing/xisland-update-2026-11.private.key}"
 KEY_ID_FILE="$PROJECT_DIR/Config/UpdateSigningKeyID.txt"
 PUBLIC_KEY_FILE="$PROJECT_DIR/Config/UpdateSigningPublicKey.txt"
@@ -49,9 +50,10 @@ PY
 
 swift "$SCRIPT_DIR/update-signing.swift" sign "$PRIVATE_KEY" "$MANIFEST_PATH" "$SIGNATURE_PATH"
 
+swift "$SCRIPT_DIR/update-signing.swift" verify "$PUBLIC_KEY" "$MANIFEST_PATH" "$SIGNATURE_PATH"
+
 echo "Signed update manifest:"
 echo "  Manifest: $MANIFEST_PATH"
 echo "  Signature: $SIGNATURE_PATH"
 echo "  SHA256: $DMG_SHA256"
 echo "  Key ID: $KEY_ID"
-echo "  Public key: $PUBLIC_KEY"

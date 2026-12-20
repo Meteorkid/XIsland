@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 import re
 import subprocess
 import sys
@@ -26,8 +27,24 @@ def release_identity() -> tuple[str, str]:
     return pin["codesign"].upper(), pin["sha256"].lower()
 
 
+def verify_metadata(app: Path, version: str) -> None:
+    info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    if (info.get("CFBundleIdentifier") != "dev.xisland.app"
+            or info.get("CFBundleShortVersionString") != version or info.get("CFBundleVersion") != version):
+        raise ValueError("DMG 内应用身份或版本不匹配")
+    for name, field in [("UpdateSigningKeyID", "XIslandUpdateKeyID"),
+                        ("UpdateSigningPublicKey", "XIslandUpdatePublicKey")]:
+        expected = (PIN.parent / (name + ".txt")).read_text(encoding="utf-8").strip()
+        if not expected or info.get(field) != expected:
+            raise ValueError("包内更新公钥与发布配置不一致")
+
+
 def verify_certificates(app: Path) -> None:
     identity, digest = release_identity()
+    for entry in (app, *app.rglob("*")):
+        required = 0o555 if entry.is_dir() else 0o444
+        if entry.stat().st_mode & required != required:
+            raise ValueError(f"bundle item inaccessible to other accounts: {entry.name}")
     binaries = app / "Contents/MacOS"
     for filename in ("XIsland", "di-bridge", "xisland-update-verify"):
         binary = binaries / filename
@@ -57,10 +74,11 @@ def main() -> int:
         elif len(sys.argv) == 3 and sys.argv[1] == "verify":
             app = Path(sys.argv[2])
             subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True, timeout=90)
+            verify_metadata(app, (PIN.parents[1] / "VERSION").read_text().strip())
             verify_certificates(app)
         else:
             raise ValueError("usage: release_signing.py identity | verify APP")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError) as exc:
         print(f"Release signing check failed: {exc}", file=sys.stderr)
         return 1
     return 0
