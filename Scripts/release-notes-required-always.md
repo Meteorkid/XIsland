@@ -14,10 +14,4 @@ This section is the only per-release record of coverage changes, and it is what 
 
 ## macOS Gatekeeper
 
-If macOS blocks the app after installing from the DMG, run:
-
-```bash
-xattr -cr /Applications/X\ Island.app
-```
-
-Alternatively: **System Settings → Privacy & Security** → scroll to the message about X Island → **Open Anyway**.
+X Island uses a dedicated, persistent self-signed certificate and has not been notarized by Apple. When switching from an older signing identity, macOS may ask you to confirm access once. Verify the checksum first. If macOS blocks a verified download you trust, use **System Settings → Privacy & Security → Open Anyway** for X Island.

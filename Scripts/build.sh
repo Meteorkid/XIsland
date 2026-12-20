@@ -13,7 +13,7 @@ CLI_SRC="$PROJECT_DIR/Scripts/xisland"
 CLI_LIB_DIR="$PROJECT_DIR/Scripts/lib"
 APP_CLI_DIR="$APP_BUNDLE/Contents/Resources/cli"
 
-# 显式指定的身份优先，本机开发签名不自动用于分发包。
+# 正式 DMG 只能使用固定的发行证书，日常构建可以单独指定本机身份。
 source "$CLI_LIB_DIR/signing-identity.sh"
 CODE_SIGN_IDENTITY="$(xisland_signing_identity)"
 if xisland_distribution_build; then
@@ -121,10 +121,11 @@ else
     echo "Warning: $ICON_SRC not found; app bundle will have no custom icon."
 fi
 
-cp "$BUILD_DIR/release/XIsland" "$APP_BUNDLE/Contents/MacOS/XIsland"
-cp "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
-cp "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
-cp "$CLI_SRC" "$APP_CLI_DIR/xisland"
+# 编译缓存可能来自严格的 umask。正式包内的程序应对安装它的各个账户可执行。
+install -m 755 "$BUILD_DIR/release/XIsland" "$APP_BUNDLE/Contents/MacOS/XIsland"
+install -m 755 "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
+install -m 755 "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
+install -m 755 "$CLI_SRC" "$APP_CLI_DIR/xisland"
 cp "$CLI_LIB_DIR/xisland-cli.sh" "$APP_CLI_DIR/lib/xisland-cli.sh"
 # 先签独立工具，再由外层签名覆盖主可执行文件。签名失败不能继续安装。
 for tool in di-bridge xisland-update-verify; do
@@ -195,7 +196,7 @@ PLIST
 /usr/libexec/PlistBuddy -c "Add :XIslandUpdatePublicKey string $UPDATE_PUBLIC_KEY" "$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :XIslandUpdateKeyID string $UPDATE_KEY_ID" "$APP_BUNDLE/Contents/Info.plist"
 
-# 发布包必须写入可信 Developer ID Team ID，否则自动更新会 fail closed。
+# 若同时指定发行团队，更新器会在已签名清单之外额外验证 Team ID。
 if [[ -n "${X_ISLAND_UPDATE_TEAM_ID:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Add :XIslandUpdateTeamIdentifier string $X_ISLAND_UPDATE_TEAM_ID" "$APP_BUNDLE/Contents/Info.plist"
 fi
@@ -209,7 +210,11 @@ APPL????
 EOF
 
 codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+if [[ "${X_ISLAND_BUILD_DMG:-0}" == 1 ]]; then
+    python3 -B "$SCRIPT_DIR/release_signing.py" verify "$APP_BUNDLE"
+else
+    codesign --verify --deep --strict "$APP_BUNDLE"
+fi
 
 echo "==> Installing bridge binary..."
 if [[ "${X_ISLAND_SKIP_BRIDGE_INSTALL:-0}" == "1" ]]; then

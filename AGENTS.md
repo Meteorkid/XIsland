@@ -58,3 +58,4 @@ swift test --filter IntegrationSetupRenderTests
 - 隔离启动要覆盖诊断文件尚不存在的首轮，并核对解析软链接后越出临时目录的路径仍被拒绝。
 - 岛外壳只在形状内部描边。修改背景或动效后运行 `IslandShellRenderingTests`，确认深浅外观和展开过渡的外沿保持透明。
 - 构建变更不得自动重置系统权限。辅助功能以当前进程的无弹窗检测为准，本地签名固定后需核对两次构建的 designated requirement，并验证分发流程不隐式使用本机开发证书。
+- 正式包按 Config/ReleaseSigningCertificate.json 固定证书，发布前和下载后同时核对三个可执行文件的证书与跨账户执行权限，禁止静默降级为临时签名。

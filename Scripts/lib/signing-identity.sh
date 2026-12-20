@@ -6,6 +6,10 @@ xisland_distribution_build() {
 
 xisland_signing_identity() {
     local dir="$HOME/.xisland" pin identity
+    if [[ "${X_ISLAND_BUILD_DMG:-0}" == 1 ]]; then
+        python3 -B "$(dirname "${BASH_SOURCE[0]}")/../release_signing.py" identity
+        return
+    fi
     if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
         printf '%s\n' "$CODESIGN_IDENTITY"
         return

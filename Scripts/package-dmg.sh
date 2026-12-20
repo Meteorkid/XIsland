@@ -12,32 +12,17 @@ VERSION="${1:-$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')}"
 DMG_OUTPUT="$BUILD_DIR/XIsland-${VERSION}.dmg"
 
 cd "$PROJECT_DIR"
+release_identity="$(python3 -B "$SCRIPT_DIR/release_signing.py" identity)"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "==> App bundle not found. Running build first..."
-    # 只构建一次，由本脚本制作 DMG。未指定分发身份时不读取本机开发证书。
-    CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}" X_ISLAND_BUILD_DMG=0 X_ISLAND_BUILD_DIR="$BUILD_DIR" \
+    # 只构建一次，由本脚本制作 DMG。
+    CODESIGN_IDENTITY="$release_identity" X_ISLAND_BUILD_DMG=0 X_ISLAND_BUILD_DIR="$BUILD_DIR" \
         X_ISLAND_SKIP_BRIDGE_INSTALL=1 X_ISLAND_SKIP_PATH_CONFIGURE=1 bash Scripts/build.sh
 fi
 
-# 已有包可能来自本机调试或中途失败的构建。确认可分发后才能替换上一次的 DMG。
-codesign --verify --deep --strict "$APP_BUNDLE"
-for item in "$APP_BUNDLE" "$APP_BUNDLE/Contents/MacOS/di-bridge" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"; do
-    signature="$(LC_ALL=C codesign --display --verbose=2 "$item" 2>&1)"
-    expected="${CODESIGN_IDENTITY:-}"
-    if grep -Fxq 'Signature=adhoc' <<< "$signature"; then
-        [[ -z "$expected" || "$expected" == '-' ]] && continue
-    elif grep -q '^Authority=Developer ID Application:' <<< "$signature"; then
-        # 复用已有包时，显式指定的证书也必须匹配，不能默默打包上次构建。
-        if [[ "$expected" =~ ^[[:xdigit:]]{40}$ ]]; then
-            codesign --verify --strict -R="certificate leaf = H\"$expected\"" "$item"
-            continue
-        fi
-        [[ -z "$expected" || "$expected" == "$(sed -n 's/^Authority=//p' <<< "$signature" | head -n 1)" ]] && continue
-    fi
-    echo "Refusing to package a local or mismatched build. Rebuild with the distribution identity." >&2
-    exit 1
-done
+# 缓存包也必须完整匹配发行身份，验签失败时保留上一份 DMG。
+python3 -B "$SCRIPT_DIR/release_signing.py" verify "$APP_BUNDLE"
 
 echo "==> Packaging DMG (v$VERSION)..."
 rm -f "$DMG_OUTPUT"

@@ -21,6 +21,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from release_signing import verify_certificates
+
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_KEY = ROOT / "Config/UpdateSigningPublicKey.txt"
 KEY_ID = (ROOT / "Config/UpdateSigningKeyID.txt").read_text().strip()
@@ -230,6 +232,10 @@ def check_bundle(data: bytes, version: str) -> None:
             require(info.get("XIslandUpdateKeyID") == KEY_ID and
                     info.get("XIslandUpdatePublicKey") == PUBLIC_KEY.read_text().strip(),
                     "包内更新公钥与发布配置不一致")
+            try:
+                verify_certificates(app)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise CheckError("应用或辅助工具的发行签名证书不匹配") from exc
         finally:
             run("hdiutil", "detach", mount)
 

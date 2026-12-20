@@ -18,12 +18,18 @@ X Island 在启动时静默查询当前进程的权限。旧版的更新标记�
 2. 若状态仍然不符，点「重启应用」后复查。状态为「已允许」时，请检查目标会话是否存在、客户端是否支持精确定位。
 3. 若系统返回未授权且先前确实授予过，可以在确认旧条目失效后选择「重置授权」。需要再次确认，且操作前会重新检查权限。它只会清除 X Island 的辅助功能记录，完成后需要你在系统设置中重新允许。日常更新无需这一步。
 
+## 从旧版本升级
+
+2.5.1 首次使用 X Island 独立的固定自签名证书，未经过 Apple 公证。由旧临时签名或其他开发签名切换过来时，系统可能要求首次确认辅助功能或钥匙串访问。请核对应用路径和来源，只在系统提示中操作。产品激活和各客户端的原生信任分别管理。正常升级无需删除历史或重装所有接入配置。
+
 ## 开发者如何保持本机签名一致
 
 macOS 根据[代码签名要求](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)识别应用。临时签名的标识可能随代码变化。改用固定身份时，系统仍可能要求首次确认。应用不会代替用户批准，也不会自动清除其他应用的权限。
 
 本地运行 `Scripts/build.sh` 时，可以把钥匙串中已有代码签名证书的 SHA-1 指纹单独存为 `~/.xisland/local-signing-identity` 的一行。旧版的 `~/.xisland/signing-identity` 仍可读取，新文件优先。该文件只存公开标识，私钥留在钥匙串。固定项无效或签名失败时构建会报错。未配置时保留临时签名的默认行为。
 
-- 显式传入的 `CODESIGN_IDENTITY` 优先。CI 和 DMG 构建不会自动使用本机固定项。分发构建不会安装桥接工具或修改 PATH。`Scripts/package-dmg.sh` 在复用应用包前检查签名，拒绝开发证书签名的本机包。
+- 本机调试构建优先使用显式传入的 `CODESIGN_IDENTITY`。CI 和 DMG 构建不会自动使用本机固定项。分发构建不会安装桥接工具或修改 PATH。
+- `X_ISLAND_BUILD_DMG=1` 和 `Scripts/package-dmg.sh` 只接受 [Config/ReleaseSigningCertificate.json](../Config/ReleaseSigningCertificate.json) 指定的发行证书。仓库只保存公开指纹，私钥由发行者在钥匙串中保管。缺失或不匹配时构建停止，不能退回临时签名。
+- 在 macOS 上运行 `python3 -B Scripts/release_signing.py verify ".build/X Island.app"`，核对主程序与两项工具。运行 `bash Scripts/preflight-release.sh --require-dmg` 验证安装包。遇到证书不匹配时先检查钥匙串中的原身份和缓存包，请勿自动生成替代证书。
 - 用 `bash Scripts/test-signing-identity.sh` 检查身份选择。连续构建两次，用 `codesign --verify --deep --strict` 验签，再用 `codesign -d -r-` 比较指定要求。代码变化时二进制摘要允许不同。
 - 用 `swift test --filter AccessibilityGrantTests` 检查首次未授权、旧更新标记、撤销和恢复。测试使用隔离偏好，无需撤销本机真实权限。

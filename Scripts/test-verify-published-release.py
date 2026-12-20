@@ -130,24 +130,30 @@ class ReleaseChecks(unittest.TestCase):
             with self.assertRaisesRegex(verify.CheckError, "Ed25519"):
                 verify.audit(VERSION, fetch)
 
-    def test_wrong_bundle_version_detaches_image(self):
-        calls = []
-        def command(args, **kwargs):
-            calls.append(list(args[:2]))
-            if args[1] == "attach":
-                dest = Path(args[-2]) / "X Island.app/Contents/Info.plist"
-                dest.parent.mkdir(parents=True)
-                dest.write_bytes(plistlib.dumps({
-                    "CFBundleIdentifier": "dev.xisland.app",
-                    "CFBundleShortVersionString": VERSION, "CFBundleVersion": "0.1.0",
-                }))
-            return subprocess.CompletedProcess(args, 0)
+    def test_reject_wrong_bundle_version_or_signer_and_detach_image(self):
+        for version, error in [("0.1.0", "身份或版本"), (VERSION, "签名证书")]:
+            calls = []
 
-        with patch.object(verify.subprocess, "run", side_effect=command):
-            with self.assertRaisesRegex(verify.CheckError, "身份或版本"):
-                verify.check_bundle(DMG, VERSION)
-        self.assertEqual(calls[-1], ["hdiutil", "detach"])
-        self.assertIn(["codesign", "--verify"], calls)
+            def command(args, **kwargs):
+                calls.append(list(args[:2]))
+                if args[1] == "attach":
+                    dest = Path(args[-2]) / "X Island.app/Contents/Info.plist"
+                    dest.parent.mkdir(parents=True)
+                    dest.write_bytes(plistlib.dumps({
+                        "CFBundleIdentifier": "dev.xisland.app",
+                        "CFBundleShortVersionString": VERSION, "CFBundleVersion": version,
+                        "XIslandUpdateKeyID": verify.KEY_ID,
+                        "XIslandUpdatePublicKey": verify.PUBLIC_KEY.read_text().strip(),
+                    }))
+                return subprocess.CompletedProcess(args, 0)
+
+            with self.subTest(version=version), patch.object(verify.subprocess, "run", side_effect=command), \
+                    patch.object(verify, "verify_certificates", side_effect=ValueError("wrong certificate")) as signer:
+                with self.assertRaisesRegex(verify.CheckError, error):
+                    verify.check_bundle(DMG, VERSION)
+                self.assertEqual(signer.call_count, int(version == VERSION))
+                self.assertEqual(calls[-1], ["hdiutil", "detach"])
+                self.assertIn(["codesign", "--verify"], calls)
 
     def fixture(self, url, limit):
         if url == verify.LATEST:

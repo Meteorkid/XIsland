@@ -197,6 +197,19 @@ else
     echo "  dmg:      absent (skipped; use --require-dmg before publishing)"
 fi
 
+if (( REQUIRE_DMG && errors == 0 )); then
+    # 使用与发布后相同的只读挂载检查，防止清单正确却打入错误签名或版本。
+    if ! (cd "$ROOT/Scripts" && python3 -B - "$DMG" "$VERSION" <<'PYTHON'
+from pathlib import Path
+import sys
+from verify_published_release import check_bundle
+check_bundle(Path(sys.argv[1]).read_bytes(), sys.argv[2])
+PYTHON
+    ); then
+        fail "DMG application, version or signing identity did not verify"
+    fi
+fi
+
 if (( BUILD )); then
     echo "  build:    swift build -c release --product XIsland -j 2"
     if ! (cd "$ROOT" && swift build -c release --product XIsland -j 2); then

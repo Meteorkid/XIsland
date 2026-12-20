@@ -66,7 +66,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.0 发行说明](docs/releases/2.5.0.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
+[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.1 发行说明](docs/releases/2.5.1.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
@@ -117,19 +117,14 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 从 2.3.4 起，每个 Release 还会提供 `XIsland-<version>.manifest.json` 和 `XIsland-<version>.manifest.sig`。应用内更新会先验证 Ed25519 签名，再挂载 DMG；仍可手动安装 DMG。
 
-> **macOS 安全提示：** 由于应用未经 Apple 开发者签名，首次打开时 macOS 会拦截。解除方法：
->
-> ```bash
-> xattr -cr /Applications/X\ Island.app
-> ```
->
-> 或者：**系统设置 → 隐私与安全性 → 下滑找到 X Island 的提示 → 点击「仍要打开」**
+> **macOS 安全提示**
+> 自 2.5.1 起，正式包使用 X Island 专属的固定自签名，未经 Apple 公证。请先核对[发行说明](docs/releases/2.5.1.md)中的 SHA-256。若系统阻止打开，在确认来源可信后，前往「系统设置 → 隐私与安全性」为 X Island 选择「仍要打开」。
 
 ### 辅助功能与会话定位
 
 部分终端和聊天窗口的定位会使用 macOS 辅助功能。可在 **设置 → 权限** 检查当前运行副本的权限。[快捷回复](docs/compatibility/quick-reply.md)走原生通道或由你主动复制，无需授权辅助功能，也不会模拟键盘输入。
 
-详见 [辅助功能权限说明](docs/accessibility-permission.md)。
+更新时不再自动清除授权。首次从旧签名升级，macOS 可能要求确认一次。详见[辅助功能权限说明](docs/accessibility-permission.md)。
 
 ### 通过 Homebrew 安装
 
