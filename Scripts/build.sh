@@ -13,13 +13,14 @@ CLI_SRC="$PROJECT_DIR/Scripts/xisland"
 CLI_LIB_DIR="$PROJECT_DIR/Scripts/lib"
 APP_CLI_DIR="$APP_BUNDLE/Contents/Resources/cli"
 
-# 可选：本地固定签名身份（自签名证书），让 macOS 授权跨构建保留。
-# 优先 CODESIGN_IDENTITY 环境变量，其次 ~/.xisland/signing-identity，缺省 adhoc。
-LOCAL_SIGNING_IDENTITY_FILE="${HOME}/.xisland/signing-identity"
-if [[ -z "${CODESIGN_IDENTITY:-}" && -f "$LOCAL_SIGNING_IDENTITY_FILE" ]]; then
-    CODESIGN_IDENTITY="$(head -n 1 "$LOCAL_SIGNING_IDENTITY_FILE" | tr -d '\r\n')"
+# 显式指定的身份优先，本机开发签名不自动用于分发包。
+source "$CLI_LIB_DIR/signing-identity.sh"
+CODE_SIGN_IDENTITY="$(xisland_signing_identity)"
+if xisland_distribution_build; then
+    # 打包不应覆盖正在使用的桥接工具，也不改动用户的 shell 配置。
+    X_ISLAND_SKIP_BRIDGE_INSTALL=1
+    X_ISLAND_SKIP_PATH_CONFIGURE=1
 fi
-CODE_SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 
 # 从 VERSION 文件读取版本号（单一版本源）
 VERSION=$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')
@@ -125,9 +126,10 @@ cp "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
 cp "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
 cp "$CLI_SRC" "$APP_CLI_DIR/xisland"
 cp "$CLI_LIB_DIR/xisland-cli.sh" "$APP_CLI_DIR/lib/xisland-cli.sh"
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/di-bridge" 2>/dev/null || true
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/XIsland" 2>/dev/null || true
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/xisland-update-verify" 2>/dev/null || true
+# 先签独立工具，再由外层签名覆盖主可执行文件。签名失败不能继续安装。
+for tool in di-bridge xisland-update-verify; do
+    codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/$tool"
+done
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -206,16 +208,16 @@ cat > "$APP_BUNDLE/Contents/PkgInfo" << 'EOF'
 APPL????
 EOF
 
-codesign --force --deep --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
+codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Installing bridge binary..."
 if [[ "${X_ISLAND_SKIP_BRIDGE_INSTALL:-0}" == "1" ]]; then
     echo "Skipping bridge binary installation."
 else
     mkdir -p "$BRIDGE_INSTALL_DIR"
-    cp "$BUILD_DIR/release/DIBridge" "$BRIDGE_INSTALL_DIR/di-bridge"
+    cp "$APP_BUNDLE/Contents/MacOS/di-bridge" "$BRIDGE_INSTALL_DIR/di-bridge"
     chmod +x "$BRIDGE_INSTALL_DIR/di-bridge"
-    codesign -s "$CODE_SIGN_IDENTITY" -f "$BRIDGE_INSTALL_DIR/di-bridge" 2>/dev/null || true
     cp "$CLI_SRC" "$BRIDGE_INSTALL_DIR/xisland"
     mkdir -p "$BRIDGE_INSTALL_DIR/lib"
     cp "$CLI_LIB_DIR/xisland-cli.sh" "$BRIDGE_INSTALL_DIR/lib/xisland-cli.sh"

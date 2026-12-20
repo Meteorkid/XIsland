@@ -54,6 +54,8 @@ run_gate "Swift runtime safety" \
     python3 "$ROOT/Scripts/check-swift-safety.py" --root "$ROOT"
 run_gate "Swift runtime safety failure paths" \
     python3 "$ROOT/Scripts/test-check-swift-safety.py"
+run_gate "Local signing identity selection" \
+    bash "$ROOT/Scripts/test-signing-identity.sh"
 run_gate "Engineering loop state" \
     python3 "$ROOT/Scripts/check-loop-state.py" --state "$ROOT/docs/engineering-loop/STATE.md"
 run_gate "Engineering loop state failure paths" \

@@ -68,9 +68,9 @@ enum AXConversationFocus {
     ]
 
     static func focus(title: String, in app: NSRunningApplication) -> Outcome {
-        guard AXIsProcessTrusted() else { return .permissionDenied }
         let needle = normalized(title)
         guard validNeedle(needle) else { return .notFound }
+        guard AXIsProcessTrusted() else { return .permissionDenied }
 
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let focusedWindow = elementAttribute(root, kAXFocusedWindowAttribute)
