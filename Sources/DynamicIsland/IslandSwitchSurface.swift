@@ -5,9 +5,6 @@ import QuartzCore
 struct IslandSwitchBackgroundStyle {
     let topRadius: CGFloat
     let bottomRadius: CGFloat
-    let shadowOpacity: CGFloat
-    let shadowRadius: CGFloat
-    let shadowOffsetY: CGFloat
     let strokeOpacity: CGFloat
 }
 
@@ -17,33 +14,24 @@ struct IslandSwitchBackground<Content: View>: View, Animatable {
     var bottomRadius: CGFloat
     var fillColor: NSColor
     var allowsMorph: Bool = true
-    var shadowOpacity: CGFloat = 0
-    var shadowRadius: CGFloat = 0
-    var shadowOffsetY: CGFloat = 0
     var strokeOpacity: CGFloat = 0
     @ViewBuilder var content: (IslandSwitchBackgroundStyle) -> Content
 
-    typealias AnimatableData = AnimatablePair<AnimatablePair<CGFloat, CGFloat>,
-        AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>>>
+    typealias AnimatableData = AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat>
 
     var animatableData: AnimatableData {
-        get { .init(.init(topRadius, bottomRadius),
-                    .init(.init(shadowOpacity, shadowRadius), .init(shadowOffsetY, strokeOpacity))) }
+        get { .init(.init(topRadius, bottomRadius), strokeOpacity) }
         set {
             topRadius = newValue.first.first
             bottomRadius = newValue.first.second
-            shadowOpacity = newValue.second.first.first
-            shadowRadius = newValue.second.first.second
-            shadowOffsetY = newValue.second.second.first
-            strokeOpacity = newValue.second.second.second
+            strokeOpacity = newValue.second
         }
     }
 
     var body: some View {
         IslandSwitchBackgroundRenderer(
             style: IslandSwitchBackgroundStyle(topRadius: topRadius, bottomRadius: bottomRadius,
-                shadowOpacity: shadowOpacity, shadowRadius: shadowRadius,
-                shadowOffsetY: shadowOffsetY, strokeOpacity: strokeOpacity),
+                strokeOpacity: strokeOpacity),
             fillColor: fillColor, allowsMorph: allowsMorph, content: content)
     }
 }

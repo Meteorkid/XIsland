@@ -6,6 +6,54 @@ import XCTest
 
 @MainActor
 final class NotchContentHandoffTests: XCTestCase {
+    func testIslandWindowHasTransparentMarginsWhenCollapsedAndExpanded() async throws {
+        let session = AgentSession(id: "edge-fixture", agentType: .codex, prompt: "检查窗口边缘")
+        session.status = .active
+        let fixture = try makeFixture(sessions: [session])
+        defer { fixture.close() }
+        fixture.defaults.set(false, forKey: "showActivityTicker")
+        let ready = expectation(description: "隔离窗口准备完成")
+        fixture.window.beginInboundHandoff { generation in
+            fixture.window.showPreparedHandoff(generation: generation)
+            ready.fulfill()
+        }
+        try fixture.mount()
+        await fulfillment(of: [ready], timeout: 1)
+        await pump(fixture, for: 0.2)
+        let window = fixture.window
+        XCTAssertFalse(window.hasShadow)
+        XCTAssertFalse(window.isOpaque)
+        let content = try XCTUnwrap(window.contentView)
+        for name in ["collapsed", "expanded"] {
+            if name == "expanded" {
+                NotificationCenter.default.post(name: .xislandScrollDown, object: nil)
+                await pump(fixture, for: 0.55)
+                XCTAssertEqual(window.islandState, .expanded)
+            }
+            fixture.layout()
+            let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            let w = bitmap.pixelsWide, h = bitmap.pixelsHigh
+            XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: w / 2, y: h / 2)).alphaComponent, 0.95, name)
+            if let dir = ProcessInfo.processInfo.environment["X_ISLAND_RENDER_SHELL_DIR"] {
+                let target = URL(fileURLWithPath: dir).appendingPathComponent("window-\(name).png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: target)
+            }
+            // 从直边确定实际外壳范围，独立验证两侧圆角和底部留白。
+            let left = try XCTUnwrap((0..<w).first { (bitmap.colorAt(x: $0, y: h / 2)?.alphaComponent ?? 0) > 0.95 })
+            let bottom = try XCTUnwrap((0..<h).last { (bitmap.colorAt(x: w / 2, y: $0)?.alphaComponent ?? 0) > 0.95 })
+            for x in [left + 1, w - left - 2] {
+                let corner = try XCTUnwrap(bitmap.colorAt(x: x, y: bottom - 1))
+                XCTAssertEqual(corner.alphaComponent, 0, accuracy: 0.001, name)
+            }
+            for x in [1, w / 2, w - 2] {
+                let alpha = try XCTUnwrap(bitmap.colorAt(x: x, y: h - 2)).alphaComponent
+                XCTAssertEqual(alpha, 0, accuracy: 0.001, "\(name) x=\(x)")
+            }
+            XCTAssertFalse(window.isVisible)
+        }
+    }
+
     func testColdHandoffKeepsQuestionDraftAndCollapsedGeometryAfterSessionChanges() async throws {
         let session = AgentSession(id: "handoff-question", agentType: .openCode)
         session.status = .waitingAnswer

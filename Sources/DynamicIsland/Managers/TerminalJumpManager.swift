@@ -544,6 +544,7 @@ enum TerminalJumpManager {
                 case .success: result = .terminalFocused
                 case .targetNotFound: result = .targetNotFound
                 case .automationDenied: result = .automationDenied
+                case .accessibilityDenied: result = .accessibilityDenied
                 case .commandFailed: result = .commandFailed
                 }
                 DispatchQueue.main.async { completion(result) }

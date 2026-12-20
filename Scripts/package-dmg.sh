@@ -12,11 +12,21 @@ VERSION="${1:-$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')}"
 DMG_OUTPUT="$BUILD_DIR/XIsland-${VERSION}.dmg"
 
 cd "$PROJECT_DIR"
+[[ "$VERSION" == "$(tr -d '[:space:]' < VERSION)" ]] || { echo "VERSION mismatch." >&2; exit 1; }
+source "$SCRIPT_DIR/lib/signing-identity.sh"
+xisland_require_update_key
+umask 022
+release_identity="$(python3 -B "$SCRIPT_DIR/release_signing.py" identity)"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "==> App bundle not found. Running build first..."
-    bash Scripts/build.sh
+    # 只构建一次，由本脚本制作 DMG。
+    CODESIGN_IDENTITY="$release_identity" X_ISLAND_BUILD_DMG=0 X_ISLAND_BUILD_DIR="$BUILD_DIR" \
+        X_ISLAND_SKIP_BRIDGE_INSTALL=1 X_ISLAND_SKIP_PATH_CONFIGURE=1 bash Scripts/build.sh
 fi
+
+# 缓存包也必须完整匹配发行身份，验签失败时保留上一份 DMG。
+python3 -B "$SCRIPT_DIR/release_signing.py" verify "$APP_BUNDLE"
 
 echo "==> Packaging DMG (v$VERSION)..."
 rm -f "$DMG_OUTPUT"

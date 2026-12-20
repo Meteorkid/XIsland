@@ -383,16 +383,16 @@ final class IslandSwitchSurfaceTests: XCTestCase {
         XCTAssertFalse(fixture.panel.isVisible)
     }
 
-    func testWrappedBackgroundInterpolatesSixStyleValuesIntoContentAndGeometry() async throws {
+    func testWrappedBackgroundInterpolatesCornersAndStrokeIntoContentAndGeometry() async throws {
         let fixture = try offscreenPanel()
         defer { fixture.panel.close() }
         let recorder = SurfaceStyleRecorder()
         let start = IslandSwitchBackground(topRadius: 4, bottomRadius: 10, fillColor: .red,
-            shadowOpacity: 0.1, shadowRadius: 5, shadowOffsetY: 1, strokeOpacity: 0.2) { style in
+            strokeOpacity: 0.2) { style in
             SurfaceStyleProbe(style: style, recorder: recorder)
         }
         let end = IslandSwitchBackground(topRadius: 20, bottomRadius: 30, fillColor: .red,
-            shadowOpacity: 0.7, shadowRadius: 17, shadowOffsetY: 9, strokeOpacity: 0.8) { style in
+            strokeOpacity: 0.8) { style in
             SurfaceStyleProbe(style: style, recorder: recorder)
         }
         let host = NSHostingView(rootView: AnyView(start.frame(width: 180, height: 54)
@@ -412,9 +412,6 @@ final class IslandSwitchSurfaceTests: XCTestCase {
         let sample = try await styleSample(token: "midpoint", recorder: recorder, host: host)
         XCTAssertEqual(sample.style.topRadius, 12, accuracy: 0.0001)
         XCTAssertEqual(sample.style.bottomRadius, 20, accuracy: 0.0001)
-        XCTAssertEqual(sample.style.shadowOpacity, 0.4, accuracy: 0.0001)
-        XCTAssertEqual(sample.style.shadowRadius, 11, accuracy: 0.0001)
-        XCTAssertEqual(sample.style.shadowOffsetY, 5, accuracy: 0.0001)
         XCTAssertEqual(sample.style.strokeOpacity, 0.5, accuracy: 0.0001)
         let background = try XCTUnwrap(IslandSlideAnimator.background(in: host) as? IslandSwitchBackgroundHost)
         XCTAssertEqual(background.topRadius, sample.style.topRadius)

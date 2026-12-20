@@ -13,13 +13,19 @@ CLI_SRC="$PROJECT_DIR/Scripts/xisland"
 CLI_LIB_DIR="$PROJECT_DIR/Scripts/lib"
 APP_CLI_DIR="$APP_BUNDLE/Contents/Resources/cli"
 
-# 可选：本地固定签名身份（自签名证书），让 macOS 授权跨构建保留。
-# 优先 CODESIGN_IDENTITY 环境变量，其次 ~/.xisland/signing-identity，缺省 adhoc。
-LOCAL_SIGNING_IDENTITY_FILE="${HOME}/.xisland/signing-identity"
-if [[ -z "${CODESIGN_IDENTITY:-}" && -f "$LOCAL_SIGNING_IDENTITY_FILE" ]]; then
-    CODESIGN_IDENTITY="$(head -n 1 "$LOCAL_SIGNING_IDENTITY_FILE" | tr -d '\r\n')"
+# 正式 DMG 只能使用固定的发行证书，日常构建可以单独指定本机身份。
+source "$CLI_LIB_DIR/signing-identity.sh"
+CODE_SIGN_IDENTITY="$(xisland_signing_identity)"
+if xisland_distribution_build; then
+    # 打包不应覆盖正在使用的桥接工具，也不改动用户的 shell 配置。
+    X_ISLAND_SKIP_BRIDGE_INSTALL=1
+    X_ISLAND_SKIP_PATH_CONFIGURE=1
 fi
-CODE_SIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+
+if [[ "${X_ISLAND_BUILD_DMG:-0}" == 1 ]]; then
+    xisland_require_update_key
+    umask 022
+fi
 
 # 从 VERSION 文件读取版本号（单一版本源）
 VERSION=$(cat "$PROJECT_DIR/VERSION" | tr -d '[:space:]')
@@ -120,14 +126,16 @@ else
     echo "Warning: $ICON_SRC not found; app bundle will have no custom icon."
 fi
 
-cp "$BUILD_DIR/release/XIsland" "$APP_BUNDLE/Contents/MacOS/XIsland"
-cp "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
-cp "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
-cp "$CLI_SRC" "$APP_CLI_DIR/xisland"
+# 编译缓存可能来自严格的 umask。正式包内的程序应对安装它的各个账户可执行。
+install -m 755 "$BUILD_DIR/release/XIsland" "$APP_BUNDLE/Contents/MacOS/XIsland"
+install -m 755 "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
+install -m 755 "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
+install -m 755 "$CLI_SRC" "$APP_CLI_DIR/xisland"
 cp "$CLI_LIB_DIR/xisland-cli.sh" "$APP_CLI_DIR/lib/xisland-cli.sh"
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/di-bridge" 2>/dev/null || true
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/XIsland" 2>/dev/null || true
-codesign -s "$CODE_SIGN_IDENTITY" -f "$APP_BUNDLE/Contents/MacOS/xisland-update-verify" 2>/dev/null || true
+# 先签独立工具，再由外层签名覆盖主可执行文件。签名失败不能继续安装。
+for tool in di-bridge xisland-update-verify; do
+    codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/$tool"
+done
 
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -193,7 +201,7 @@ PLIST
 /usr/libexec/PlistBuddy -c "Add :XIslandUpdatePublicKey string $UPDATE_PUBLIC_KEY" "$APP_BUNDLE/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :XIslandUpdateKeyID string $UPDATE_KEY_ID" "$APP_BUNDLE/Contents/Info.plist"
 
-# 发布包必须写入可信 Developer ID Team ID，否则自动更新会 fail closed。
+# 若同时指定发行团队，更新器会在已签名清单之外额外验证 Team ID。
 if [[ -n "${X_ISLAND_UPDATE_TEAM_ID:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Add :XIslandUpdateTeamIdentifier string $X_ISLAND_UPDATE_TEAM_ID" "$APP_BUNDLE/Contents/Info.plist"
 fi
@@ -206,16 +214,20 @@ cat > "$APP_BUNDLE/Contents/PkgInfo" << 'EOF'
 APPL????
 EOF
 
-codesign --force --deep --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
+codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE"
+if [[ "${X_ISLAND_BUILD_DMG:-0}" == 1 ]]; then
+    python3 -B "$SCRIPT_DIR/release_signing.py" verify "$APP_BUNDLE"
+else
+    codesign --verify --deep --strict "$APP_BUNDLE"
+fi
 
 echo "==> Installing bridge binary..."
 if [[ "${X_ISLAND_SKIP_BRIDGE_INSTALL:-0}" == "1" ]]; then
     echo "Skipping bridge binary installation."
 else
     mkdir -p "$BRIDGE_INSTALL_DIR"
-    cp "$BUILD_DIR/release/DIBridge" "$BRIDGE_INSTALL_DIR/di-bridge"
+    cp "$APP_BUNDLE/Contents/MacOS/di-bridge" "$BRIDGE_INSTALL_DIR/di-bridge"
     chmod +x "$BRIDGE_INSTALL_DIR/di-bridge"
-    codesign -s "$CODE_SIGN_IDENTITY" -f "$BRIDGE_INSTALL_DIR/di-bridge" 2>/dev/null || true
     cp "$CLI_SRC" "$BRIDGE_INSTALL_DIR/xisland"
     mkdir -p "$BRIDGE_INSTALL_DIR/lib"
     cp "$CLI_LIB_DIR/xisland-cli.sh" "$BRIDGE_INSTALL_DIR/lib/xisland-cli.sh"
@@ -277,13 +289,7 @@ if [[ "${X_ISLAND_BUILD_DMG:-0}" == "1" ]]; then
     echo "  Size:   $(du -h "$DMG_PATH" | cut -f1)"
     echo "  SHA256: $SHA256"
     echo ""
-    UPDATE_PRIVATE_KEY="${X_ISLAND_UPDATE_SIGNING_KEY:-$HOME/.xisland/update-signing/xisland-update-2026-11.private.key}"
-    if [[ -f "$UPDATE_PRIVATE_KEY" ]]; then
-        bash Scripts/sign-update.sh "$NORMALIZED_VERSION" "$DMG_PATH"
-    else
-        echo "Warning: update signing private key not found; DMG has no manifest/signature." >&2
-        echo "  Expected: $UPDATE_PRIVATE_KEY" >&2
-    fi
+    bash Scripts/sign-update.sh "$NORMALIZED_VERSION" "$DMG_PATH"
     echo ""
     echo "To upload to GitHub release:"
     echo "  gh release upload v$VERSION $DMG_PATH"

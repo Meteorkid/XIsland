@@ -21,6 +21,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from release_signing import verify_certificates, verify_metadata
+
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_KEY = ROOT / "Config/UpdateSigningPublicKey.txt"
 KEY_ID = (ROOT / "Config/UpdateSigningKeyID.txt").read_text().strip()
@@ -223,13 +225,14 @@ def check_bundle(data: bytes, version: str) -> None:
         try:
             app = mount / "X Island.app"
             run("codesign", "--verify", "--deep", "--strict", app)
-            info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-            require(info.get("CFBundleIdentifier") == "dev.xisland.app" and
-                    info.get("CFBundleShortVersionString") == info.get("CFBundleVersion") == version,
-                    "DMG 内应用身份或版本不匹配")
-            require(info.get("XIslandUpdateKeyID") == KEY_ID and
-                    info.get("XIslandUpdatePublicKey") == PUBLIC_KEY.read_text().strip(),
-                    "包内更新公钥与发布配置不一致")
+            try:
+                verify_metadata(app, version)
+            except ValueError as exc:
+                raise CheckError(str(exc)) from exc
+            try:
+                verify_certificates(app)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise CheckError("应用或辅助工具的发行签名证书不匹配") from exc
         finally:
             run("hdiutil", "detach", mount)
 

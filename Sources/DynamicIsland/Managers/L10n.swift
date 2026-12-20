@@ -1763,13 +1763,31 @@ enum L10n {
                   en: "Helps locate some chat windows. Quick replies work without this permission. Running from %@")
     }
 
-    static var permissionReauthAfterUpdate: String {
-        localized("permissionReauthAfterUpdate",
-                  zh: "版本已更新，旧授权条目已清理。请把 X Island 重新拖入列表。",
-                  ko: "버전이 업데이트되어 이전 권한 항목을 정리했습니다. X Island를 목록에 다시 추가하세요.",
-                  ja: "バージョン更新に伴い古い権限項目を整理しました。X Island を再度リストへ追加してください。",
-                  fr: "Version mise à jour : les anciennes entrées ont été nettoyées. Ajoutez à nouveau X Island.",
-                  en: "Version updated — old entries were cleared. Drag X Island into the list again.")
+    static var permissionAccessibilityLost: String {
+        localized("permissionAccessibilityLost",
+                  zh: "此前已允许，macOS 当前未授权。需要定位窗口时，请在系统设置中检查 %@。",
+                  ko: "이전에 허용했지만 현재 권한이 없습니다. 창을 찾으려면 시스템 설정에서 %@을 확인하세요.",
+                  ja: "以前の許可が現在は無効です。ウインドウを特定するにはシステム設定で %@ を確認してください。",
+                  fr: "Accès précédemment accordé, actuellement indisponible. Pour retrouver une fenêtre, vérifiez %@ dans Réglages Système.",
+                  en: "Previously allowed, but currently unavailable. To locate windows, check %@ in System Settings.")
+    }
+
+    static var permissionConfirmManualReset: String {
+        localized("permissionConfirmManualReset",
+                  zh: "这会清除 X Island 的辅助功能授权记录，之后需要手动重新允许。仅在系统设置中的授权条目失效时使用。",
+                  ko: "X Island의 손쉬운 사용 권한 기록을 지웁니다. 다시 허용해야 합니다. 기존 항목이 작동하지 않을 때만 사용하세요.",
+                  ja: "X Island のアクセシビリティ許可を消去します。再許可が必要です。既存の項目が機能しない場合のみ実行してください。",
+                  fr: "Efface l’autorisation Accessibilité de X Island. Vous devrez la rétablir manuellement. À utiliser uniquement si l’entrée actuelle ne fonctionne plus.",
+                  en: "This clears X Island’s Accessibility record. You will need to allow access again. Only use this if the existing entry no longer works.")
+    }
+
+    static var permissionResetFailed: String {
+        localized("permissionResetFailed",
+                  zh: "重置未成功，请在系统设置中检查辅助功能权限。",
+                  ko: "초기화에 실패했습니다. 시스템 설정에서 손쉬운 사용 권한을 확인하세요.",
+                  ja: "リセットできません。システム設定でアクセシビリティを確認してください。",
+                  fr: "Échec de la réinitialisation. Vérifiez l’accessibilité dans Réglages Système.",
+                  en: "Reset failed. Check Accessibility in System Settings.")
     }
 
     static var permissionResetAccessibility: String {

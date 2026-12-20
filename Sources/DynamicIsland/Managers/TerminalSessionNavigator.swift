@@ -20,6 +20,7 @@ enum TerminalSessionNavigationResult: Equatable, Sendable {
     case success
     case targetNotFound
     case automationDenied
+    case accessibilityDenied
     case commandFailed
 }
 
@@ -173,10 +174,12 @@ enum TerminalSessionNavigator {
             switch navigate(hostTarget, executor: executor) {
             case .success:
                 return .success
+            case .accessibilityDenied:
+                fallbackFailure = .accessibilityDenied
             case .automationDenied:
-                fallbackFailure = .automationDenied
+                if fallbackFailure != .accessibilityDenied { fallbackFailure = .automationDenied }
             case .commandFailed:
-                if fallbackFailure != .automationDenied { fallbackFailure = .commandFailed }
+                if fallbackFailure == .targetNotFound { fallbackFailure = .commandFailed }
             case .targetNotFound:
                 break
             }
@@ -452,8 +455,8 @@ enum TerminalSessionNavigator {
         if Thread.isMainThread { activate() } else { DispatchQueue.main.sync(execute: activate) }
 
         if match.isActiveTab { return .success }
-        guard AXIsProcessTrusted() else { return .automationDenied }
         guard let position = warpShortcutPosition(for: match) else { return .targetNotFound }
+        guard AXIsProcessTrusted() else { return .accessibilityDenied }
         // The shortcut is only meaningful when Warp is frontmost. Activation is
         // asynchronous, so poll briefly instead of sleeping once and posting a
         // keystroke into whatever application happens to be in front.

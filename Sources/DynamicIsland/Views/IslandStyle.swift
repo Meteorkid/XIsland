@@ -88,13 +88,19 @@ enum IslandStyle {
         scheme == .dark ? 0.14 : 0.12
     }
 
-    /// Shadow — dark drop shadow in both schemes (avoids white fog halo in dark mode).
-    static func shadowColor(for scheme: ColorScheme) -> Color {
-        .black
-    }
-
-    static func shadowOpacity(for scheme: ColorScheme) -> CGFloat {
-        scheme == .dark ? 0.42 : 0.12
+    /// 使用内描边保持轮廓，避免外投影在紧贴胶囊的透明窗口边界被截断。
+    static func shell(_ style: IslandSwitchBackgroundStyle, for scheme: ColorScheme) -> some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: style.topRadius,
+            bottomLeadingRadius: style.bottomRadius,
+            bottomTrailingRadius: style.bottomRadius,
+            topTrailingRadius: style.topRadius,
+            style: .continuous
+        )
+        return shape.fill(surface(for: scheme))
+            .overlay {
+                shape.strokeBorder(strokeColor(for: scheme).opacity(style.strokeOpacity), lineWidth: 0.5)
+            }
     }
 
     /// Accent color — calm macOS blue instead of harsh neon cyan.

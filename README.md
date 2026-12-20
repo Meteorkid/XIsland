@@ -68,7 +68,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.5.0 release notes](docs/releases/2.5.0.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
+The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.5.1 release notes](docs/releases/2.5.1.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
 
 | Agent | Target integration route | Current status |
 |---|---|---|
@@ -119,19 +119,14 @@ The [31-client capability matrix](docs/compatibility/client-capabilities.md) lin
 
 From 2.3.4 onward, releases also publish `XIsland-<version>.manifest.json` and `XIsland-<version>.manifest.sig`. The in-app updater verifies that Ed25519 signature before mounting the DMG; manual DMG installation remains available.
 
-> **macOS Gatekeeper notice:** Since the app is not signed with an Apple Developer certificate, macOS will block it on first launch. To bypass:
->
-> ```bash
-> xattr -cr /Applications/X\ Island.app
-> ```
->
-> Or: **System Settings → Privacy & Security → scroll down → click "Open Anyway"** next to the X Island warning.
+> **macOS Gatekeeper**
+> Starting with 2.5.1, official builds use a dedicated self-signed certificate and are not notarized by Apple. Verify the SHA-256 in the [release notes](docs/releases/2.5.1.md). If macOS blocks a verified download you trust, use **System Settings → Privacy & Security → Open Anyway** for X Island.
 
 ### Accessibility for session navigation
 
 Some window navigation features use macOS Accessibility. Open **Settings → Permissions** to check access for the running copy of X Island. [Quick replies](docs/compatibility/quick-reply.md) use client APIs or an explicit copy action. They require no Accessibility permission and never simulate keystrokes.
 
-See [Accessibility permission](docs/accessibility-permission.md) for details.
+Updates no longer clear Accessibility access. When moving from a previous signing identity, macOS may require a one-time confirmation. See [Accessibility permission](docs/accessibility-permission.md).
 
 ### Install with Homebrew
 

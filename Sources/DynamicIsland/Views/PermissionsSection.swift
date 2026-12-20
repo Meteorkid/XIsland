@@ -5,11 +5,11 @@ import UserNotifications
 /// 设置页「权限」面板：集中展示每项系统权限的当前状态与授权入口，
 /// 避免用户到功能触发时才发现没授权。
 struct PermissionsSection: View {
-    @State private var accessibilityGranted = AXIsProcessTrusted()
+    @State private var accessibility: AccessibilityGrant = .notGranted
     @State private var notificationsGranted = false
     @State private var notificationsKnown = false
     @State private var resetNotice: String?
-    @AppStorage("accessibilityNeedsReauth") private var needsReauth = false
+    @State private var confirmManualReset = false
 
     private var runningPath: String { Bundle.main.bundlePath }
 
@@ -17,13 +17,19 @@ struct PermissionsSection: View {
         VStack(alignment: .leading, spacing: 0) {
             row(
                 title: L10n.permissionAccessibility,
-                detail: needsReauth && !accessibilityGranted
-                    ? L10n.permissionReauthAfterUpdate
+                detail: accessibility == .lost
+                    ? String(format: L10n.permissionAccessibilityLost, runningPath)
                     : String(format: L10n.permissionAccessibilityDetailPath, runningPath),
-                state: accessibilityGranted ? .granted : .missing,
-                open: { AccessibilityDragHelper.shared.present() },
+                state: accessibility == .granted ? .granted : .missing,
+                open: {
+                    if AccessibilityGrant.read() == .granted {
+                        SystemPrivacySettings.openAccessibility()
+                    } else {
+                        AccessibilityDragHelper.shared.present()
+                    }
+                },
                 reveal: { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) },
-                openTitle: L10n.permissionOpenAndFloat
+                openTitle: accessibility == .granted ? L10n.permissionOpenSettings : L10n.permissionOpenAndFloat
             )
             divider
             row(
@@ -52,16 +58,24 @@ struct PermissionsSection: View {
                     .buttonStyle(.plain)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                Button(L10n.permissionResetAccessibility) { resetAccessibility() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                if accessibility == .lost {
+                    Button(L10n.permissionResetAccessibility) { confirmManualReset = true }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
                 Button(L10n.permissionRefresh) { refresh() }
                     .buttonStyle(.plain)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.cyan)
             }
             .padding(.top, 8)
+        }
+        .alert(L10n.permissionResetAccessibility, isPresented: $confirmManualReset) {
+            Button(L10n.permissionCancel, role: .cancel) {}
+            Button(L10n.permissionResetAccessibility, role: .destructive) { resetAccessibility() }
+        } message: {
+            Text(L10n.permissionConfirmManualReset)
         }
         .task { refresh() }
         // 从系统设置切回来时立即重新检测：授权生效不需要重启应用。
@@ -139,33 +153,37 @@ struct PermissionsSection: View {
     }
 
     private func refresh() {
-        accessibilityGranted = AXIsProcessTrusted()
-        if accessibilityGranted, needsReauth {
-            // 授权成功后清除「版本更新需重新授权」标记。
-            needsReauth = false
+        accessibility = AccessibilityGrant.read()
+        if accessibility == .granted {
+            resetNotice = nil
+            confirmManualReset = false
         }
         Task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             await MainActor.run {
                 notificationsKnown = settings.authorizationStatus != .notDetermined
-                notificationsGranted = settings.authorizationStatus == .authorized
+                notificationsGranted = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             }
         }
     }
 
-    /// 清掉本 bundle id 的旧授权记录（列表里可能残留之前版本的条目），随后重新拖入。
+    /// 只允许用户在权限页明确确认。确认期间如果已重新获准，不得清除新授权。
     private func resetAccessibility() {
+        guard !AppPreferences.isIsolated, let identifier = Bundle.main.bundleIdentifier,
+              AccessibilityGrant.read() == .lost else {
+            refresh()
+            return
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        process.arguments = ["reset", "Accessibility",
-                             Bundle.main.bundleIdentifier ?? "dev.xisland.app"]
+        process.arguments = ["reset", "Accessibility", identifier]
         do {
             try process.run()
             process.waitUntilExit()
-            resetNotice = L10n.permissionResetDone
+            resetNotice = process.terminationStatus == 0 ? L10n.permissionResetDone : L10n.permissionResetFailed
         } catch {
             resetNotice = error.localizedDescription
         }
-        accessibilityGranted = AXIsProcessTrusted()
+        refresh()
     }
 }

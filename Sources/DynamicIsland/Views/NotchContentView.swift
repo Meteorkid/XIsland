@@ -173,10 +173,6 @@ struct NotchContentView: View {
         isExpanded ? expandedHeight : collapsedOuterHeight
     }
 
-    private var pillFillColor: Color { IslandStyle.surface(for: themeManager.resolvedScheme) }
-
-    private var pillStrokeOpacity: CGFloat { IslandStyle.strokeOpacity(for: themeManager.resolvedScheme) }
-
     /// 0 = collapsed strip (flat top), 1 = full expanded card — follows `shapeHeight` during spring so corners don’t snap before size.
     private var notchShapeOpenProgress: CGFloat {
         NotchShapeGeometry.openProgress(
@@ -471,41 +467,14 @@ struct NotchContentView: View {
     // 拆分泛型修饰链，避免较旧Swift编译器在整段body上类型推断超时。
     private var islandSurface: some View {
         ZStack(alignment: .top) {
-            IslandSwitchBackground(topRadius: notchTopCornerRadius, bottomRadius: notchBottomCornerRadius,
-                fillColor: NSColor(pillFillColor),
-                shadowOpacity: IslandStyle.shadowOpacity(for: themeManager.resolvedScheme) + 0.02 * notchShapeOpenProgress,
-                shadowRadius: 10 + 10 * notchShapeOpenProgress, shadowOffsetY: 3 + notchShapeOpenProgress,
-                strokeOpacity: pillStrokeOpacity + (isHoveringPill ? 0.15 : 0)) { style in
-                UnevenRoundedRectangle(
-                    topLeadingRadius: style.topRadius,
-                    bottomLeadingRadius: style.bottomRadius,
-                    bottomTrailingRadius: style.bottomRadius,
-                    topTrailingRadius: style.topRadius,
-                    style: .continuous
-                )
-                .fill(pillFillColor)
-                .shadow(
-                    color: IslandStyle.shadowColor(for: themeManager.resolvedScheme)
-                        .opacity(style.shadowOpacity),
-                    radius: style.shadowRadius,
-                    y: style.shadowOffsetY
-                )
-                .overlay {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: style.topRadius,
-                        bottomLeadingRadius: style.bottomRadius,
-                        bottomTrailingRadius: style.bottomRadius,
-                        topTrailingRadius: style.topRadius,
-                        style: .continuous
-                    )
-                    .strokeBorder(
-                        IslandStyle.strokeColor(for: themeManager.resolvedScheme)
-                            .opacity(style.strokeOpacity),
-                        lineWidth: 0.5
-                    )
-                }
+            let scheme = themeManager.resolvedScheme
+            IslandSwitchBackground(
+                topRadius: notchTopCornerRadius, bottomRadius: notchBottomCornerRadius,
+                fillColor: NSColor(IslandStyle.surface(for: scheme)),
+                strokeOpacity: IslandStyle.strokeOpacity(for: scheme) + (isHoveringPill ? 0.15 : 0)
+            ) { style in
+                IslandStyle.shell(style, for: scheme)
             }
-            // 指针进入不再缩放面板：果冻效果会让窗口看起来变大而信息不变，已移除。
             .frame(width: shapeWidth, height: shapeHeight)
 
             expandedContent
