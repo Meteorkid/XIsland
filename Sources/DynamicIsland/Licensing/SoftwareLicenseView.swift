@@ -150,7 +150,7 @@ struct SoftwareLicenseView: View {
         case .active(let payload):
             switch payload.kind {
             case .trial: return isChinese ? "7 天试用中" : "7-day trial active"
-            case .monthly: return isChinese ? "一个月授权已激活" : "1 month license active"
+            case .monthly: return isChinese ? "限时授权已激活" : "Time-limited license active"
             case .annual: return isChinese ? "一年授权已激活" : "1 year license active"
             case .lifetime: return isChinese ? "永久授权已激活" : "Lifetime license active"
             }
