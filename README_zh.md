@@ -66,7 +66,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.1 发行说明](docs/releases/2.5.1.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
+[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.2 发行说明](docs/releases/2.5.2.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
