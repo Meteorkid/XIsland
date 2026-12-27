@@ -1,6 +1,6 @@
 # X Island 本机离线适配验收
 
-2026-12-26 · macOS · 基于 2.5.2 的未发布源码
+2026-12-26 · macOS · 3.0.0 发布前验收，基于 2.5.2。下文保留当次测试环境与结果。
 
 **结论**　Claude Code 与 WorkBuddy 随包 CLI 已经通过原生事件、工具实读、定向续聊和隔离接收器重启验证。Codex 实测指定线程续聊，但没有替用户确认 hooks 信任。Cursor 的短时回复、Grok 终端和共享 Copilot 只通过本地回放。32 个入口的能力与限制见[客户端矩阵](client-capabilities.md)。
 

@@ -1,6 +1,6 @@
 # Cursor 接入 X Island
 
-更新日期 2026-12-26 · 以下新增发现逻辑为基于 2.5.2 的未发布修复。
+更新日期 2026-12-26 · 以下发现逻辑从 X Island 3.0.0 起生效。
 
 桥接程序缺失时，先按[桥接排查说明](README.md#桥接程序缺失时)确认是否已准备。
 
@@ -31,7 +31,7 @@ fi
 
 ### 用户级与项目级
 
-- 用户级 `~/.cursor/hooks.json` 是自动配置和检查的入口。2.5.2 及更早版本可能漏掉仅安装 CLI 的场景。未发布修复可识别 `cursor-agent` 和解析到它的 `agent` 符号链接。单独的同名命令或编辑器启动脚本不算安装证据。
+- 用户级 `~/.cursor/hooks.json` 是自动配置和检查的入口。2.5.2 及更早版本可能漏掉仅安装 CLI 的场景。3.0.0 可识别 `cursor-agent` 和解析到它的 `agent` 符号链接。单独的同名命令或编辑器启动脚本不算安装证据。
 - 项目级 `.cursor/hooks.json` 位于 **Cursor 实际打开的工作区根目录**。CLI 使用项目级配置时请核对该目录，父目录中的 hooks 文件可能不会加载。如果用户级条目在 CLI 中未触发，可选一个本机专用测试工作区，先备份它的 hooks 文件，再把已核实的 X Island 条目合并到该项目级文件，保留原有条目。含本机绝对路径的测试配置适合留在本地。 [Cursor 支持团队对加载路径的说明](https://forum.cursor.com/t/cursor-cli-2026-11-05-macos-user-level-cursor-hooks-json-is-never-loaded-project-level-cursor-hooks-json-works/177989/7)
 
 ## 在 Cursor 确认
@@ -55,7 +55,7 @@ Cursor 的 Shell 与 MCP 权限请求仍由 Cursor 作最终决定。对应的 `
 
 ## 可选的短时回复
 
-基于 2.5.2 的未发布源码增加了「设置 → 行为 → 快捷回复 → Cursor 完成后允许原会话回复」。默认关闭。启用前请确认任务提醒、完成提醒与回复框已开启。旧版 `stop` 只观察，需通过 X Island 核对本机管理的命令，重新加载后再开新会话。
+3.0.0 增加了「设置 → 通用 → 行为 → 快捷回复 → Cursor 完成后允许原会话回复」。默认关闭。启用前请确认任务提醒、完成提醒与回复框已开启。旧版 `stop` 只观察，需通过 X Island 核对本机管理的命令，重新加载后再开新会话。
 
 仅首个正常完成且有唯一聊天、工作区和回合标识的 `stop` 最多等待 18 秒。主动发送时，X Island 通过当前调用返回 `followup_message`。短时回复不更改工具权限。关闭、超时、子代理、自动跟进、身份不明时都不自动发送。客户端可能不报告相应的 `beforeSubmitPrompt`，应先在原会话核对草稿是否已到达。详见[快捷回复](quick-reply.md)和[窗口版 hooks](https://docs.grok.com/build/agents-window/hooks)。
 

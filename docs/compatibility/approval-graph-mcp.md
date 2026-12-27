@@ -44,7 +44,7 @@ not lost when the App starts after the client. A configured client waits for a
 matching MCP handshake under the current definition; an older hook-only
 observation cannot be reused after MCP is enabled.
 
-In the unreleased update based on 2.5.2, **Waiting for tasks** means the map server answered but the client has not reported task activity. **Waiting for MCP** means the task arrived first. The details list separate timestamps for these two events. A map handshake alone does not confirm task delivery. A grant that has been revoked must be followed by fresh evidence.
+In X Island 3.0.0, **Waiting for tasks** means the map server answered but the client has not reported task activity. **Waiting for MCP** means the task arrived first. The details list separate timestamps for these two events. A map handshake alone does not confirm task delivery. A grant that has been revoked must be followed by fresh evidence.
 
 Turning off the approval context map removes only exact X Island entries and
 leaves unrelated MCP servers intact. Cleanup is repeated at startup so an app exit

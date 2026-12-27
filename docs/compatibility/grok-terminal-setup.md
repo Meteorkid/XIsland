@@ -1,6 +1,6 @@
 # Grok Terminal UI 接入 X Island
 
-适用于基于 2.5.2 的未发布 macOS 源码。独立的 `grok` 终端和 Grok Build 的 Agents Window 分开接入。只使用图形窗口时请看 [Cursor 与 Agents Window 指南](cursor-setup.md)。
+适用于 X Island 3.0.0 的 macOS 版本。独立的 `grok` 终端和 Grok Build 的 Agents Window 分开接入。只使用图形窗口时请看 [Cursor 与 Agents Window 指南](cursor-setup.md)。
 
 ## 配置
 

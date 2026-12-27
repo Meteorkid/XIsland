@@ -2,9 +2,9 @@
 
 更新日期 2026-12-26
 
-**先检查会话类型。** 基于 2.5.2 的未发布修复可以在 VS Code 与 Insiders 的应用包内核对 GitHub 的 Copilot Chat 扩展清单。仅发现内置扩展时，X Island 不自动写入旧 Local 配置，也不会将其当成已登录或已收到任务。只有现有 Local 会话适用下方注册方法。新 Copilot 运行时请按[微软的迁移说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)核对。
+**先检查会话类型。** 3.0.0 可以在 VS Code 与 Insiders 的应用包内核对 GitHub 的 Copilot Chat 扩展清单。仅发现内置扩展时，X Island 不自动写入旧 Local 配置，也不会将其当成已登录或已收到任务。只有现有 Local 会话适用下方注册方法。新 Copilot 运行时请按[微软的迁移说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)核对。
 
-此处只适用于 **Local** 会话。新版 VS Code Copilot 和独立 CLI 在未发布源码中共用[个人 hooks 配置](copilot-cli-setup.md)。不要同时为同一会话重复注册两套观察器。SSH、容器、云端和其他宿主需分别核对。
+此处只适用于 **Local** 会话。新版 VS Code Copilot 和独立 CLI 在 3.0.0 中共用[个人 hooks 配置](copilot-cli-setup.md)。不要同时为同一会话重复注册两套观察器。SSH、容器、云端和其他宿主需分别核对。
 
 ## 配置
 
@@ -14,7 +14,7 @@
 
 VS Code 的上游文档已将 Local 标为弃用，计划于 2027 年 2 月移除。`chat.hookFilesLocations` 是 Local 的发现入口。只有新 Copilot harness 的版本需要分别验证其接入。 [VS Code Local 与 Copilot hooks 说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)
 
-在本次未发布修复中，自动注册仅作用于检测到用户安装 Copilot 扩展的版本。正式版与 Insiders 同时安装时请按版本分别核对。仅内置扩展的另一版不会收到旧配置。切换版本后需重新验证当前来源的活动。
+在 3.0.0 中，自动注册仅作用于检测到用户安装 Copilot 扩展的版本。正式版与 Insiders 同时安装时请按版本分别核对。仅内置扩展的另一版不会收到旧配置。切换版本后需重新验证当前来源的活动。
 
 ## 在 VS Code 核对与授权
 

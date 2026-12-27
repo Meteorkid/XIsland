@@ -2,7 +2,7 @@
 
 更新日期 2026-12-26
 
-本指南针对基于 2.5.2 的未发布源码。VS Code 新版 Copilot 与独立 CLI 的个人 hooks 共用一个入口。旧 Local 仍有[独立指南](vscode-copilot-setup.md)，远程、容器和云端环境需另验。参阅[微软迁移说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)和 [GitHub 配置参考](https://docs.github.com/en/copilot/reference/hooks-configuration)。
+本指南适用于 X Island 3.0.0。VS Code 新版 Copilot 与独立 CLI 的个人 hooks 共用一个入口。旧 Local 仍有[独立指南](vscode-copilot-setup.md)，远程、容器和云端环境需另验。参阅[微软迁移说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)和 [GitHub 配置参考](https://docs.github.com/en/copilot/reference/hooks-configuration)。
 
 ## 配置
 

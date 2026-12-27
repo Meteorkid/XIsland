@@ -63,5 +63,5 @@ swift test --filter IntegrationSetupRenderTests
 - 展开高度按受限内容的实测值计算，不能回读外层窗口高度。测单任务、多任务、同数量正文变化、过滤与回复框切换。
 - 岛外壳只在形状内部描边。修改背景或动效后运行 `IslandShellRenderingTests`，确认深浅外观和展开过渡的外沿保持透明。
 - 构建变更不得自动重置系统权限。辅助功能以当前进程的无弹窗检测为准，本地签名固定后需核对两次构建的 designated requirement，并验证分发流程不隐式使用本机开发证书。
-- 正式包按 Config/ReleaseSigningCertificate.json 固定证书，发布前和下载后同时核对三个可执行文件的证书与跨账户执行权限，禁止静默降级为临时签名。
+- 正式包按 Config/ReleaseSigningCertificate.json 固定证书，发布前和下载后同时核对三个可执行文件的证书与跨账户执行权限，禁止静默降级为临时签名。私有工作树打包须显式设置 CLI 库为 0644，不继承源码的 0600。
 - 接入验收按任务活动和 MCP 握手分别取证。两种到达顺序、撤销后重连与旧记录恢复都要测，连接器握手不能代替任务上报。
