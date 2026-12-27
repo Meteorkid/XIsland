@@ -4,8 +4,7 @@ cask "x-island" do
   version "3.0.0"
   sha256 "e9cd92d2b4889906cd508d0ed5892bc9a935b75aa1f0dc5d4a3d534ba6265a65"
 
-  url "https://github.com/Meteorkid/XIsland/releases/download/v#{version}/XIsland-#{version}.dmg",
-      verified: "github.com/Meteorkid/XIsland/"
+  url "https://github.com/Meteorkid/XIsland/releases/download/v#{version}/XIsland-#{version}.dmg"
   name "X Island"
   desc "Dynamic Island-style AI coding agent control panel"
   homepage "https://github.com/Meteorkid/XIsland"
@@ -15,7 +14,7 @@ cask "x-island" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "X Island.app"
 
