@@ -75,7 +75,6 @@ struct PreferencesView: View {
     @State private var historyOperationError: String?
     @State private var configurationTasks: [AgentType: Task<Void, Never>] = [:]
     @AppStorage("historyRetentionDays") private var historyRetentionDays = 30
-    @State private var isShowingInstallConfirmation = false
     @State private var showAddServerSheet = false
     @State private var serverLabel = ""
     @State private var serverHost = ""
@@ -163,20 +162,6 @@ struct PreferencesView: View {
             for task in configurationTasks.values { task.cancel() }
             configurationTasks.removeAll()
         }
-        .confirmationDialog(
-            "Install update now?",
-            isPresented: $isShowingInstallConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Install Update") {
-                Task { @MainActor in
-                    await updateManager.installUpdate()
-                }
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("X Island will close and relaunch to finish the update.")
-        }
         .onAppear {
             applyPendingPaneSelectionIfNeeded()
             if !licensedFeaturesAvailable, ![.license, .history, .approvalHistory, .about, .automation].contains(selection) { selection = .license }
@@ -216,7 +201,7 @@ struct PreferencesView: View {
                             Image(systemName: pane.icon)
                                 .font(.system(size: 16, weight: .medium))
 
-                            if pane == .about, hasUpdateAvailable {
+                            if pane == .about, updateManager.installActionTitle != nil {
                                 Circle()
                                     .fill(Color.orange)
                                     .frame(width: 7, height: 7)
@@ -1556,7 +1541,7 @@ struct PreferencesView: View {
                     }
                     dividerLine
                     row(L10n.aboutStatus, subtitle: updateStatusDetailText) {
-                        Text(updateStatusText)
+                        Text(updateManager.statusTitle)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(updateStatusColor)
                             .multilineTextAlignment(.trailing)
@@ -1581,7 +1566,7 @@ struct PreferencesView: View {
                     dividerLine
                     row(L10n.aboutActions) {
                         HStack(spacing: 8) {
-                            Button(updateCheckButtonTitle) {
+                            Button(updateManager.checkActionTitle) {
                                 Task { @MainActor in
                                     await updateManager.checkForUpdates()
                                 }
@@ -1590,12 +1575,12 @@ struct PreferencesView: View {
                             .disabled(isCheckingForUpdates || isInstallingUpdate)
                             .accessibilityIdentifier(TestAccessibility.updateCheckButton)
 
-                            if canInstallUpdate {
-                                Button(updateInstallButtonTitle) {
-                                    isShowingInstallConfirmation = true
+                            if let action = updateManager.installActionTitle {
+                                Button(action) {
+                                    Task { @MainActor in await updateManager.installUpdate() }
                                 }
-                                .controlSize(.small)
-                                .disabled(isInstallingUpdate)
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
                                 .accessibilityIdentifier(TestAccessibility.updateInstallButton)
                             }
                         }
@@ -2047,12 +2032,8 @@ struct PreferencesView: View {
         return false
     }
 
-    private var canInstallUpdate: Bool {
-        Self.shouldShowInstallButton(state: updateManager.state, latestRelease: updateManager.latestRelease)
-    }
-
     private var updateLatestReleaseText: String {
-        updateManager.latestRelease?.normalizedVersion ?? "Not checked yet"
+        updateManager.latestRelease?.normalizedVersion ?? (L10n.isChinese ? "暂无版本信息" : "Not checked yet")
     }
 
     private var updateLastCheckedText: String {
@@ -2063,40 +2044,12 @@ struct PreferencesView: View {
         return lastCheckedAt.formatted(date: .abbreviated, time: .shortened)
     }
 
-    private var updateCheckButtonTitle: String {
-        isCheckingForUpdates ? "Checking..." : "Check for Updates"
-    }
-
-    private var updateInstallButtonTitle: String {
-        if let version = updateManager.latestRelease?.normalizedVersion {
-            return "Install \(version)"
-        }
-        return "Install Update"
-    }
-
-    private var updateStatusText: String {
-        switch updateManager.state {
-        case .idle:
-            return canInstallUpdate ? "Update ready" : "Idle"
-        case .checking:
-            return "Checking"
-        case .upToDate:
-            return "Up to date"
-        case .updateAvailable(let version):
-            return "Version \(version) available"
-        case .installing(let stage):
-            return stage.capitalized
-        case .failed:
-            return "Failed"
-        }
-    }
-
     private var updateStatusDetailText: String? {
         switch updateManager.state {
         case .failed(let message):
             return message
         case .installing:
-            return "X Island will close and relaunch when installation is ready."
+            return L10n.isChinese ? "验证通过并保存历史后，X Island 会自动重启。" : "X Island will restart after verification and saving history."
         default:
             return nil
         }
@@ -2113,35 +2066,6 @@ struct PreferencesView: View {
         default:
             return .secondary
         }
-    }
-
-    private var hasUpdateAvailable: Bool {
-        switch updateManager.state {
-        case .updateAvailable:
-            return true
-        case .idle:
-            if let version = updateManager.latestRelease?.normalizedVersion {
-                return UpdateManager.isRemoteVersionNewer(version, than: updateManager.currentVersion)
-            }
-            return false
-        default:
-            return false
-        }
-    }
-
-    static func shouldShowInstallButton(
-        state: UpdateManager.State,
-        latestRelease: UpdateManager.ReleaseInfo?
-    ) -> Bool {
-        guard latestRelease?.dmgURL != nil else {
-            return false
-        }
-
-        if case .updateAvailable = state {
-            return true
-        }
-
-        return false
     }
 
     private static let timeFormatter: DateFormatter = {

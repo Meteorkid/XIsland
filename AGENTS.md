@@ -20,6 +20,7 @@ Windows 客户端的构建和测试另见 [windows/AGENTS.md](windows/AGENTS.md)
 - 会话隔离用 `swift test --filter SessionManagerMirrorIsolationTests`。
 - 文档链接、Swift 安全检查与发布元数据用 `bash Scripts/run-quality-gates.sh`。
 - 构建目录内的旧校验文件会影响发布预检，先核对其版本。
+- 检查更新须覆盖网页超时、API 限流和官网版本滞后。仅在原清单验签通过后尝试备用包，禁止因校验失败换源。
 - 发布后用 `python3 -B Scripts/verify_published_release.py` 检查官网两种语言、GitHub Latest、main 和独立 Tap，逐个下载核对，避免旧版本入口遗漏。
 - 两仓 Cask 保持一致，使用默认 URL 校验和 `depends_on macos: :sonoma`，用 `brew info --cask --json=v2 meteorkid/tap/x-island` 核对最低版本并确认无弃用警告。
 - 应用联调脚本依赖运行中的客户端，先看脚本对测试目录和接收端的要求。

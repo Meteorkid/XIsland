@@ -125,7 +125,7 @@ final class AppDiagnosticsSnapshotTests: XCTestCase {
 
     func testSnapshotIncludesPreferencesAccessibilityIdentifiersWhenPreferencesVisible() {
         let sessionManager = SessionManager()
-        let updateManager = UpdateManager()
+        let updateManager = UpdateManager(currentVersion: "1.2.8", updatePublicKey: nil)
         let release = UpdateManager.ReleaseInfo(
             tagName: "v1.2.9",
             htmlURL: URL(string: "https://github.com/release")!,
@@ -154,5 +154,11 @@ final class AppDiagnosticsSnapshotTests: XCTestCase {
             TestAccessibility.updateCheckButton,
             TestAccessibility.updateInstallButton,
         ])
+        for state in [UpdateManager.State.checking, .installing(stage: "downloading"), .upToDate] {
+            updateManager.state = state
+            let hidden = AppDiagnosticsSnapshot.make(sessionManager: sessionManager, updateManager: updateManager,
+                                                     islandState: "collapsed", preferencesVisible: true)
+            XCTAssertFalse(hidden.visibleAccessibilityIdentifiers.contains(TestAccessibility.updateInstallButton))
+        }
     }
 }

@@ -2,6 +2,18 @@
 
 X Island 2.3.4 起，应用内更新不再依赖 Developer ID Team ID，而是验证独立的 Ed25519 更新清单签名。
 
+## 应用内更新（下一版候选）
+
+- 点菜单栏的「检查更新」，或打开「设置 → 关于」。看到「更新至对应版本并重启」后点一次，程序会下载、验签、保存历史并在替换后请求重启。后台定时检查不会自动安装。未提交的快捷回复草稿仅在内存中，请先处理草稿。
+- 先读取 GitHub 最新正式版的跳转地址。已是同版时不会继续请求 API。有新版本时读取对应发布记录，API 限流仍可使用已核对的正式标签。网页入口不可用时，独立查询发布 API。
+- 两个入口均没有有效结果时，从官网固定下载入口读取重定向中的 X Island 版本。不会保存临时下载链接。官网提供 DMG，签名清单和签名文件仍由 GitHub 提供。若它们也无法取得，界面会提示稍后重试。
+- GitHub 的安装包下载发生可重试网络错误时，已通过原清单验签的安装流程会再从官网下载一次。备用包也须与指定版本、文件名、SHA-256 和代码签名检查匹配。签名或摘要不符时停止，不自动换源重试。
+- 如果磁盘上的副本已被手动更新，请重新打开「应用程序」里的 X Island。若从只读磁盘映像运行，请先复制到可写的应用目录再使用更新功能。
+
+开发验证使用独立的构建位置，避免对日常安装执行替换。
+
+    swift test --scratch-path "$(mktemp -d)" --filter 'UpdateManager|AppUpdater|AppUpdateTermination|PreferencesView|AppDiagnosticsSnapshot'
+
 ## 文件位置
 
 - 公钥：`Config/UpdateSigningPublicKey.txt`，随源码提交，构建时写入 App 的 `XIslandUpdatePublicKey`。

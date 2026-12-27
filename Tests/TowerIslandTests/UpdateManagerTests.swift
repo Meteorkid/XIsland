@@ -212,7 +212,7 @@ final class UpdateManagerTests: XCTestCase {
 
         XCTAssertNil(manager.latestRelease)
         if case .failed(let message) = manager.state {
-            XCTAssertEqual(message, "Unable to check for updates.")
+            XCTAssertEqual(message, L10n.isChinese ? "未能确认正式版信息，请稍后重新检查。" : "Cannot verify release information. Check again shortly.")
         } else {
             XCTFail("Expected failed state when release payload cannot be decoded")
         }
@@ -253,7 +253,7 @@ final class UpdateManagerTests: XCTestCase {
                 await gate.wait()
             }
         )
-        let manager = UpdateManager(updater: updater)
+        let manager = UpdateManager(updater: updater, currentVersion: "1.0.0")
         manager.latestRelease = release
 
         let task = Task { @MainActor in
@@ -312,7 +312,7 @@ final class UpdateManagerTests: XCTestCase {
             }
             throw AppUpdaterError.terminationCancelled
         })
-        let manager = UpdateManager(updater: updater)
+        let manager = UpdateManager(updater: updater, currentVersion: "1.0.0")
         manager.latestRelease = .init(tagName: "v2.0.2", htmlURL: URL(string: "https://example.invalid/release")!,
             publishedAt: Date(), assets: [.init(name: "XIsland-2.0.2.dmg", browserDownloadURL: URL(string: "https://github.com/update.dmg")!)],
             body: "XIsland-2.0.2.dmg SHA256: " + String(repeating: "a", count: 64))
@@ -361,7 +361,7 @@ final class UpdateManagerTests: XCTestCase {
                 await capturedHash.store(expectedSHA256)
             }
         )
-        let manager = UpdateManager(updater: updater)
+        let manager = UpdateManager(updater: updater, currentVersion: "1.0.0")
         manager.latestRelease = release
 
         await manager.installUpdate()
@@ -453,7 +453,7 @@ final class UpdateManagerTests: XCTestCase {
         await manager.checkForUpdates()
 
         if case .failed(let message) = manager.state {
-            XCTAssertEqual(message, "Unable to check for updates.")
+            XCTAssertEqual(message, L10n.isChinese ? "当前处于离线状态，联网后请重新检查。" : "You are offline. Reconnect and check again.")
         } else {
             XCTFail("Expected failed state when update check cannot complete")
         }
@@ -476,7 +476,7 @@ final class UpdateManagerTests: XCTestCase {
 
         await manager.checkForUpdates()
         if case .failed(let message) = manager.state {
-            XCTAssertEqual(message, "Unable to check for updates.")
+            XCTAssertEqual(message, L10n.isChinese ? "无法连接更新服务，请检查网络后重试。" : "Cannot connect to the update service. Check your connection and retry.")
         } else {
             XCTFail("Expected first check to fail for transient network error")
         }
@@ -580,5 +580,46 @@ final class UpdateManagerTests: XCTestCase {
     func testTreatsWhitespaceOnlyVersionsAsNotNewer() {
         XCTAssertFalse(UpdateManager.isRemoteVersionNewer("   ", than: "1.0.0"))
         XCTAssertFalse(UpdateManager.isRemoteVersionNewer("1.0.1", than: "   "))
+    }
+
+    @MainActor
+    func testLocalVersionAndOlderReleaseNeverLaunchInstaller() async throws {
+        let calls = AppUpdaterTests.URLRecorder()
+        let updater = AppUpdater(installImpl: { _, url, _, _, _ in calls.append(url) })
+        let manager = UpdateManager(updater: updater)
+        for version in [manager.currentVersion, "0.0.0"] {
+            let name = AppUpdater.dmgFilename(for: version)
+            manager.latestRelease = .init(tagName: "v\(version)", htmlURL: URL(string: "https://github.com/release")!,
+                publishedAt: Date(), assets: [.init(name: name, browserDownloadURL: URL(string: "https://github.com/" + name)!)],
+                body: name + " SHA256: " + String(repeating: "0", count: 64))
+            await manager.installUpdate()
+            XCTAssertTrue(calls.all().isEmpty)
+            XCTAssertEqual(manager.state, .upToDate)
+        }
+    }
+
+    @MainActor
+    func testNewerUnsignedReleaseDoesNotOfferOneClickInstallationInSignedBuild() {
+        let manager = UpdateManager(currentVersion: "3.0.0", updatePublicKey: "test-key")
+        let url = URL(string: "https://github.com/Meteorkid/XIsland/releases/download/v3.1.0/XIsland-3.1.0.dmg")!
+        manager.applyCheckResult(.init(tagName: "v3.1.0", htmlURL: url, publishedAt: Date(),
+                                       assets: [.init(name: url.lastPathComponent, browserDownloadURL: url)]))
+        guard case .failed = manager.state else { return XCTFail("Missing signed manifest must be reported before install") }
+        XCTAssertNil(manager.latestRelease)
+    }
+
+    @MainActor
+    func testReadOnlyInstallLocationClearsTheRetryAction() async {
+        let updater = AppUpdater(installImpl: { _, _, _, _, _ in throw AppUpdaterError.readOnlyLocation })
+        let manager = UpdateManager(updater: updater, currentVersion: "2.5.1", updatePublicKey: nil)
+        let name = "XIsland-3.0.0.dmg"
+        manager.applyCheckResult(.init(tagName: "v3.0.0", htmlURL: URL(string: "https://github.com/release")!,
+            publishedAt: Date(), assets: [.init(name: name, browserDownloadURL: URL(string: "https://github.com/" + name)!)],
+            body: name + " SHA256: " + String(repeating: "0", count: 64)))
+        XCTAssertNotNil(manager.installActionTitle)
+        await manager.installUpdate()
+        guard case .failed(let message) = manager.state else { return XCTFail("Expected location instructions") }
+        XCTAssertTrue(message.contains("可写") || message.contains("writable"))
+        XCTAssertNil(manager.installActionTitle)
     }
 }

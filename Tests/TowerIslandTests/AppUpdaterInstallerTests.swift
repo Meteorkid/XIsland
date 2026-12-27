@@ -86,16 +86,20 @@ final class AppUpdaterInstallerTests: XCTestCase {
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
         }
 
-        func run(failure: String = "", expectedTeamIdentifier: String = "TESTTEAM123") throws -> (status: Int32, output: String) {
+        func run(failure: String = "", expectedTeamIdentifier: String = "TESTTEAM123",
+                 beforeHelper: (() throws -> Void)? = nil) throws -> (status: Int32, output: String) {
             let script = root.appendingPathComponent("installer.sh")
+            let target = try beforeHelper.map { _ in try AppUpdater.InstallTarget(path: app.path, runningVersion: "3.0.0") }
             try AppUpdater.makeInstallerScript(
                 currentPID: .max,
                 mountedAppPath: source.path,
                 appPath: app.path,
+                installed: target,
                 mountDirectory: source.deletingLastPathComponent().path,
                 tempDirectory: temporary.path,
                 expectedTeamIdentifier: expectedTeamIdentifier
             ).write(to: script, atomically: true, encoding: .utf8)
+            try beforeHelper?()
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = [script.path]
@@ -416,6 +420,27 @@ final class AppUpdaterInstallerTests: XCTestCase {
         if ["hash", "download"].contains(failure) {
             XCTAssertTrue(commands.all().isEmpty)
         }
+    }
+
+    func testInstallerDoesNotOverwriteAConcurrentManualUpgrade() throws {
+        let fixture = try InstallerFixture()
+        func markVersion(_ version: String) throws {
+            let directory = fixture.app.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let plist = ["CFBundleIdentifier": "dev.xisland.app", "CFBundleShortVersionString": version]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: directory.appendingPathComponent("Info.plist"))
+        }
+        try markVersion("3.0.0")
+        let result = try fixture.run {
+            try FileManager.default.moveItem(at: fixture.app, to: fixture.root.appendingPathComponent("previous-install"))
+            try markVersion("3.2.0")
+            try "manual".write(to: fixture.app.appendingPathComponent("marker"), atomically: true, encoding: .utf8)
+        }
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertEqual(fixture.marker(), "manual")
+        XCTAssertFalse(fixture.events.contains("open:"))
+        try fixture.assertClean()
     }
 }
 
