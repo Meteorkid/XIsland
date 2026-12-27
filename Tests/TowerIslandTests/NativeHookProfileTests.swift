@@ -11,6 +11,7 @@ final class NativeHookProfileTests: XCTestCase {
             .droid: ".factory/hooks.json",
             .geminiCli: ".gemini/settings.json",
             .tabnine: ".tabnine/agent/settings.json",
+            .grokTerminal: ".grok/hooks/xisland.json",
         ]
         for agent in AgentType.allCases {
             if let path = expected[agent] {

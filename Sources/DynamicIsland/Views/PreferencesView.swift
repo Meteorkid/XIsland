@@ -351,7 +351,7 @@ struct PreferencesView: View {
                         Toggle("", isOn: $taskAttentionEnabled).labelsHidden()
                     }
                     dividerLine
-                    QuickReplySettingsView()
+                    QuickReplySettingsView { sessionManager.quickReply.relay.revokeCursorOffers() }
                     dividerLine
                     settingRow(L10n.approvalContextMap, id: ApprovalContextMapSettings.enabledKey,
                                description: L10n.approvalContextMapDescription) {
@@ -1706,17 +1706,18 @@ struct PreferencesView: View {
         case .modelSource: L10n.hookViaModelClient
         case .externalKiro: L10n.hookViaKiro
         }
-        let cachedLabel = Self.integrationStatusLabel(setup?.phase, language: L10n.effectiveLanguage)
+        let cachedLabel = setup?.channels?.status(language: L10n.effectiveLanguage)
+            ?? Self.integrationStatusLabel(setup?.phase, language: L10n.effectiveLanguage)
         let label = agent == .muse && setup?.phase == .connected
             ? (L10n.effectiveLanguage.hasPrefix("zh") ? "已收到文件上报" : "Report received")
             : (agent == .glm ? routeLabel ?? cachedLabel : cachedLabel)
         let color: Color = switch setup?.phase {
-        case .connected: .green
+        case .connected: setup?.fullyConnected == true ? .green : .secondary.opacity(0.4)
         case .needsAuthorization, .checkFailed: .orange
         default: .secondary.opacity(0.4)
         }
         return VStack(alignment: .leading, spacing: 0) {
-            row(agent.displayName, subtitle: agent == .muse
+            row(setup?.displayName ?? agent.displayName, subtitle: agent == .muse
                 ? (L10n.effectiveLanguage.hasPrefix("zh") ? "本机文件上报" : "Local file reports") : routeLabel) {
                 HStack(spacing: 10) {
                     HStack(spacing: 4) {

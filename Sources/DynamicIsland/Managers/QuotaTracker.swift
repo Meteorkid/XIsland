@@ -5,7 +5,7 @@ import SQLite3
 
 @Observable
 @MainActor
-final class QuotaTracker {
+final class QuotaTracker: Observable {
     var quotas: [QuotaInfo] = []
     @ObservationIgnored nonisolated(unsafe) private var timer: Timer?
     private let updateInterval: TimeInterval = 60

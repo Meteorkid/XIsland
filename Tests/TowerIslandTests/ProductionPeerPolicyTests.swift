@@ -62,6 +62,52 @@ final class ProductionPeerPolicyTests: XCTestCase {
         XCTAssertEqual(decision["behavior"] as? String, "deny")
     }
 
+    func testBundledWorkBuddyObserverRequiresExactMatchingBridgesAndCannotDeliverOtherEvents() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let app = root.appendingPathComponent("X Island.app")
+        let bundled = app.appendingPathComponent("Contents/MacOS/di-bridge")
+        let daily = root.appendingPathComponent("di-bridge")
+        try files.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for url in [bundled, daily] {
+            try Data("approved".utf8).write(to: url)
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        let peer = SocketServer.PeerIdentity(pid: nil, effectiveUID: geteuid(), executablePath: bundled.path)
+        func matches() -> Bool {
+            SocketServer.matchesBundledObserver(peer, ownUID: geteuid(), bridgePath: daily.path, app: app)
+        }
+        XCTAssertTrue(matches())
+        XCTAssertFalse(SocketServer.isApprovalGraphPeerTrusted(peer, ownUID: geteuid(), bridgePath: daily.path))
+        XCTAssertFalse(SocketServer.matchesBundledObserver(peer, ownUID: geteuid() + 1, bridgePath: daily.path, app: app))
+        XCTAssertFalse(SocketServer.matchesBundledObserver(peer, ownUID: geteuid(), bridgePath: daily.path, app: root))
+        for url in [bundled, daily] {
+            try files.setAttributes([.posixPermissions: 0o775], ofItemAtPath: url.path)
+            XCTAssertFalse(matches())
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+        try Data("mismatch".utf8).write(to: daily)
+        XCTAssertFalse(matches())
+
+        var message = DIMessage(type: .statusUpdate, sessionId: "workbuddy-Zm9v")
+        message.nativeEvent = "workbuddy_5_7_6:Stop"
+        message.agentType = "workbuddy"
+        XCTAssertTrue(SocketServer.isWorkBuddyObservation(message))
+        message.agentType = "claude_code"
+        XCTAssertFalse(SocketServer.isWorkBuddyObservation(message))
+        message.agentType = "workbuddy"
+        for type in [DIMessageType.permissionRequest, .question, .planReview, .approvalGraphRequest, .mcpHandshake] {
+            message.type = type
+            XCTAssertFalse(SocketServer.isWorkBuddyObservation(message))
+        }
+        message.type = .sessionEnd
+        message.quickReply = DIQuickReply(.resumable, nativeID: "foo")
+        XCTAssertFalse(SocketServer.isWorkBuddyObservation(message))
+        message.nativeEvent = "workbuddy_5_7_6:FinalStop"
+        XCTAssertTrue(SocketServer.isWorkBuddyObservation(message))
+    }
+
     func testLivingUnapprovedRuntimeIsRejectedUsingRealPeerIdentity() throws {
         let fixture = try PeerFixture()
         defer { withExtendedLifetime(fixture) {} }

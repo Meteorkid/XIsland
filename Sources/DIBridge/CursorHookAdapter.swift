@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import DIShared
 
 /// Cursor 的 native hooks；通用工具事件只观察，不能按工具名猜问答或审批。
@@ -20,10 +21,24 @@ enum CursorHookAdapter {
         }
         var message = DIMessage(type: type, sessionId: "cursor-\(id)")
         message.agentType = "cursor"
+        message.nativeEvent = hookType
         message.model = data["model_id"] as? String ?? data["model"] as? String
         message.statusIsAssistantReply = false
         if let cwd = data["cwd"] as? String, !cwd.isEmpty { message.workingDir = cwd }
         else if let roots = data["workspace_roots"] as? [String], roots.count == 1 { message.workingDir = roots[0] }
+        // 多根工作区或缺少本轮信息仍可观察，但不能据此向当前标签页发送。
+        if ["beforeSubmitPrompt", "stop"].contains(hookType),
+           let directory = message.workingDir, directory.hasPrefix("/"), directory != "/",
+           !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+           data["workspace_roots"] == nil || data["workspace_roots"] as? [String] == [directory],
+           data["session_id"] == nil || data["session_id"] as? String == id,
+           data["parent_conversation_id"] == nil, data["subagent_id"] == nil,
+           data["is_subagent"] == nil || data["is_subagent"] as? Bool == false,
+           UUID(uuidString: id) != nil,
+           let turn = data["generation_id"] as? String, let generation = UUID(uuidString: turn) {
+            // UUID 大小写不能产生新回合，否则旧提示可能被当成本次回复的回执。
+            message.nativeTurnId = generation.uuidString
+        }
         switch hookType {
         case "beforeSubmitPrompt": message.prompt = try text(data, "prompt", allowingEmpty: true)
         case "sessionStart", "sessionEnd":
@@ -70,6 +85,17 @@ enum CursorHookAdapter {
         default: break
         }
         return message
+    }
+
+    /// 只把首个正常结束的 stop 留给用户。followup 触发的后续 stop 不再进入等待。
+    static func replyOffer(_ message: DIMessage, payload: [String: Any]?) -> DIQuickReply? {
+        guard message.nativeEvent == "stop", message.type == .statusUpdate, message.agentType == "cursor",
+              message.observedState == "idle", message.nativeTurnId != nil,
+              let data = payload, data["status"] as? String == "completed",
+              let loop = data["loop_count"] as? NSNumber,
+              CFGetTypeID(loop) != CFBooleanGetTypeID(), loop.doubleValue == 0,
+              let id = data["conversation_id"] as? String, message.sessionId == "cursor-" + id else { return nil }
+        return DIQuickReply(.offer, nativeID: id, requestID: UUID())
     }
 
     /// Cursor 的 shell/MCP/文件读取门禁使用顶层 `permission`，不是 preToolUse 的 `decision`。

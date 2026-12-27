@@ -131,7 +131,7 @@ install -m 755 "$BUILD_DIR/release/XIsland" "$APP_BUNDLE/Contents/MacOS/XIsland"
 install -m 755 "$BUILD_DIR/release/DIBridge" "$APP_BUNDLE/Contents/MacOS/di-bridge"
 install -m 755 "$BUILD_DIR/release/XIslandUpdateVerifier" "$APP_BUNDLE/Contents/MacOS/xisland-update-verify"
 install -m 755 "$CLI_SRC" "$APP_CLI_DIR/xisland"
-cp "$CLI_LIB_DIR/xisland-cli.sh" "$APP_CLI_DIR/lib/xisland-cli.sh"
+install -m 644 "$CLI_LIB_DIR/xisland-cli.sh" "$APP_CLI_DIR/lib/xisland-cli.sh"
 # 先签独立工具，再由外层签名覆盖主可执行文件。签名失败不能继续安装。
 for tool in di-bridge xisland-update-verify; do
     codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/$tool"

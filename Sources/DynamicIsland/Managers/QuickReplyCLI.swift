@@ -9,6 +9,7 @@ final class QuickReplyCLI {
     private let environment: [String: String]
     private let binaries: [AgentType: URL]
     private let timeout: TimeInterval
+    private var workBuddyScript: URL?
     private var active: Set<UUID> = []
     private enum Event: Sendable {
         case receipt(QuickReplyResult)
@@ -49,6 +50,15 @@ final class QuickReplyCLI {
                     var directory: ObjCBool = false
                     return FileManager.default.fileExists(atPath: url.path, isDirectory: &directory)
                         && !directory.boolValue && FileManager.default.isExecutableFile(atPath: url.path)
+                }
+            }
+            if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.tencent.workbuddy.mac"),
+               Bundle(url: app)?.bundleIdentifier == "com.tencent.workbuddy.mac",
+               let node = ["/opt/homebrew/bin/node", "/usr/local/bin/node"].first(where: FileManager.default.isExecutableFile) {
+                let script = app.appendingPathComponent(WorkBuddyReplyProof.script)
+                if FileManager.default.isReadableFile(atPath: script.path) {
+                    workBuddyScript = script
+                    found[.workBuddy] = URL(fileURLWithPath: node)
                 }
             }
             self.binaries = found
@@ -92,12 +102,19 @@ final class QuickReplyCLI {
 
     func send(_ text: String, to target: QuickReplyTarget, stillCurrent: @escaping @MainActor () -> Bool,
               finished: @escaping @MainActor (Bool) -> Void) async -> QuickReplyResult {
-        guard let binary = binaries[target.agent], [.codex, .claudeCode].contains(target.agent),
+        guard let binary = binaries[target.agent], [.codex, .claudeCode, .workBuddy].contains(target.agent),
               DIQuickReply.validText(text), active.count < 4, active.insert(target.identity).inserted
         else { return .unavailable }
         var childEnvironment = environment
         if target.agent == .codex { childEnvironment["X_ISLAND_RESUMING_CODEX_THREAD"] = target.nativeID }
-        let runner = QuickReplyProcess(binary: binary, environment: childEnvironment, timeout: timeout)
+        if target.agent == .workBuddy {
+            for key in ["CODEBUDDY_CONFIG_DIR", "CODEBUDDY_SESSION_ID", "CODEBUDDY_API_KEY",
+                        "CODEBUDDY_BASE_URL", "NODE_PATH", "NODE_OPTIONS"] { childEnvironment.removeValue(forKey: key) }
+            let home = childEnvironment["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+            childEnvironment["CODEBUDDY_CONFIG_DIR"] = home + "/.workbuddy"
+        }
+        let script = target.agent == .workBuddy ? workBuddyScript : nil
+        let runner = QuickReplyProcess(binary: binary, script: script, environment: childEnvironment, timeout: timeout)
         let (events, writer) = AsyncStream<Event>.makeStream()
         DispatchQueue.global(qos: .userInitiated).async {
             let success = runner.run(target: target, text: text, stillCurrent: stillCurrent,
@@ -125,6 +142,7 @@ final class QuickReplyCLI {
 
 private struct QuickReplyProcess {
     let binary: URL
+    let script: URL?
     let environment: [String: String]
     let timeout: TimeInterval
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -137,7 +155,7 @@ private struct QuickReplyProcess {
         let exited = DispatchSemaphore(value: 0)
         process.executableURL = binary
         process.environment = environment
-        process.arguments = conversation.arguments
+        process.arguments = (script.map { [$0.path] } ?? []) + conversation.arguments
         process.currentDirectoryURL = URL(fileURLWithPath: target.directory, isDirectory: true)
         process.standardInput = input
         process.standardOutput = output
@@ -149,6 +167,12 @@ private struct QuickReplyProcess {
         var deadline = now + timeout
         do {
             guard fcntl(writeFD, F_SETNOSIGPIPE, 1) != -1, fcntl(writeFD, F_SETFL, O_NONBLOCK) != -1 else { return nil }
+            func currentHead() -> Bool {
+                guard target.agent == .workBuddy else { return true }
+                guard let profile = environment["CODEBUDDY_CONFIG_DIR"] else { return false }
+                return WorkBuddyReplyProof.matches(target, home: URL(fileURLWithPath: profile).deletingLastPathComponent())
+            }
+            guard currentHead() else { report(.changed); return nil }
             try process.run()
             defer {
                 try? input.fileHandleForWriting.close()
@@ -168,13 +192,13 @@ private struct QuickReplyProcess {
                 case .write(let messages):
                     for message in messages { try write(message, to: writeFD, deadline: deadline) }
                 case .submit(let object):
-                    guard !submitted, DispatchQueue.main.sync(execute: { stillCurrent() }) else {
+                    guard !submitted, currentHead(), DispatchQueue.main.sync(execute: { stillCurrent() }) else {
                         report(.changed)
                         return nil
                     }
                     submitted = true
                     try write(object, to: writeFD, deadline: deadline)
-                    if target.agent == .claudeCode { try input.fileHandleForWriting.close() }
+                    if target.agent != .codex { try input.fileHandleForWriting.close() }
                 case .accepted:
                     report(.accepted)
                     deadline = now + 3600

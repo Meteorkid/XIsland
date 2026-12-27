@@ -6,7 +6,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
     case goggles, bear, briefcase, cloud, crescent, whale, ghost, bolt
     case pi, wingedEnvelope, crystal, glove, wave, helmet, bubble, cat
     case dog, tent, chevron, paperPlane, kangaroo, pear, zebra, octopus
-    case duo, orbit, kilo, petal
+    case duo, orbit, kilo, petal, comet
     case unknown
 
     var id: String { rawValue }
@@ -18,6 +18,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
         case .codex: return .robot
         case .geminiCli: return .star
         case .cursor: return .pointer
+        case .grokTerminal: return .comet
         case .trae: return .sprout
         case .openCode: return .book
         case .droid: return .gear
@@ -97,6 +98,7 @@ enum AgentMascotFamily: String, CaseIterable, Identifiable, Sendable {
         case .petal: layout = (0.62, 0, 0.02)
         case .orbit: layout = (0.66, 0, 0.02)
         case .kilo: layout = (0.68, 0, 0.04)
+        case .comet: layout = (0.60, -0.06, 0.06)
         case .unknown: layout = (0.75, 0, 0)
         }
         return (layout.0, CGSize(width: layout.1, height: layout.2))

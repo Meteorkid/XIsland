@@ -45,6 +45,8 @@ final class SessionFinalityRenderTests: XCTestCase {
         idle.status = .idle
         idle.statusText = L10n.idle
         let comparisons = [active, pending, idle]
+        let manager = SessionManager()
+        manager.sessions = comparisons
 
         XCTAssertFalse(pending.events[0].isComplete)
         XCTAssertNotNil(pending.currentTool)
@@ -69,6 +71,7 @@ final class SessionFinalityRenderTests: XCTestCase {
                 }
             }
         }
+        .environment(manager)
         .environment(theme)
         .defaultAppStorage(defaults)
         .frame(width: 720)
@@ -81,7 +84,8 @@ final class SessionFinalityRenderTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertGreaterThan(bitmap.pixelsWide, 100)
         XCTAssertGreaterThan(bitmap.pixelsHigh, 100)
-        let output = URL(fileURLWithPath: "/tmp/xisland-session-finality-render.png")
+        let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["X_ISLAND_RENDER_AUX_DIR"] ?? "/tmp")
+                .appendingPathComponent("xisland-session-finality-render.png")
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: output)
     }
 }

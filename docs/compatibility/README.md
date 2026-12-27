@@ -1,8 +1,8 @@
 # AI 工具接入与兼容性
 
-X Island 2.4.3 列出 32 个可用入口，包括 31 款客户端和 1 个 GLM 模型场景。新增的 Muse 桌面版为可选的实验入口。另有 4 个仅供历史回看（Windsurf、Continue、Roo Code、Amazon Q CLI）。Hermes、TRAE 国际版自动准备和 Qoder CN 独立目录均从 2.4.0 开始提供。不同客户端的接口能力不同：有的可以回传审批或答案，有的只能显示状态，豆包工作目前只能观察显式上报的活动。CLI、IDE、桌面端和同品牌插件分别核实，不能互相代替。
+X Island 3.0.0 在 macOS 上提供 32 个客户端入口，另列 1 个 GLM 模型场景。Muse 桌面版为实验入口。Windsurf、Continue、Roo Code 和 Amazon Q CLI 仅供历史回看。
 
-更新日期 2026-12-16。[当前 31 款客户端能力矩阵](client-capabilities.md)逐项列出官方依据、接入方式、可回传操作、验收证据和限制。可同时查看[机器可读清单](client-capabilities.json)、[2.4.3 发行说明](../releases/2.4.3.md)及[此前的接入测试](validation-2026-12-13.md)。[原始适配矩阵](agent-matrix.json)与 [2.0.1 公开验证](release-verification-2.0.1.json)保留历史口径，不用于统计当前客户端。
+更新日期 2026-12-26。[客户端能力矩阵](client-capabilities.md)逐项列出公开依据、配置、操作和限制。可同时查看[机器可读清单](client-capabilities.json)、[离线验收](offline-acceptance-2026-12-26.md)与[此前的接入测试](validation-2026-12-13.md)。
 
 ## 2026 年合并、改名与停用
 
@@ -22,10 +22,16 @@ X Island 2.4.3 列出 32 个可用入口，包括 31 款客户端和 1 个 GLM �
 
 ## 如何接入
 
-1. 安装并打开 X Island，进入 **设置 → Agent 配置 → 软件接入与授权 → 查看与处理**。
+1. 安装并打开 X Island，进入 **设置 → 代理 → 软件接入与授权 → 查看与处理**。
 2. 启用要接入的客户端，出现「自动完成配置」时点击准备。显示「查看步骤」的来源按对应指南设置，例如在豆包工作客户端添加连接器。
 3. 在原客户端完成需要的插件启用、导入或信任，再运行一条真实任务。接入窗口收到活动后才显示「已接入」。
 4. 某一项需要补设时按该行操作，再点「重新检查」。仅观察状态的来源继续在原客户端完成审批、问答和取消。
+
+### 接入体检
+
+在「软件接入与授权」底部点「接入体检」。优先查看需要处理的项目，点「去查看」可定位到原卡片。体检只读已知目录，不会自动覆盖配置或确认信任。预览中的数量只计算 hook 命令。若主动精简过事件，可保留当前文件。重复的 WorkBuddy 插件需在原客户端核对安装来源后再决定是否停用。
+
+同一客户端的任务活动与审批地图 MCP 握手分别计时。「任务待验证」时请在客户端运行一条带新标记的任务。「地图待验证」时核对 MCP 接入。豆包工作需要实际调用 `xisland_activity`。
 
 ### 独立接入指南
 
@@ -121,11 +127,12 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 
 | 客户端 | 接入方式 | 基础状态 | 已知范围与限制 |
 | --- | --- | --- | --- |
-| [Claude Code](claude-code-setup.md) | 原生 settings hooks | 基础已实现 | 2.3.7 与 Claude Code CLI 2.1.334 的真实任务活动已接入，最终回复超时。早期 2.1.234 的本地模拟模型验收覆盖读取和岛上拒绝。完整审批与交互需逐项核对 |
+| [Claude Code](claude-code-setup.md) | 用户级 hooks | 部分原生实测 | 2.1.334 用本机固定响应实测读取、允许、拒绝理由、按会话续聊和接收进程重启。计划和问答另验 |
 | [Codex CLI / 桌面核心](codex-setup.md) | 原生 hooks.json | 基础已实现 | 2.3.7 在隔离的原生 Codex CLI 中确认 12 条 hooks 已信任、已启用，真实任务上报并显示已接入。桌面端、审批与工具组合分别验收 |
 | [Gemini CLI（企业 / 付费 API Key）](gemini-cli-setup.md) | 原生 settings hooks | 基础已实现 | 个人版已于 2026-06-18 停止；只保留企业 Gemini Code Assist 与付费 API Key，个人请用 Antigravity |
 | [Antigravity App / CLI / IDE](antigravity-setup.md) | 命名分组全局 hooks | 基础已实现 | 五类配置和事件转换已测。App 2.13.0 实机核对配置后停在登录页，实际加载和上报待验。CLI 与 IDE 分别验收 |
 | [Cursor](cursor-setup.md) | 原生 hooks | 基础已实现 | 2.3.7 与 Cursor CLI 2026.11.05-86047df 已实测工作区信任、项目 hooks 和真实 Ask 活动上报。桌面端另验。Shell/MCP 权限入口只回传拒绝或交回 Cursor 确认 |
+| [Grok Terminal UI](grok-terminal-setup.md) | 个人 JSON hooks | 仅观察 | 终端单独接入，14 种事件通过编译桥接回放，实机待验 |
 | [Trae / Trae CN / Solo](../integrations/trae-hooks.md) | 国内版与国际版分目录准备 | 基础已实现 | TRAE CN 3.4.25 通过首次启用与会话活动验收，3.4.28 补验真实 `Read` 前后事件和「已接通」状态。2.4.0 支持国际版配置，真实加载待登录。Solo 仍需单独核对。独立 Hooks 只观察。TRAE Work 已并入豆包工作 |
 | [Muse 桌面版](muse-setup.md) | 本机专用文件夹 | 实验性观察 | 本机识别 16.1，隔离报告与去重通过。只显示显式上报的任务，原生写回待验，审批留在 Muse |
 | [豆包工作](doubao-work-setup.md) | STDIO 自定义连接器 + 活动上报 | 基础已实现（仅观察） | 2.3.7 实测桌面客户端本地 STDIO 连接器与显式 xisland_activity 调用。收到上报后已接入，任务控制留在豆包工作 |
@@ -140,7 +147,7 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [DeepSeek-TUI / Codewhale](codewhale-setup.md) | 固定版本原生 hooks | 基础已实现 | 仅第三方 Codewhale 0.10.0 已核对的 14 类观察事件；旧版、实际客户端与交互待验 |
 | [Kiro CLI / IDE](kiro-setup.md) | 2.31.0 V3 独立配置显式导出 | 基础已实现 | 六类观察事件及配置合并/移除已测；真实CLI加载、审批、IDE和其他版本待验 |
 | [Amp](amp-setup.md) | 专用 Plugin API | 基础已实现 | 4 类观察事件及模拟宿主通过；工具开始、审批和真实宿主待补验 |
-| [Pi](pi-setup.md) | TypeScript 扩展 | 部分原生实测 | 1.3.0 在临时目录加载本次 macOS 扩展，八类事件、真实读取及退出通过。模型回复为本地夹具 |
+| [Pi](pi-setup.md) | TypeScript 扩展 | 部分原生实测 | 早期 1.3.0 和本机随包 0.58.0 均实读测试文件。本轮 RPC 模式 6 条活动通过 |
 | [GLM 使用场景](glm-setup.md) | Claude Code / OpenCode / Cline / Pi 的模型元数据 | 基础已实现 | 保留客户端身份，显示、筛选和保存GLM模型；缺失字段不猜测，真实服务商与完整交互待验 |
 | [Aider](aider-setup.md) | 显式进程包装器与通知 | 原生超时 | 模拟子进程通过，真实 0.86.2 原生通知未通过验收 |
 | Windsurf（已停用） | 原原生 snake_case hooks | 已停用 | 2026-06-02 应用更新为 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |
@@ -150,7 +157,7 @@ WorkBuddy 插件及 Kiro 2.31.0 V3 模板会准备到 X Island 自有接入目�
 | [Cody（2027-01-31 EOL）](cody-setup.md) | 显式 jsonrpc-stdio 包装器 | 降级保留 | 仅企业版可继续注册；普通 IDE 会话与审批仍待验，Amp 不共享此通道 |
 | [Cline VS Code / SDK CLI](cline-setup.md) | VS Code 事件脚本 | 基础已实现 | 扩展 6 类事件已接入；启用与信任、实际版本、独立 CLI / SDK 及完整交互待验 |
 | Continue（已停用） | cn serve /state 限时观察 | 已停用 | 2026-06 被 Cursor 收购，仓库只读；改接 Cursor，旧会话保留 |
-| [GitHub Copilot CLI](copilot-cli-setup.md) | 原生 JSON hooks | 基础已实现 | 12 类观察事件已接入；审批输入、并发 ID 和实际版本待验 |
+| [GitHub Copilot（VS Code / CLI）](copilot-cli-setup.md) | 共享用户级 JSON hooks | 仅观察 | 同一配置只注册一次。已用隔离输入复核重复投递与工具归属，真实账号待验 |
 | Roo Code（已停运） | 任务事件观察扩展 | 已停用 | 2026-05-15 停运并归档；改接 Cline 或 Kilo Code，旧会话保留 |
 | [Kilo Code CLI / VS Code](kilo-setup.md) | 原生全局插件（OpenCode 内核） | 基础已实现 | 插件源码与适配器契约已测；真实 CLI / 扩展加载、权限状态与完整交互待验 |
 | [PearAI](pearai-setup.md) | Roo fork 实验观察扩展 | 基础已实现 | 默认关闭；固定 fork 3.15.3，实际发行产物与宿主待验，不覆盖 Continue fork |

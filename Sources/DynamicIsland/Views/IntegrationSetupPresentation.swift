@@ -73,12 +73,14 @@ enum IntegrationSetupPresentation {
         case .checkFailed:
             return canPrepareAll && row.canConfigure ? .configure(row.agent) : .refresh
         case .notInstalled: return .openGuide(row.agent)
-        case .connected: return nil
+        case .connected: return row.fullyConnected ? nil : .refresh
         }
     }
 
     private static func priority(_ row: IntegrationSetupRow) -> Int? {
         guard row.agent.isSupported, row.agent != .glm else { return nil }
+        // 新版 Copilot 内置扩展不需要再为旧 Local 运行时完成一次接入。
+        if row.isOptionalLegacyCopilot { return nil }
         switch row.phase {
         case .needsConfiguration: return row.canConfigure ? 0 : 2
         case .needsAuthorization: return 1

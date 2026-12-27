@@ -11,7 +11,7 @@ final class IntegrationSetupStateTests: XCTestCase {
 
     func testCatalogCoversAllSupportedSourcesExactlyOnce() {
         let agents = IntegrationSetupDescriptor.all.map(\.agent)
-        XCTAssertEqual(agents.count, 32)
+        XCTAssertEqual(agents.count, 33)
         XCTAssertEqual(Set(agents).count, agents.count)
         XCTAssertEqual(Set(agents), Set(AgentType.allCases.filter(\.isSupported)))
         XCTAssertTrue(agents.contains(.workBuddy))

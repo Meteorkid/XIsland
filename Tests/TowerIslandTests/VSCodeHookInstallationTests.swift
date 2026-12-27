@@ -4,6 +4,7 @@ import XCTest
 final class VSCodeHookInstallationTests: XCTestCase {
     func testInstallRegistersExistingProfilesAndLeavesOtherSettingsAndCLIAlone() throws {
         try withHome { home in
+            try addUserExtension(home: home)
             let files = FileManager.default
             let root = home.appendingPathComponent("Library/Application Support/Code/User")
             let profile = root.appendingPathComponent("profiles/work/settings.json")
@@ -27,9 +28,50 @@ final class VSCodeHookInstallationTests: XCTestCase {
         }
     }
 
+    func testOnlyRegistersUserInstalledCopilotEditionEvenWithBothSettingsTrees() throws {
+        try withHome { home in
+            let stable = home.appendingPathComponent("Library/Application Support/Code/User/settings.json")
+            let profile = stable.deletingLastPathComponent().appendingPathComponent("profiles/work/settings.json")
+            let insiders = home.appendingPathComponent("Library/Application Support/Code - Insiders/User/settings.json")
+            let original = Data("{ /* unchanged */ }".utf8)
+            for file in [stable, profile, insiders] {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try original.write(to: file)
+            }
+            let bridge = home.appendingPathComponent(".xisland/bin/di-bridge").path
+            try VSCodeHookInstallation.install(homeDirectory: home.path, bridgePath: bridge)
+            XCTAssertEqual(try Data(contentsOf: stable), original)
+            XCTAssertEqual(try Data(contentsOf: insiders), original)
+            try addUserExtension(home: home, insiders: true)
+            try VSCodeHookInstallation.install(homeDirectory: home.path, bridgePath: bridge)
+            XCTAssertTrue(VSCodeHookInstallation.isConfigured(homeDirectory: home.path, bridgePath: bridge))
+            XCTAssertEqual(try Data(contentsOf: stable), original)
+            XCTAssertEqual(try Data(contentsOf: profile), original)
+            XCTAssertNotEqual(try Data(contentsOf: insiders), original)
+        }
+    }
+
+    func testExistingLocalHooksCanBeCheckedForJustTheBundledEdition() throws {
+        try withHome { home in
+            let files = FileManager.default
+            for product in ["Code", "Code - Insiders"] {
+                let user = home.appendingPathComponent("Library/Application Support/\(product)/User")
+                try files.createDirectory(at: user, withIntermediateDirectories: true)
+            }
+            let bridge = home.appendingPathComponent(".xisland/bin/di-bridge").path
+            try addUserExtension(home: home, insiders: true)
+            try VSCodeHookInstallation.install(homeDirectory: home.path, bridgePath: bridge)
+            try files.removeItem(at: home.appendingPathComponent(".vscode-insiders/extensions/github.copilot-chat-1.0/package.json"))
+            XCTAssertTrue(VSCodeHookInstallation.isConfigured(homeDirectory: home.path, bridgePath: bridge, editions: [.insiders]))
+            XCTAssertFalse(VSCodeHookInstallation.isConfigured(homeDirectory: home.path, bridgePath: bridge, editions: [.stable]))
+            XCTAssertFalse(VSCodeHookInstallation.shouldRepair(homeDirectory: home.path, bridgePath: bridge))
+        }
+    }
+
     func testPreflightRejectsDisabledOrBrokenProfileWithoutCreatingHooks() throws {
         for content in ["", "broken", "{\"chat.hookFilesLocations\":{\"~/.xisland/hooks/vscode-local.json\":false}}"] {
             try withHome { home in
+                try addUserExtension(home: home)
                 let root = home.appendingPathComponent("Library/Application Support/Code/User")
                 try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
                 let settings = root.appendingPathComponent("settings.json")
@@ -45,11 +87,19 @@ final class VSCodeHookInstallationTests: XCTestCase {
         try withHome { home in
             try VSCodeHookInstallation.install(homeDirectory: home.path, bridgePath: "/bin/di-bridge")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [])
+            try addUserExtension(home: home, insiders: true)
             let root = home.appendingPathComponent("Library/Application Support/Code - Insiders/User")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try VSCodeHookInstallation.install(homeDirectory: home.path, bridgePath: "/bin/di-bridge")
             XCTAssertTrue(VSCodeHookInstallation.isConfigured(homeDirectory: home.path, bridgePath: "/bin/di-bridge"))
         }
+    }
+
+    private func addUserExtension(home: URL, insiders: Bool = false) throws {
+        let folder = insiders ? ".vscode-insiders" : ".vscode"
+        let manifest = home.appendingPathComponent("\(folder)/extensions/github.copilot-chat-1.0/package.json")
+        try FileManager.default.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"publisher":"GitHub","name":"copilot-chat"}"#.utf8).write(to: manifest)
     }
 
     private func withHome(_ body: (URL) throws -> Void) throws {

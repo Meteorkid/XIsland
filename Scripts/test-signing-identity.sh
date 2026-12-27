@@ -80,6 +80,7 @@ PY
 SH
 cat > "$fixture/bin/codesign" <<'SH'
 #!/bin/bash
+if [[ "$1" == --force ]]; then exit 73; fi
 if [[ "$1" == --verify ]]; then
     [[ "$SCENARIO" != invalid ]]
     exit $?
@@ -128,6 +129,24 @@ chmod 755 "$fixture/.build/X Island.app/Contents"
 chmod 600 "$fixture/.build/X Island.app/Contents/Info.plist"
 check_package release '' 1
 chmod 644 "$fixture/.build/X Island.app/Contents/Info.plist"
+# 在独立目录运行真实构建脚本，桩程序跳过编译，在首次签名前返回 73。
+cp "$scripts/build.sh" "$fixture/Scripts/stage.sh"
+cp "$scripts/xisland" "$fixture/Scripts/"
+cp "$scripts/lib/xisland-cli.sh" "$fixture/Scripts/lib/"
+chmod 600 "$fixture/Scripts/lib/xisland-cli.sh"
+printf '#!/bin/bash\nexit 0\n' > "$fixture/bin/swift"
+chmod +x "$fixture/bin/swift"
+mkdir -p "$fixture/staging/release"
+touch "$fixture/staging/release/"{XIsland,DIBridge,XIslandUpdateVerifier}
+test_public="$(python3 -c 'import base64; print(base64.b64encode(bytes(range(32))).decode())')"
+status=0
+X_ISLAND_BUILD_DIR="$fixture/staging" X_ISLAND_BUILD_DMG=1 \
+    SOFTWARE_LICENSE_PUBLIC_KEY="$test_public" X_ISLAND_UPDATE_PUBLIC_KEY="$test_public" \
+    bash "$fixture/Scripts/stage.sh" > "$fixture/stage.log" 2>&1 || status=$?
+if [[ "$status" != 73 ]]; then cat "$fixture/stage.log" >&2; exit 1; fi
+lib="$fixture/staging/X Island.app/Contents/Resources/cli/lib/xisland-cli.sh"
+cmp "$scripts/lib/xisland-cli.sh" "$lib"
+python3 -c 'import os, sys; sys.exit((os.stat(sys.argv[1]).st_mode & 0o777) != 0o644)' "$lib"
 echo wrong > "$fixture/Config/UpdateSigningPublicKey.txt"
 check_package release '' 1
 echo test-key > "$fixture/Config/UpdateSigningPublicKey.txt"

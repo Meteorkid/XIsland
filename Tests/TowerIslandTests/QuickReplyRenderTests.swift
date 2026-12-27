@@ -63,30 +63,47 @@ final class QuickReplyRenderTests: XCTestCase {
         guard !NSScreen.screens.isEmpty else { throw XCTSkip("需要可用的屏幕") }
         let defaults = AppPreferences.defaults
         let old = defaults.object(forKey: "appLanguage")
-        defer { defaults.set(old, forKey: "appLanguage") }
+        let cursorKey = TaskAttentionSettings.cursorReplyKey
+        let cursorWasEnabled = defaults.object(forKey: cursorKey)
+        defaults.set(true, forKey: cursorKey)
+        defer {
+            defaults.set(old, forKey: "appLanguage")
+            defaults.set(cursorWasEnabled, forKey: cursorKey)
+        }
         let theme = ThemeManager()
         let output = ProcessInfo.processInfo.environment["X_ISLAND_RENDER_QUICK_REPLY_DIR"].map { URL(fileURLWithPath: $0) }
         if let output { try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true) }
         for (agent, width, name, language) in [(AgentType.openCode, 410, "direct", "zh"),
                                              (.openCode, 320, "narrow", "zh"), (.codex, 360, "handoff", "zh"),
-                                             (.doubaoWork, 320, "copy", "en")] {
+                                             (.doubaoWork, 320, "copy", "en"),
+                                             (.cursor, 320, "cursor", "zh"), (.cursor, 410, "cursor-expired", "en")] {
             defaults.set(language, forKey: "appLanguage")
             let manager = SessionManager()
             let id = agent == .openCode ? "ses_83aead241c" : "8419d782-732b-4868-a389-0adf1559be8c"
             let chat = AgentSession(id: agent.rawValue + "-" + id, agentType: agent, terminal: agent.displayName,
-                workingDirectory: "/tmp/XIsland", prompt: "让任务列表在加载历史时保持流畅")
+                workingDirectory: "/tmp/XIsland", prompt: language == "zh" ? "让任务列表在加载历史时保持流畅" : "Keep the task list responsive")
             chat.status = .idle
-            chat.agentResponse = "已优化历史加载，列表滚动和会话恢复测试均已通过。"
+            chat.agentResponse = language == "zh" ? "已优化历史加载，列表滚动和会话恢复测试均已通过。"
+                : "History loading, scrolling and session restore tests passed."
             chat.recapText = chat.agentResponse
             var offer = DIMessage(type: .statusUpdate, sessionId: chat.id)
             offer.workingDir = chat.workingDirectory
             offer.agentType = agent.rawValue
+            if agent == .cursor {
+                offer.nativeEvent = "stop"
+                offer.observedState = "idle"
+                offer.nativeTurnId = UUID().uuidString
+            }
             offer.quickReply = DIQuickReply(.offer, nativeID: id, requestID: UUID())
             chat.quickReplyTarget = QuickReplyTarget(offer, session: chat)
             manager.sessions = [chat]
             manager.quickReply.present(chat, automatic: true)
             if name != "narrow" { manager.quickReply.draft = language == "zh" ? "请再测一次多窗口切换。" : "Run the tests again." }
-            if agent == .openCode { XCTAssertEqual(manager.quickReply.action(in: manager), .send) }
+            if agent == .openCode || agent == .cursor { XCTAssertEqual(manager.quickReply.action(in: manager), .send) }
+            if name == "cursor-expired" {
+                chat.quickReplyTarget = nil
+                XCTAssertEqual(manager.quickReply.action(in: manager), .copyAndOpen)
+            }
             if agent == .codex { XCTAssertEqual(manager.quickReply.action(in: manager), .copyAndOpen) }
             let view = VStack(spacing: 8) {
                 SessionCardView(session: chat).padding(.horizontal, 12)

@@ -1,319 +1,133 @@
-中文 | [English](README.md)
+[English](README.md) · 简体中文
 
-<p align="center">
-  <img src="Assets/app-icon.png" width="128" alt="X Island">
-</p>
+<img src="Assets/app-icon.png" width="82" alt="X Island 应用图标">
 
-<h1 align="center">X Island</h1>
+# X Island
 
-<p align="center">
-  一款 macOS 灵动岛风格的 AI 编程助手控制塔。<br>
-  在屏幕顶部的浮动面板中，统一监控 Claude Code、Cursor、Codex、OpenCode、Gemini CLI 等多个 AI Agent。
-</p>
+在 Mac 屏幕顶部跟踪多个 AI 编程任务。点开一条会话，查看它刚改了什么、正在等谁确认，或者把下一条指令回到原来的聊天。鼠标离开后，小岛可以自动收起。
 
-> **同名说明** — 本项目与其他名为 X Island / XIsland 的应用无关，包括 `xisland.app`（那是另一位作者的项目）。官方下载只来自本仓库的 Releases 与 `imagentx.top`。
+**[下载 3.0.0](https://github.com/Meteorkid/XIsland/releases/download/v3.0.0/XIsland-3.0.0.dmg)** · [版本说明与校验码](docs/releases/3.0.0.md) · [完整使用手册](docs/guide/zh.md) · [按客户端查接入](#接入目录) · [官网](https://www.imagentx.top/zh/products/xisland) · [社区](https://www.imagentx.top/zh/products/xisland/community)
 
-## 演示
+**Apple Silicon · macOS 14 及以上 · 7 天试用**　正式版使用长期自签名证书，未经 Apple 公证。首次打开前请先核对下载来源和 SHA-256。本项目由 Meteorkid 维护，官方渠道为本仓库与 `imagentx.top`，与 `xisland.app` 等同名项目无关。
 
-<p align="center">
-  <img src="Assets/demo.gif" width="560" alt="X Island 演示">
-</p>
+## 在同一个面板里完成三件事
 
-▶ **[观看 30 秒产品演示](https://github.com/Meteorkid/XIsland/releases/download/v2.0.16/XIsland-AgentFlow-demo.mp4)** · 1080p · 32 秒
+| 先看哪些任务需要你 | 再核对要批准的变更 | 最后继续原对话 |
+| --- | --- | --- |
+| <img src="Assets/screenshots/3.0-two-tasks.png" width="280" alt="两条任务时，回复区紧跟最后一张卡片"> | <img src="Assets/screenshots/3.0-map-expanded.png" width="300" alt="上下文地图按新建、修改和删除汇总，当前待审批组已展开"> | <img src="Assets/screenshots/3.0-direct.png" width="300" alt="快捷回复显示目标软件、标题、会话末六位和发送操作"> |
+| 用吉祥物区分客户端和聊天，点开查看工具、子任务与最后回复。 | 按类型筛选文件，展开任务和计划，查看差异后再决定。 | 核对会话编号。能直发时等客户端回执，否则复制或定位后手动发送。 |
 
-| 收起（刘海屏） | 收起（外接屏） | 展开状态 | 阻塞诊断 |
-|:---------:|:---------:|:-------:|:-------:|
-| <img src="Assets/screenshots/notch-collapsed.png" width="220" alt="刘海屏收起"> | <img src="Assets/screenshots/external-collapsed.png" width="220" alt="外接屏收起"> | <img src="Assets/screenshots/notch-expanded.png" width="220" alt="展开状态"> | <img src="Assets/screenshots/notch-question.png" width="220" alt="阻塞诊断"> |
+以上是使用示例数据的 macOS 原生界面。第一张为隔离候选窗口，其余为组件渲染。另可观看[早期工作流演示](https://github.com/Meteorkid/XIsland/releases/download/v2.0.16/XIsland-AgentFlow-demo.mp4)。
 
-## 功能介绍
+## 第一次使用
 
-X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工作时，它会实时显示状态。鼠标悬停即可展开，查看所有活跃会话的详细信息。
+1. 从 [GitHub Releases](https://github.com/Meteorkid/XIsland/releases/latest) 下载 DMG，核对摘要后将 **X Island.app** 拖入「应用程序」。从菜单栏打开设置。已激活的用户可沿用原授权。
+2. 打开 **设置 → 代理 → 软件接入与授权 → 查看与处理**。选择要用的软件。支持自动配置时点「自动完成配置」，需要插件或连接器时查看该行步骤。
+3. 到原客户端审阅相关命令、启用插件或确认信任。以 [Codex](docs/compatibility/codex-setup.md) 为例，在支持的 CLI 里用 `/hooks` 检查本机 X Island 命令。无需把密码或密钥发给任何人。
+4. 在原客户端开一个新任务，例如「只回复 XI-OK-01，不调用工具」。小岛应出现对应会话。点开核对标题和最后结果。普通模型调用可能消耗账号额度。
+5. 若没有活动，先做[接入体检](#接入体检)，再按提示重试。任务到达和审批地图连接分别判断。
 
-**核心功能：**
-
-- **统一面板** — 在一个地方查看所有 AI 编程助手的状态，无论它们运行在哪个终端或 IDE 中
-- **实时状态** — 状态指示灯（蓝色 = 工作中，绿色 = 已完成，橙色 = 等待输入，红色 = 出错）
-- **原生 Agent hooks** — 为检测到且已启用的受支持客户端自动准备 hooks。各客户端保留自己的启用和信任确认
-- **权限审批** — 直接在灵动岛中批准或拒绝文件/命令权限，无需切换窗口；Claude Code 的拒绝可附一段原因，经 `decision.message` 回传给 Agent；Claude Code 还支持先修改命令或 JSON 参数，再经 `decision.updatedInput` 批准；经 `decision.interrupt` 拒绝并停止当前回合；经 `decision.updatedPermissions` 仅为本会话允许一条完全相同、无通配符的 Bash 命令；`Edit` / `Write` / `MultiEdit` / `NotebookEdit` 请求会在批准前显示只读内联 diff 预览
-- **审批上下文地图** — 审批前速览任务、计划、文件变更与原因范围，并支持节点批注和较上一轮差异
-- **审批审计账本** — 本地 append-only JSONL 记录每次允许/拒绝/交回原生/超时/原生已处理决定，并带 SHA-256 前序哈希；Claude `Stop` / `SubagentStop` 还会按子代理来源清卡并记 `native_turn_ended`；偏好设置「审批记录」可校验链完整性、筛选最近决定并导出原始 JSONL；只存 payload 哈希，不复制命令内容
-- **审批任务图 MCP** — 智能体可在本地提交任务/步骤节点，用户逐节点保留或撤回；不授予命令、文件或审批权限
-- **引导式 MCP 配置** — 首次统一确认后自动配置支持的本地客户端；各客户端自己的信任确认仍独立保留
-- **问题回答** — 在灵动岛中直接回答 Agent 提出的问题
-- **计划审查** — 内联审查和批准 Agent 的执行计划
-- **音效通知** — 8-bit 风格的音效提醒（可按事件类型单独配置）
-- **多会话支持** — 同一 Agent 的多个对话窗口独立追踪
-- **[快捷回复](docs/compatibility/quick-reply.md)** — 在完成提醒或会话卡片里输入下一步。Codex、Claude Code 和 OpenCode 在具备原生会话通道时可直接发送。其他客户端按能力提供复制并打开原会话或仅复制。
-- **窗口跳转** — 点击会话卡片跳到终端标签页、IDE 窗口或聊天；终端标签在 iTerm2/Terminal/WezTerm/Kitty 且会话带 ID 时精确，Ghostty 在 AppleScript 暴露 TTY 时按 TTY，否则只用唯一 CWD，tmux 先切换 client 到 pane 所在 session/window、选中 pane，再聚焦外层标签页。Warp 读取本地 pane 数据库并用 `Cmd+1…9` 切标签；遇到歧义 pane、多窗口或没有对应快捷键的标签时直接拒绝，不做猜测。Claude Desktop 的 Code/Cowork 用应用自己的 `local_*` 会话索引换 `claude://` 链接；Claude Code VS Code 仅在已完成状态使用官方会话链接（上游尚不能聚焦已打开的忙碌标签），VS Code 集成终端由 1.1.0+ 伴生扩展按精确 TTY 显示。其他 IDE 先打开项目，再按标题做严格的唯一 AX 行/标签匹配；同名多个直接放弃。
-- **水平拖动** — 可沿屏幕顶部左右拖动灵动岛位置
-- **智能标题** — 显示首条用户提问作为标题，工作目录文件夹名作为副标题
-- **多语言** — 支持简体中文、英文、韩文、日文、法文
-- **配额追踪** — 查看 Kimi、DeepSeek、GLM API 的剩余额度
-- **外接显示器** — 灵动岛自动跟随鼠标在屏幕间切换
-- **流式思考展示** — Agent 推理时显示实时动画思考状态
-- **活动日志** — 按时间线展示所有会话的工具调用记录
-- **工具事件详情** — 每次工具调用的测试结果解析和行数统计
-- **SSH 远程管理** — 在灵动岛中直接连接和监控远程服务器
-- **面板尺寸自定义** — 可调整面板宽度和最大高度 (320–600/700 px)
-- **定时勿扰** — 基于时间的自动静音，支持跨午夜时段
-- **右键上下文菜单** — 快速访问静音、偏好设置、关闭所有会话、退出
-- **Session 回顾** — 已完成的 session 显示可展开的 AI 生成摘要
-- **自定义静音规则** — 基于正则表达式的静音规则，可匹配 Agent 类型、工具名或工作目录
-- **Bypass/自动模式** — 自动批准所有权限、问题和计划审查
-- **Subagent 嵌套可视化** — 子 Agent session 缩进显示，支持展开/收起
-- **编辑器扩展桥接** — 观察固定版本 Roo Code 与实验性 PearAI fork 的原生任务和消息
-- **语言手动切换** — 偏好设置中手动选择语言（自动检测 或 中/英/韩/日/法）
-
-**AI 软件适配目标：**
-
-[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.2 发行说明](docs/releases/2.5.2.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
-
-| 软件 | 接入路线 | 当前状态 |
-|---|---|---|
-| Claude Code | 用户级 settings hooks | 本轮 2.1.334 实测会话开始和结束。2.1.234 曾在本地模拟模型下验证读取和岛上拒绝 |
-| [Codex CLI / 桌面核心](docs/compatibility/codex-setup.md) | 原生 hooks.json | CLI 真实活动有历史记录。本轮 0.177.3 已发现 12 条命令，审批回传已跑隔离往返，真实审批待验 |
-| Gemini CLI（企业版/付费 API Key） | 原生 settings hooks；后续 ACP | 个人版已于 2026-06-18 停止服务；企业版与付费 Key 契约通过，待真实客户端联调 |
-| Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
-| Cursor | 原生 hooks | 旧版 CLI 项目级 Ask 活动已实测。Shell 和 MCP 仅提供拒绝和交回，桌面端及新 CLI 另验 |
-| TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
-| [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件上报 | 2.4.3 实验功能。已识别 16.1，隔离文件上报通过，客户端写回待验。审批留在 Muse |
-| 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
-| OpenCode | 专用插件 / 实例 SDK | 1.19.3 配合本地模拟模型验证部分审批和问答，真实服务待验 |
-| Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |
-| [Qoder CLI／Qoder CN CLI](docs/compatibility/qoder-setup.md) | 按命令区分用户设置 | 2.4.0 新增 qodercn 及自定义目录，待真实客户端联调 |
-| [Hermes Agent](docs/compatibility/hermes-setup.md) | 导出本地观察插件 | 2.4.0 新增。用户在 Hermes 启用，审批与问答留在原客户端。真实加载待验 |
-| VS Code Copilot | Local专用hooks；Agent Host另验 | Local契约测试通过，待实机与其他载体验收 |
-| CodeBuddy Code | CLI 原生 settings hooks | CLI 十类观察事件已测，IDE 另验 |
-| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | 手动导入观察插件 | 5.12.2 已实测任务上报和重启恢复。5.12.3 未重做原生验收 |
-| Qwen Code | 原生 settings hooks | 0.29.6 在本地固定响应下实际读取文件，前后事件匹配。审批和压缩待实测 |
-| Kimi Code CLI | Node 和 Python 独立 TOML hooks | Node 2.1.1 曾配合本地模拟模型验收，审批决定留在客户端 |
-| DeepSeek-TUI／Codewhale | Codewhale 0.10.0原生hooks；旧版另验 | 固定版契约测试通过，实机/交互仍待验收 |
-| Kiro CLI／IDE | CLI 2.31.0 V3 独立观察配置导出 | 基础契约通过；真实客户端、IDE及其他版本待验 |
-| Amp | 专用Plugin API | 契约测试通过，待真实客户端联调 |
-| Pi | TypeScript 扩展 | 1.3.0 加载当前扩展并真实读取临时文件，八类事件已核对。模型回复使用本地夹具 |
-| GLM 模型 | Claude Code、OpenCode、Cline、Pi 模型元数据 | 显示、筛选和历史契约通过；真实服务商待验 |
-| Aider | 显式xisland-aider进程包装器＋原生通知 | 离线/PTY契约通过，实机及完整交互待验收 |
-| Windsurf（已停用） | 原 Cascade hooks | 2026-06-02 更名 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |
-| Devin CLI；云端另列 | 原生hooks；云API只读状态 | 契约测试通过，待真实客户端联调 |
-| Amazon Q CLI（已并入 Kiro） | 原 qchat 1.19.7 包装观察 | 2025-11-17 更名 Kiro CLI；仅保留历史 |
-| Tabnine（Tricentis） | 旧版 CLI JSON hooks | 2026-07-30 被收购；6.x CLI 为 OpenCode 分支，自动配置仅覆盖旧版 |
-| Cody（2027-01-31 停止支持） | 显式 jsonrpc-stdio Agent 观察 | 仅企业版可继续注册；Amp 已独立，不共享通道 |
-| Cline VS Code／SDK CLI | VS Code事件文件；SDK插件另验 | 扩展契约测试通过，独立CLI/SDK及实机待验收 |
-| Continue（已停用） | 原限时 cn serve 状态观察 | 2026-06 被 Cursor 收购；改接 Cursor，旧会话保留 |
-| GitHub Copilot CLI | 原生JSON hooks | CLI契约测试通过，待实机及其他形态适配 |
-| Roo Code（已停运） | 原固定 3.54.0 任务 API 扩展 | 2026-05-15 停运；改接 Cline 或 Kilo Code |
-| Kilo Code CLI／VS Code | OpenCode 内核上的原生全局插件 | 插件源码与适配器契约通过；真实 CLI/扩展加载、权限状态及完整交互待验 |
-| PearAI Agent／Continue fork | Roo fork实验性观察扩展 | 默认关闭；契约通过，实际发行包与其他形态待验收 |
-| Zed外部Agent与内置Agent | 显式外部ACP v1/v2包装器 | 外部观察契约通过；内置AI、完整交互及实机待验收 |
-| JetBrains AI／Junie／外部Agent | 显式外部ACP v1/v2包装器 | 外部观察契约通过；内置形态与实机待验收 |
-
-## 安装
-
-### 方式一：下载 DMG 安装（推荐）
-
-1. 前往 [Releases](https://github.com/Meteorkid/XIsland/releases) 下载最新的 `.dmg` 文件
-2. 打开 DMG，将 **X Island** 拖入应用程序文件夹
-3. 启动 X Island
-
-从 2.3.4 起，每个 Release 还会提供 `XIsland-<version>.manifest.json` 和 `XIsland-<version>.manifest.sig`。应用内更新会先验证 Ed25519 签名，再挂载 DMG；仍可手动安装 DMG。
-
-> **macOS 安全提示**
-> 自 2.5.1 起，正式包使用 X Island 专属的固定自签名，未经 Apple 公证。请先核对[发行说明](docs/releases/2.5.1.md)中的 SHA-256。若系统阻止打开，在确认来源可信后，前往「系统设置 → 隐私与安全性」为 X Island 选择「仍要打开」。
-
-### 辅助功能与会话定位
-
-部分终端和聊天窗口的定位会使用 macOS 辅助功能。可在 **设置 → 权限** 检查当前运行副本的权限。[快捷回复](docs/compatibility/quick-reply.md)走原生通道或由你主动复制，无需授权辅助功能，也不会模拟键盘输入。
-
-更新时不再自动清除授权。首次从旧签名升级，macOS 可能要求确认一次。详见[辅助功能权限说明](docs/accessibility-permission.md)。
-
-### 通过 Homebrew 安装
-
-官方 Tap 为 [meteorkid/tap](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb)。Apple Silicon Mac 可执行以下命令。
+也可以用 Homebrew 安装。已安装的用户可将第二行的 `install` 改为 `upgrade`。
 
 ```bash
 brew tap meteorkid/tap
 brew install --cask meteorkid/tap/x-island
 ```
 
-如 Homebrew 提示第三方来源需要信任，请先核对上面的 Cask。决定信任后可用 `brew trust --cask meteorkid/tap/x-island` 仅确认此应用。只想下载校验时用 `brew fetch --cask meteorkid/tap/x-island`。
+[官方 Cask](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) · [安装、更新、权限与回退](docs/guide/zh.md#install)
 
-### CLI 升级
+## 3.0.0 的变化
 
-X Island 会安装一个配套命令行工具到 `~/.xisland/bin/xisland`。
+- **接入体检**列出命令是否齐全、配置是否读得出、WorkBuddy 是否启用重复插件。「已配置」和「已收到任务」分别显示。
+- **快捷回复**为符合条件的 WorkBuddy 原会话增加直发，Cursor 增加默认关闭的 18 秒回复窗口。同名会话的草稿按各自身份保留。
+- **面板自适应高度**同时考虑任务数和正文。隔离实测的两条短任务从 688 点缩至 429 点，回复框上方间距降至 12 点。长列表保留滚动。
+- **客户端适配**新增独立 Grok 终端，区分共享 Copilot 和旧版 Local，修复仅安装 Cursor CLI 时漏识别，以及 WorkBuddy 重复加载导致同一轮重复显示的问题。
 
-如果这个目录已经加入 `PATH`，你可以直接通过 GitHub Releases 升级：
+[详细更新与已知限制](docs/releases/3.0.0.md) · [历次更新](CHANGELOG.md) · [本机固定响应验收](docs/compatibility/offline-acceptance-2026-12-26.md)
 
-```bash
-xisland upgrade
-```
+## 接入体检
 
-前提：
-- 已安装并登录 `gh`
-- X Island 已安装在 `/Applications/X Island.app`
+在接入窗口底部点击「接入体检」。检查只读取配置。示例中的 WorkBuddy 有两个观察插件，TRAE 有一组命令差异，Codex 等待用户信任。点「去查看」定位对应条目，处理后点「再次体检」。
 
-如果提示找不到 `xisland`，可以把下面这行加入 shell 配置：
+<img src="Assets/screenshots/3.0-zh-health-dark.png" width="540" alt="接入体检示例，展示 WorkBuddy 插件、TRAE 命令预览、Codex 信任与已核对的配置">
 
-```bash
-export PATH="$HOME/.xisland/bin:$PATH"
-```
+| 看到的状态或现象 | 下一步 |
+| --- | --- |
+| 已核对命令，仍没有任务 | 检查实际用户目录，重新加载客户端，开一条带新标记的任务。 |
+| 任务待验证 | 已看到地图连接。再触发一次任务活动。豆包工作需要调用 `xisland_activity`。 |
+| 地图待验证 | 任务已收到。需要地图时再确认 MCP 配置和客户端授权。 |
+| 命令数或插件数有差异 | 先确认是否做过有意删减，核对保留的第三方命令、发行版及接收地址。 |
+| 只有「复制」或「复制并打开」 | 直接发送需要当前原会话的证据。手动粘贴前核对目标，已发出但缺回执时先查原聊天。 |
 
-执行 `bash Scripts/build.sh` 后，也会根据你当前使用的 shell，提示应该把这行配置写到哪个文件里。
+## 功能与组件索引
 
-### 方式二：从源码构建
+| 想做什么 | 去哪里 | 能做什么 |
+| --- | --- | --- |
+| 同时看多个会话 | [小岛与会话列表](docs/guide/zh.md#island) | 最近任务、吉祥物、滚动文字、工具详情、子任务、搜索、分组和精确跳转 |
+| 继续上一轮 | [快捷回复](docs/guide/zh.md#reply) | 区分发送与复制，编辑常用短语，确认回执，保留未确认的草稿 |
+| 审查风险操作 | [审批、问答与计划](docs/guide/zh.md#decide) | 对照参数与文件预览，按所用客户端支持的方式做决定 |
+| 阅读项目结构 | [上下文地图与 MCP](docs/guide/zh.md#map) | 原因与范围、变更类型筛选、批注、快照对比、保留或撤回提议节点 |
+| 调整面板手感 | [通用、权限、显示](docs/guide/zh.md#appearance) | 自动收起、面板宽高、主题、果冻动效、触感、摘要和隐私授权 |
+| 切换设备或工作区 | [联动与远端](docs/guide/zh.md#links) | X Nook 横滑切换、SSH 隧道、配额、伴端预览与连接边界 |
+| 减少打扰 | [声音、通知与自动化](docs/guide/zh.md#alerts) | 事件音效、静默规则、系统通知、推送、离开提醒和防休眠 |
+| 验收与复盘 | [历史、审批记录与统计](docs/guide/zh.md#records) | 搜索和导出、记录校验、用量趋势、保留期、诊断与授权状态 |
+| 了解实现 | [组件与数据流](docs/guide/components.md) | macOS 应用、桥接程序、共享协议、更新验证器、编辑器与手机端的边界 |
 
-**环境要求：** macOS 14.0+、Xcode 16+（Swift 6 工具链，Swift 5 语言模式）
+## 接入目录
 
-```bash
-git clone https://github.com/Meteorkid/XIsland.git
-cd xisland
-bash Scripts/build.sh
-open ".build/X Island.app"
-```
+3.0.0 提供 **32 个客户端入口**。表中列出实现范围。仅观察的来源在原客户端处理审批。全部入口都可起草回复，直接发送还要核对原会话、最新回合和投递通道。点击名称可查看配置、授权、验证和重试步骤。
 
-### Agent 配置
+[逐项能力和实测状态](docs/compatibility/client-capabilities.md) · [让 Agent 帮忙配置](docs/compatibility/llm-setup-prompts.md) · [回复通道和限制](docs/compatibility/quick-reply.md) · [排查手册](docs/guide/zh.md#trouble)
 
-1. 打开 **设置 → Agent 配置 → 软件接入与授权 → 查看与处理**。启用要接入的客户端，出现「自动完成配置」时点击准备。
-2. 按对应行的提示，在原客户端完成信任、启用或插件导入，再运行一条简短任务确认 X Island 收到活动。
-3. 如果某一项还在等待，按该行提示处理后点「重新检查」。豆包工作需要在客户端内手动添加 STDIO 连接器。 [豆包工作接入指南](docs/compatibility/doubao-work-setup.md)
+| 客户端与独立指南 | 接入方式 | 可处理的请求 | 续聊 |
+| --- | --- | --- | --- |
+| [Claude Code CLI](docs/compatibility/claude-code-setup.md) | 用户级 hooks，支持自定义目录 | 权限、改参、会话规则、问答、计划 | 核验后直发 |
+| [Codex CLI / 桌面核心](docs/compatibility/codex-setup.md) | 按 CODEX_HOME 核对信任 | 允许、拒绝并说明或交回 | 核验后直发 |
+| [Gemini CLI](docs/compatibility/gemini-cli-setup.md) | 用户 settings.json | 仅观察 | 复制 |
+| [Antigravity App / CLI / IDE](docs/compatibility/antigravity-setup.md) | 全局 hooks，按调用标识配对 | 仅观察 | 复制 |
+| [Cursor CLI / IDE](docs/compatibility/cursor-setup.md) | 用户 hooks，项目范围单验 | 拒绝或交回原生 | 可选，18 秒 |
+| [Grok Terminal UI](docs/compatibility/grok-terminal-setup.md) | 独立终端 hooks，不与窗口混用 | 仅观察 | 复制 |
+| [TRAE CN / 国际版](docs/integrations/trae-hooks.md) | 分发行版核对六类事件 | 仅观察 | 复制 |
+| [豆包工作](docs/compatibility/doubao-work-setup.md) | 手动导入本机 STDIO 连接器 | 仅观察 | 复制 |
+| [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件报告，实验性 | 仅观察 | 复制 |
+| [OpenCode](docs/compatibility/opencode-setup.md) | 实例内插件 | 允许、拒绝、问答 | 临时通道 |
+| [Factory Droid](docs/compatibility/droid-setup.md) | 优先 .factory/hooks.json | 仅观察 | 复制 |
+| [Qoder CLI / Qoder CN CLI](docs/compatibility/qoder-setup.md) | 分开核对国际和中国版配置 | 权限、拒绝理由、计划 | 复制 |
+| [VS Code Copilot Local](docs/compatibility/vscode-copilot-setup.md) | 旧 Local 会话，按编辑器版本核对 | 仅观察 | 复制 |
+| [CodeBuddy Code CLI](docs/compatibility/codebuddy-code-setup.md) | CLI 用户 hooks，10 类事件 | 仅观察 | 复制 |
+| [WorkBuddy 桌面端 / 随包 CLI](docs/compatibility/workbuddy-setup.md) | 导出并启用观察插件，直发需随包 CLI | 仅观察 | 核验后直发 |
+| [Qwen Code](docs/compatibility/qwen-setup.md) | 用户配置文件与计划事件 | 权限、拒绝理由、计划 | 复制 |
+| [Kimi Code CLI](docs/compatibility/kimi-setup.md) | Node 与 Python 路径分别核对 | 仅观察 | 复制 |
+| [DeepSeek-TUI / Codewhale](docs/compatibility/codewhale-setup.md) | 限定版本的 Codewhale hooks | 仅观察 | 复制 |
+| [Kiro CLI V3](docs/compatibility/kiro-setup.md) | 导出 CLI V3 观察配置 | 仅观察 | 复制 |
+| [Amp](docs/compatibility/amp-setup.md) | TypeScript 插件 | 仅观察 | 复制 |
+| [Pi](docs/compatibility/pi-setup.md) | 扩展，支持 PI_CODING_AGENT_DIR | 仅观察 | 复制 |
+| [Kilo Code CLI / VS Code](docs/compatibility/kilo-setup.md) | 独立插件标识和会话前缀 | 仅观察 | 复制 |
+| [Hermes Agent](docs/compatibility/hermes-setup.md) | 导出 Python 插件，手动启用 | 仅观察 | 复制 |
+| [Aider](docs/compatibility/aider-setup.md) | 显式启动 xisland-aider | 仅观察 | 复制 |
+| [Devin CLI / Desktop](docs/compatibility/devin-setup.md) | 独立客户端配置 | 允许、拒绝 | 复制 |
+| [Tabnine CLI](docs/compatibility/tabnine-setup.md) | 旧版 CLI，按安装版本确认 | 仅观察 | 复制 |
+| [Sourcegraph Cody](docs/compatibility/cody-setup.md) | 显式 JSON-RPC stdio 包装器 | 仅观察 | 复制 |
+| [Cline VS Code](docs/compatibility/cline-setup.md) | 用户级事件脚本 | 仅观察 | 复制 |
+| [GitHub Copilot（VS Code / CLI）](docs/compatibility/copilot-cli-setup.md) | 共享个人 hooks，支持 COPILOT_HOME | 仅观察 | 复制 |
+| [PearAI](docs/compatibility/pearai-setup.md) | 可选 VS Code 扩展，默认关闭 | 仅观察 | 复制 |
+| [Zed 外部 Agent](docs/compatibility/zed-setup.md) | 显式选择外部 ACP | 仅观察 | 复制 |
+| [JetBrains AI Assistant 外部 Agent](docs/compatibility/jetbrains-ai-setup.md) | 显式选择外部 ACP | 仅观察 | 复制 |
 
-受支持的 hooks 通过 `~/.xisland/bin/di-bridge` 发送事件。同一个目录下的 `xisland` 命令用于升级应用。
+[GLM](docs/compatibility/glm-setup.md) 按实际承载模型的客户端接入。Grok Build 的智能体窗口与 Grok 终端分开处理。Windsurf、Continue、Roo Code 和 Amazon Q 的旧记录可在[历史路线说明](docs/compatibility/README.md)中查询。Windows、手机、手表与浏览器伴端的验证范围见[组件手册](docs/guide/components.md#platforms)。
 
-配置、授权、上报验证及失败重试见 [WorkBuddy](docs/compatibility/workbuddy-setup.md)、[Codex](docs/compatibility/codex-setup.md)、[Claude Code](docs/compatibility/claude-code-setup.md) 和 [Cursor](docs/compatibility/cursor-setup.md) 的独立指南。 其他客户端的独立指南与验收范围见[接入路线表](docs/compatibility/README.md#接入路线)。
+## 本地数据与源码构建
 
-如果希望让 Agent 代你配置，可把[LLM 配置提示库](docs/compatibility/llm-setup-prompts.md)中对应软件的整段提示复制给 Claude Code、Codex、Cursor 等能操作本机的 Agent。客户端内的启用与信任仍需你本人确认。
+常规任务通过本机桥接和 Unix socket 传递。开启远程摘要、第三方推送、SSH 或设备广播前，请看[数据流和关闭方法](docs/guide/zh.md#privacy)。手动执行 `xisland upgrade` 需要随包 CLI、已登录的 GitHub CLI 与标准应用路径。普通用户也可直接从「关于」检查更新。
 
-## 架构
-
-```
-┌─────────────────────────────────────────────────┐
-│                X Island App                      │
-│                                                  │
-│   NotchWindow (NSPanel)                          │
-│   ├── CollapsedPillView (状态指示)                │
-│   └── 展开视图                                    │
-│       ├── SessionListView (会话卡片)              │
-│       ├── PermissionApprovalView (权限审批)        │
-│       ├── QuestionAnswerView (问题回答)            │
-│       └── PlanReviewView (计划审查)                │
-│                                                  │
-│   SessionManager ← Unix Socket ← di-bridge      │
-│   AudioEngine (8-bit 音效合成)                    │
-│   ZeroConfigManager (自动配置 Agent)              │
-└─────────────────────────────────────────────────┘
-
-Agent hook 触发 → di-bridge 编码消息 → Unix Socket → SessionManager
-```
-
-**核心组件：**
-
-- **`XIsland`** — 主应用。SwiftUI 视图托管在 `NSPanel` 中，实现浮动灵动岛 UI
-- **`DIBridge`** — 轻量 CLI 工具，由 Agent hook 调用。读取 stdin JSON，编码为 `DIMessage`，通过 Unix Socket 发送
-- **`DIShared`** — 共享协议定义（`DIMessage`、Socket 配置）
-
-## 项目结构
-
-```
-Sources/
-├── DIShared/          # 共享协议与 Socket 配置
-│   └── Protocol.swift
-├── DIBridge/          # Bridge CLI 工具
-│   └── DIBridge.swift
-└── DynamicIsland/     # 主应用
-    ├── XIslandApp.swift
-    ├── AppDelegate.swift
-    ├── NotchWindow.swift
-    ├── Models/
-    │   ├── AgentSession.swift
-    │   ├── AgentType.swift
-    │   ├── ToolEvent.swift
-    │   ├── MuteRule.swift
-    │   └── QuotaInfo.swift
-    ├── Managers/
-    │   ├── SessionManager.swift
-    │   ├── AudioEngine.swift
-    │   ├── SocketServer.swift
-    │   ├── ZeroConfigManager.swift
-    │   ├── TerminalJumpManager.swift
-    │   ├── UpdateManager.swift
-    │   ├── AppUpdater.swift
-    │   ├── L10n.swift
-    │   ├── QuotaTracker.swift
-    │   └── SSHRemoteManager.swift
-    └── Views/
-        ├── NotchContentView.swift
-        ├── CollapsedPillView.swift
-        ├── SessionListView.swift
-        ├── ExpandedSessionView.swift
-        ├── AgentActivityView.swift
-        ├── PermissionApprovalView.swift
-        ├── QuestionAnswerView.swift
-        ├── PlanReviewView.swift
-        └── PreferencesView.swift
-
-Sources/XIslandUITestDriver/     # UI 测试驱动与场景运行器
-Tests/
-├── TowerIslandTests/            # Swift XCTest 测试
-├── Fixtures/                    # 测试数据
-└── TestUtilities/               # 共享测试辅助
-
-Scripts/
-├── build.sh           # Release 构建 + .app 打包
-├── test-all.sh        # 全量测试 (Swift + CLI)
-├── test.sh            # 集成测试套件
-├── package-dmg.sh     # DMG 打包
-└── xisland            # CLI 辅助脚本
-```
-
-## 测试
-
-项目包含 Swift XCTest 和 bash 集成测试两套体系：
+使用 macOS 14+ 和 Xcode 16+ 的 Swift 6 工具链，在仓库根目录执行以下命令即可构建并测试。正式打包另需授权服务公钥、更新签名密钥及固定发行身份。详见[构建与测试](docs/guide/components.md#build)。
 
 ```bash
-# Swift 测试（无需运行 app）
-swift test
-
-# 全量 bash 集成测试（需 app 正在运行）
-bash Scripts/test-all.sh
-
-# 运行指定模块
-bash Scripts/test.sh M1 M15 M17
+scratch="$(mktemp -d)"
+swift build --scratch-path "$scratch"
+swift test --scratch-path "$scratch"
+bash Scripts/run-quality-gates.sh
 ```
-
-建议启用本地 git hook 强制此流程：
-
-```bash
-bash Scripts/install-git-hooks.sh
-```
-
-安装后，每次 `git commit` 会自动执行 `bash Scripts/test-all.sh`。
-
-测试模块覆盖：消息编码、会话生命周期、Agent 身份隔离、权限/问题/计划流程、多会话支持、完成音效去重、可配置保留时长等。
-
-## 设置选项
-
-所有设置可在 X Island 设置面板中调整：
-
-| 设置项 | 默认值 | 说明 |
-|--------|-------|------|
-| 语言 | 自动 | 手动选择语言（自动/中文/English/한국어/日本語/Français） |
-| 自动模式 | 关闭 | 自动批准所有权限、问题和计划审查 |
-| 自动收起延迟 | 3 秒 | 交互完成后面板保持展开的时间 |
-| 完成会话显示 | 2 分钟 | 已完成的会话保留多久（10秒–5分钟或永不消失） |
-| 智能抑制 | 开启 | Agent 终端聚焦时不自动展开 |
-| 面板宽度 | 420px | 展开时的面板宽度（320–600，步长 20） |
-| 面板最大高度 | 480px | 面板列表最大高度（320–700，步长 20） |
-| 声音 | 开启 | 总声音开关 |
-| 音量 | 1.0 | 音效音量滑动条 |
-| 定时勿扰 | 关闭 | 基于时间的自动静音，可设置起止时间 |
-| 静音规则 | 无 | 基于正则表达式的按事件静音规则 |
-| 事件音效 | 按事件 | 可单独开关每种事件的音效 |
-
-## 工作原理
-
-1. **零配置启动**：启动时自动扫描已安装的 Agent，在其配置文件中注入轻量 hook
-2. **Hook → Bridge → Socket**：Agent 事件触发（工具调用、权限请求、任务完成）时，hook 调用 `di-bridge`，通过 Unix Socket 发送结构化消息
-3. **实时 UI**：主应用通过 `SocketServer` 接收消息，更新 `SessionManager`，SwiftUI 视图即时响应
-4. **交互响应**：权限和问题场景下，bridge 进程保持存活等待用户响应，然后将结果写回 stdout 供 Agent 消费
 
 ## 致谢
 
@@ -346,4 +160,3 @@ bash Scripts/install-git-hooks.sh
 完整条款：[`LICENSE`](LICENSE) ｜ 资产细则：[`Assets/LICENSE`](Assets/LICENSE) ｜ 品牌规则：[`TRADEMARK.md`](TRADEMARK.md)
 
 商业授权、定制开发、侵权举报：meteor@stu.gpnu.edu.cn
-

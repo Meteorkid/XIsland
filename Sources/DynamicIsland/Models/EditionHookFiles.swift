@@ -39,6 +39,15 @@ struct EditionHookFiles: Sendable {
         return Self(format: .qoder, urls: files, cn: cn, international: international)
     }
 
+    func editionName(for url: URL) -> String {
+        switch format {
+        case .trae: return cn && urls.first == url ? "TRAE CN" : "TRAE Global"
+        case .qoder:
+            if hasBothEditions && urls.count == 1 && !invalidCNDirectory { return "Qoder CN / Global" }
+            return international && urls.first == url ? "Qoder Global" : "Qoder CN"
+        }
+    }
+
     var fingerprintSuffix: String {
         // 即便两个发行版共用文件，也不能沿用另一版的接通证据。
         // 保留历史上单装 TRAE CN 或 Qoder 国际版时的指纹。

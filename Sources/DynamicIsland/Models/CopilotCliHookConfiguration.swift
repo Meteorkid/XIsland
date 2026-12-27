@@ -1,7 +1,8 @@
 import Foundation
+import DIShared
 import CoreFoundation
 
-/// Copilot CLI 的 camelCase hooks；与 VS Code 的 PascalCase/snake_case 协议分开。
+/// VS Code Copilot 和 CLI 使用同一份用户级配置。旧版 Local 的 PascalCase 事件仍独立。
 enum CopilotCliHookConfiguration {
     static let events = [
         "sessionStart", "sessionEnd", "userPromptSubmitted", "preToolUse", "postToolUse",
@@ -11,11 +12,9 @@ enum CopilotCliHookConfiguration {
 
     enum ConfigurationError: Error { case invalidBridgePath, invalidStructure(String) }
 
-    static func configURL(homeDirectory: String, environment: [String: String]) -> URL {
-        let configured = environment["COPILOT_HOME"]
-        let base = configured.flatMap { $0.hasPrefix("/") && !$0.utf8.contains(0) ? $0 : nil }
-            ?? "\(homeDirectory)/.copilot"
-        return URL(fileURLWithPath: base).appendingPathComponent("hooks/xisland.json")
+    static func configURL(homeDirectory: String, environment: [String: String]) -> URL? {
+        ClientHookScope(agent: "copilot_cli", home: URL(fileURLWithPath: homeDirectory), environment: environment)?
+            .directory.appendingPathComponent("hooks/xisland.json")
     }
 
     static func merging(into configuration: [String: Any], bridgePath: String) throws -> [String: Any] {

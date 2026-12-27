@@ -19,6 +19,11 @@ enum TaskAttentionSettings {
     static let enabledKey = "taskAttentionEnabled"
     static let onCompletionKey = "taskAttentionOnCompletion"
     static let quickReplyKey = "quickReplyOnCompletion"
+    static let cursorReplyKey = "cursorStopReplyEnabled"
+
+    static func cursorReplyEnabled(defaults: UserDefaults = AppPreferences.defaults) -> Bool {
+        defaults.bool(forKey: cursorReplyKey) && shouldPresent(for: .replyAvailable, defaults: defaults)
+    }
     static let onInteractionKey = "taskAttentionOnInteraction"
     static let forceAcrossSpacesKey = "taskAttentionForceAcrossSpaces"
 

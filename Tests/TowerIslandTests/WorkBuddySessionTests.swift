@@ -27,6 +27,70 @@ final class WorkBuddySessionTests: XCTestCase {
         return try WorkBuddyHookAdapter.normalize(hookType: event, stdinData: input)
     }
 
+    func testDuplicateObserversKeepOnePromptPerConversationAndGeneration() async throws {
+        let manager = manager()
+        var accepted = 0
+        manager.onIntegrationActivity = { _ in accepted += 1 }
+        func submitted(_ session: String, _ turn: String, _ prompt: String) throws -> DIMessage {
+            let event = try message("UserPromptSubmit", fields: [
+                "session_id": session, "generation_id": turn, "prompt": prompt, "is_internal_continuation": false
+            ])
+            return try DIProtocol.decode(DIProtocol.encode(event))
+        }
+        let first = try submitted("A", "turn-1", "继续")
+        manager.handleMessage(first)
+        manager.handleMessage(try submitted("A", "turn-1", "继续"))
+        manager.handleMessage(try submitted("B", "turn-1", "继续"))
+        manager.handleMessage(try submitted("A", "turn-2", "继续"))
+        manager.handleMessage(try submitted("A", "turn-3", "检查结果"))
+        manager.handleMessage(first)
+        let chat = try XCTUnwrap(manager.sessionForNavigation(first.sessionId))
+        XCTAssertEqual(accepted, 4)
+        XCTAssertEqual(chat.chatHistory.filter { $0.role == .user }.map(\.content), ["继续", "继续", "检查结果"])
+        XCTAssertEqual(chat.prompt, "检查结果")
+        XCTAssertEqual(manager.sessions.count, 2)
+        let saved = await manager.drainPersistenceOperations()
+        XCTAssertTrue(saved)
+    }
+
+    func testLateDuplicatePromptDoesNotReopenStoredWorkBuddyTask() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("xi-wb-observer-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("history.store")
+        let manager = manager()
+        let storage = SessionPersistenceManager(usesBackgroundWrites: true)
+        XCTAssertTrue(storage.setupContainer(storeURL: file))
+        manager.persistenceManager = storage
+        let prompt = try message("UserPromptSubmit", fields: ["generation_id": "same", "prompt": "继续"])
+        manager.handleMessage(prompt)
+        manager.handleMessage(try message("FinalStop", fields: ["final_stop_reason": "completed"]))
+        _ = await manager.drainPersistenceOperations()
+        let restored = SessionPersistenceManager(usesBackgroundWrites: true)
+        XCTAssertTrue(restored.setupContainer(storeURL: file))
+        let fresh = self.manager()
+        fresh.persistenceManager = restored
+        fresh.handleMessage(prompt)
+        _ = await fresh.drainPersistenceOperations()
+        XCTAssertTrue(fresh.sessions.isEmpty)
+        let saved = try XCTUnwrap(restored.restoreSession(sessionId: prompt.sessionId))
+        XCTAssertEqual(saved.status, .completed)
+        XCTAssertEqual(saved.chatHistory.filter { $0.role == .user }.count, 1)
+        XCTAssertTrue(saved.completionNeedsReview)
+    }
+
+    func testUnidentifiedOrDifferentWorkBuddyPromptsAreNotCombined() throws {
+        let manager = manager()
+        let messages: [(String?, String)] = [(nil, "继续"), ("", "继续"), (" ", "继续"), ("same", "继续"), ("same", "不同输入")]
+        for (generation, text) in messages {
+            var fields: [String: Any] = ["prompt": text]
+            if let generation { fields["generation_id"] = generation }
+            manager.handleMessage(try message("UserPromptSubmit", fields: fields))
+        }
+        let session = try XCTUnwrap(manager.sessions.first)
+        XCTAssertEqual(session.chatHistory.map(\.content), ["继续", "继续", "继续", "继续", "不同输入"])
+    }
+
     func testSuccessfulFinalStopCreatesOneCurrentCompletionReminder() throws {
         let manager = manager()
         var reminders: [TaskAttentionEvent] = []

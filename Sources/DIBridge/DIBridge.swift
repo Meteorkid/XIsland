@@ -74,6 +74,10 @@ struct DIBridge {
         let hookType = args["hook"] ?? "notification"
         let explicitTool = args["tool"]
         let stdinData = readStdin()
+        if GrokTerminalHookAdapter.isImportedCopy(agent: agentType, payload: stdinData,
+                                                      environment: ProcessInfo.processInfo.environment) {
+            exit(0)
+        }
         let hookOutputEvent = outputEvent(hookType: hookType, stdinData: stdinData)
         if shouldSkipImportedClaudeHook(agentType: agentType, stdinData: stdinData,
                                        environment: ProcessInfo.processInfo.environment) {
@@ -108,9 +112,14 @@ struct DIBridge {
             exit(agentType == "workbuddy" ? 0 : 1)
         }
         message.agentType = agentType
-        if args["session"] == nil, ProcessInfo.processInfo.environment["DI_SESSION_ID"] == nil,
-           args["adapter"] == nil {
-            message.quickReply = resumableTarget(message, payload: stdinData)
+        if args["session"] == nil, ProcessInfo.processInfo.environment["DI_SESSION_ID"] == nil {
+            if agentType == "workbuddy", args["adapter"] == "workbuddy_5_7_6" {
+                message.quickReply = WorkBuddyHookAdapter.replyRoute(message, payload: stdinData)
+            } else if agentType == "cursor", args["cursor-reply"] == "1", args["adapter"] == nil {
+                message.quickReply = CursorHookAdapter.replyOffer(message, payload: stdinData)
+            } else if args["adapter"] == nil {
+                message.quickReply = resumableTarget(message, payload: stdinData)
+            }
         }
         ClientHookScope.stamp(&message)
         enrichProcessContext(&message)
@@ -140,18 +149,23 @@ struct DIBridge {
         }
         shutdown(fd, SHUT_WR)
 
-        if let reply = message.quickReply, reply.kind != .offer {
+        if message.quickReply.map({ $0.kind != .offer }) == true ||
+            (agentType == "cursor" && hookType == "beforeSubmitPrompt" && message.nativeTurnId != nil) {
             // 等接收端完成对 di-bridge 可执行文件的核对，避免短命 hook 已退出。
             _ = readFramedMessage(fd, timeoutSeconds: 0.5)
         }
         if let offer = message.quickReply, offer.kind == .offer {
             // 和原插件共用一次连接。没有匹配的回复就结束，不能走审批的默认决策。
-            let response = receiveResponse(fd)
+            let cursor = message.agentType == "cursor"
+            let response = receiveResponse(fd, timeoutSeconds: cursor ? Double(DIQuickReply.cursorBridgeSeconds) : 290)
             close(fd)
             guard let response, response.sessionId == message.sessionId,
                   let reply = response.quickReply, reply.kind == .submit, reply.nativeID == offer.nativeID,
-                  reply.requestID == offer.requestID, let text = reply.text, DIQuickReply.validText(text) else { exit(1) }
-            let output = try? JSONEncoder().encode(reply)
+                  reply.requestID == offer.requestID, let text = reply.text, DIQuickReply.validText(text) else {
+                if cursor { print("{}"); exit(0) }
+                exit(1)
+            }
+            let output = cursor ? try? JSONEncoder().encode(["followup_message": text]) : try? JSONEncoder().encode(reply)
             if let output { FileHandle.standardOutput.write(output) }
             exit(output == nil ? 1 : 0)
         }
@@ -383,8 +397,8 @@ struct DIBridge {
         }
     }
 
-    static func receiveResponse(_ fd: Int32) -> DIMessage? {
-        guard let data = readFramedMessage(fd) else { return nil }
+    static func receiveResponse(_ fd: Int32, timeoutSeconds: TimeInterval = 290) -> DIMessage? {
+        guard let data = readFramedMessage(fd, timeoutSeconds: timeoutSeconds) else { return nil }
         return try? DIProtocol.decode(data)
     }
 
@@ -425,7 +439,7 @@ struct DIBridge {
 
     static func needsJsonOutput(_ hookType: String, agentType: String? = nil, adapter: String? = nil) -> Bool {
         // Kiro 会把上下文 hook 的 stdout 加入模型输入；观察器不注入占位 JSON。
-        if agentType == "kiro" || agentType == "workbuddy" { return false }
+        if ["kiro", "workbuddy", "grok_terminal"].contains(agentType) { return false }
         // 新版 Kimi 会把 stdout 当作上下文；纯观察入口不能注入占位 JSON。
         if agentType == "kimi", adapter == "kimi_code" { return false }
         if let agentType, ["claude_code", "codex", "qwen", "qoder", "droid", "gemini_cli", "tabnine", "devin", "copilot_cli", "trae", "kimi", "antigravity"].contains(agentType) {
@@ -730,6 +744,9 @@ struct DIBridge {
         }
         if agentType == "antigravity" {
             return try AntigravityHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
+        }
+        if agentType == "grok_terminal" {
+            return try GrokTerminalHookAdapter.normalize(hookType: hookType, stdinData: stdinData)
         }
         if agentType == "copilot_cli" {
             return try CopilotCliHookAdapter.normalize(hookType: hookType, stdinData: stdinData)

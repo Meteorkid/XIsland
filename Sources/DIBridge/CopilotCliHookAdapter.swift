@@ -1,13 +1,17 @@
 import Foundation
+import CryptoKit
 import CoreFoundation
 import DIShared
 
 /// https://docs.github.com/en/copilot/reference/hooks-reference
-/// 此入口仅解析本应用生成的 camelCase 配置，不猜测 VS Code 兼容输入。
+/// VS Code Copilot 与 CLI 共用 camelCase 协议，不能拿旧 Local 的 snake_case 载荷补字段。
 enum CopilotCliHookAdapter {
     static func normalize(hookType: String, stdinData: [String: Any]?) throws -> DIMessage {
         guard let data = stdinData, JSONSerialization.isValidJSONObject(data) else {
             throw DIBridge.NativePayloadError.invalidField("payload")
+        }
+        if let event = data["hookEventName"], event as? String != hookType {
+            throw DIBridge.NativePayloadError.invalidField("hookEventName")
         }
         let id = try requiredString(data, "sessionId")
         let directory = try requiredString(data, "cwd")
@@ -27,6 +31,10 @@ enum CopilotCliHookAdapter {
         }
         var message = DIMessage(type: type, sessionId: "copilot_cli-\(id)")
         message.agentType = "copilot_cli"
+        message.nativeEvent = hookType
+        // DIProtocol 的日期到秒，去重需在此保留宿主毫秒和完整事件区别，不能只比工具名。
+        let body = try JSONSerialization.data(withJSONObject: data, options: [.sortedKeys])
+        message.nativeDeliveryID = Data(SHA256.hash(data: Data(hookType.utf8) + Data([0]) + body)).base64EncodedString()
         message.timestamp = Date(timeIntervalSince1970: timestamp.doubleValue / 1000)
         message.workingDir = directory
         message.statusIsAssistantReply = false
@@ -36,8 +44,21 @@ enum CopilotCliHookAdapter {
         case "sessionEnd": message.observedState = "completed"
         case "preToolUse", "postToolUse", "postToolUseFailure":
             message.tool = try requiredString(data, "toolName")
+            if data["toolCallId"] != nil { message.toolCallId = try requiredString(data, "toolCallId") }
+            if data["toolUseId"] != nil {
+                let use = try requiredString(data, "toolUseId")
+                guard message.toolCallId == nil || message.toolCallId == use else {
+                    throw DIBridge.NativePayloadError.invalidField("tool identity")
+                }
+                message.toolCallId = use
+            }
             guard let input = data["toolArgs"] else { throw DIBridge.NativePayloadError.invalidField("toolArgs") }
-            message.toolInput = try jsonText(input)
+            // 两个宿主可分别传 JSON 字符串和对象。保留原始非 JSON 参数，用同一格式匹配结构化参数。
+            if let text = input as? String, let parsed = try? JSONSerialization.jsonObject(with: Data(text.utf8)) {
+                message.toolInput = try jsonText(parsed)
+            } else {
+                message.toolInput = try jsonText(input)
+            }
             if hookType == "postToolUse" {
                 guard let result = data["toolResult"] as? [String: Any] else {
                     throw DIBridge.NativePayloadError.invalidField("toolResult")

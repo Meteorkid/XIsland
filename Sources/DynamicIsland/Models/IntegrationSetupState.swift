@@ -42,8 +42,16 @@ struct IntegrationSetupDescriptor: Sendable {
         let guidance: String
 
         switch agent {
-        case .claudeCode, .cursor, .droid, .qwen, .amp,
-             .devin, .copilotCli, .antigravity:
+        case .grokTerminal:
+            guidance = text(
+                "请在 Grok 终端核对 /hooks 中的 xisland.json，再启动新任务。这里只显示活动，权限仍在 Grok 确认。",
+                "Check xisland.json in /hooks and start a new terminal task. Approvals stay in Grok.")
+        case .cursor:
+            guidance = text(
+                "先在 Cursor 或 Grok Build 智能体窗口开始任务。仅使用 Cursor CLI 时，请核对当前项目加载的 hooks。",
+                "Start a task in Cursor or the Grok Build Agents Window. For Cursor CLI, check the hooks loaded by your workspace.")
+        case .claudeCode, .droid, .qwen, .amp,
+             .devin, .antigravity:
             guidance = text(
                 "配置后请在原客户端开始一条任务。若客户端要求启用或信任 X Island hooks，请先审阅命令，再由你确认。",
                 "Start a task in the original client after configuration. If it asks you to enable or trust X Island hooks, review the commands and confirm there.")
@@ -83,6 +91,10 @@ struct IntegrationSetupDescriptor: Sendable {
             guidance = text(
                 "配置会写入 ~/.config/kilo/plugin/xisland.js，CLI 与 VS Code 扩展共用。请重启 Kilo 或重新加载窗口再开始任务；插件只观察会话与工具活动，权限确认、回答和取消仍在 Kilo 内完成。",
                 "Configuration writes ~/.config/kilo/plugin/xisland.js, shared by the CLI and VS Code extension. Restart Kilo or reload the window, then start a task. The plugin only observes sessions and tool activity; approvals, answers and cancellation stay in Kilo.")
+        case .copilotCli:
+            guidance = text(
+                "VS Code 的 Copilot 会话和 GitHub Copilot CLI 共用一份个人 hooks。重启客户端，选择 Copilot 并开始任务。远程环境请单独配置。",
+                "VS Code Copilot and Copilot CLI share one personal hook file. Restart, select Copilot and start a task. Remote environments need their own setup.")
         case .copilot:
             guidance = text(
                 "当前入口为 VS Code Copilot Local hooks。请在 Local 会话开始任务；Agent Host、Remote 和自定义目录需要另行核对。",
@@ -204,6 +216,41 @@ struct IntegrationSetupDescriptor: Sendable {
         return "docs/compatibility/\(slug)-setup.md"
     }
 
+}
+
+/// 仅在启用审批地图 MCP 时单独显示两个通道，二者不能相互证明。
+struct IntegrationChannels: Equatable, Sendable {
+    var task: Date?
+    var map: Date?
+
+    var complete: Bool { task != nil && map != nil }
+
+    func status(language: String) -> String? {
+        let zh = language.hasPrefix("zh")
+        switch (task, map) {
+        case (nil, .some): return zh ? "任务待验证" : "Waiting for tasks"
+        case (.some, nil): return zh ? "地图待验证" : "Waiting for MCP"
+        default: return nil
+        }
+    }
+
+    func detail(language: String) -> String {
+        let zh = language.hasPrefix("zh")
+        switch (task, map) {
+        case (nil, .some):
+            return zh ? "审批地图 MCP 已连接。请在原客户端开始一条任务，验证活动上报。"
+                : "Approval map MCP connected. Start a task in the client to verify activity."
+        case (.some, nil):
+            return zh ? "已收到任务活动。请在原客户端检查审批地图 MCP 是否启用，必要时重启客户端。"
+                : "Task activity received. Check that approval map MCP is enabled and restart the client if needed."
+        case (.some, .some):
+            return zh ? "已收到任务活动，审批地图 MCP 已连接。"
+                : "Task activity received and approval map MCP connected."
+        case (nil, nil):
+            return zh ? "请在原客户端确认审批地图 MCP 已启用，再开始一条任务。"
+                : "Enable approval map MCP in the client and start a task."
+        }
+    }
 }
 
 struct IntegrationSetupEvidence: Equatable, Sendable {

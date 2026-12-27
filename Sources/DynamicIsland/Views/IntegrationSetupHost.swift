@@ -18,6 +18,6 @@ struct IntegrationSetupHost: View {
             onLater: onLater, onPrepareFiles: onPrepareFiles,
             onPrepareAll: { Task { await manager.prepareAll() } },
             focusRequest: focusRequest, clientLaunchFailure: clientLauncher?.failure,
-            openingAgent: clientLauncher?.openingAgent)
+            openingAgent: clientLauncher?.openingAgent, onInspect: { await manager.inspectConnections() })
     }
 }

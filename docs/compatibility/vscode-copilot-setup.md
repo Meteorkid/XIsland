@@ -1,16 +1,20 @@
 # VS Code Copilot Local 接入 X Island
 
-更新日期 2026-12-05
+更新日期 2026-12-26
 
-本指南适用于 macOS 上的 X Island 2.3.7 和 VS Code 的 **Local** 会话。VS Code 的新 Copilot harness、Agent Host、SSH/容器、云端 Agent 和独立 Copilot CLI 各有配置入口。需要独立 CLI 时，见 [GitHub Copilot CLI 接入](copilot-cli-setup.md)。
+**先检查会话类型。** 3.0.0 可以在 VS Code 与 Insiders 的应用包内核对 GitHub 的 Copilot Chat 扩展清单。仅发现内置扩展时，X Island 不自动写入旧 Local 配置，也不会将其当成已登录或已收到任务。只有现有 Local 会话适用下方注册方法。新 Copilot 运行时请按[微软的迁移说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)核对。
+
+此处只适用于 **Local** 会话。新版 VS Code Copilot 和独立 CLI 在 3.0.0 中共用[个人 hooks 配置](copilot-cli-setup.md)。不要同时为同一会话重复注册两套观察器。SSH、容器、云端和其他宿主需分别核对。
 
 ## 配置
 
 1. 在本机 VS Code 或 VS Code Insiders 打开并登录 GitHub Copilot 扩展，确认可打开 Local 会话。打开 X Island 的「设置 → 代理 → 软件接入与授权 → 查看与处理」，开启 VS Code Copilot 后点「准备接入」。
 2. X Island 生成 `~/.xisland/hooks/vscode-local.json`。其中八类观察事件调用 `~/.xisland/bin/di-bridge` 的绝对路径，并使用 `--agent copilot --adapter vscode_local`。
-3. 在 VS Code 的命令面板打开 **Preferences: Open User Settings (JSON)**，核对实际活动 profile 的用户设置。X Island 会在受支持的 Code、Code - Insiders 用户目录和已存在的命名 profile 中注册 `chat.hookFilesLocations` 下的 `"~/.xisland/hooks/vscode-local.json": true`。自动配置会保留其他字段和 JSONC 注释。显式关闭这一条或配置格式损坏时，先审阅对应设置再重试。
+3. 在 VS Code 的命令面板打开 **Preferences: Open User Settings (JSON)**，核对实际活动 profile 的用户设置。旧版会在受支持的 Code、Code - Insiders 用户目录和已存在的命名 profile 中注册 `chat.hookFilesLocations` 下的 `"~/.xisland/hooks/vscode-local.json": true`。自动配置会保留其他字段和 JSONC 注释。显式关闭这一条或配置格式损坏时，先审阅对应设置再重试。
 
 VS Code 的上游文档已将 Local 标为弃用，计划于 2027 年 2 月移除。`chat.hookFilesLocations` 是 Local 的发现入口。只有新 Copilot harness 的版本需要分别验证其接入。 [VS Code Local 与 Copilot hooks 说明](https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks)
+
+在 3.0.0 中，自动注册仅作用于检测到用户安装 Copilot 扩展的版本。正式版与 Insiders 同时安装时请按版本分别核对。仅内置扩展的另一版不会收到旧配置。切换版本后需重新验证当前来源的活动。
 
 ## 在 VS Code 核对与授权
 

@@ -927,6 +927,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             } else {
                 MCPConfigurationManager.recordConsent(false, for: pending, bridgePath: bridge)
+                self.integrationSetupManager.invalidateMapConnections(for: pending)
                 self.presentMCPConfigurationFailures(
                     await self.removeApprovalGraphMCP(clients: pending, home: home)
                 )

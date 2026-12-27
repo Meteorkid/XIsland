@@ -6,6 +6,237 @@ import XCTest
 
 @MainActor
 final class NotchContentHandoffTests: XCTestCase {
+    func testReplyHeightTracksContentCountAndFilteringWithoutLosingDraft() async throws {
+        func task(_ id: Int) -> AgentSession {
+            let session = AgentSession(id: "codex-height-\(id)", agentType: .codex,
+                workingDirectory: "/tmp/layout", prompt: "Layout task \(id)")
+            session.status = .idle
+            session.agentResponse = "OK"
+            return session
+        }
+
+        let first = task(1)
+        let fixture = try makeFixture(sessions: [first])
+        defer { fixture.close() }
+        fixture.defaults.set(380.0, forKey: "panelWidth")
+        fixture.defaults.set(620.0, forKey: "panelMaxHeight")
+        let manager = fixture.manager
+        let editor = manager.quickReply
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.25)
+        XCTAssertEqual(fixture.window.islandState, .expanded)
+        let top = fixture.window.frame.maxY
+        func height() throws -> CGFloat {
+            XCTAssertEqual(fixture.window.frame.maxY, top, accuracy: 1)
+            return try XCTUnwrap(fixture.harness.sizeReports.last?.height)
+        }
+        let summary = try height()
+        editor.present(first, automatic: true)
+        editor.draft = "只发给第一条"
+        await pump(fixture, for: 0.2)
+        let one = try height()
+        XCTAssertLessThan(one, 380, "单条短回复不应预留整张详情卡的高度")
+        XCTAssertGreaterThan(one, summary)
+        manager.sessions.append(task(2))
+        await pump(fixture, for: 0.2)
+        let two = try height()
+        XCTAssertGreaterThan(two, one + 40)
+        XCTAssertLessThan(two, one + 165)
+        first.agentResponse = (1...6).map { "第\($0)行结果" }.joined(separator: "\n")
+        await pump(fixture, for: 0.2)
+        let longer = try height()
+        XCTAssertGreaterThan(longer, two + 15, "任务数量相同时也要按正文重排")
+        first.agentResponse = "OK"
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(try height(), two, accuracy: 1)
+        manager.sessions.append(contentsOf: (3...18).map(task))
+        await pump(fixture, for: 0.3)
+        let capped = try height()
+        XCTAssertEqual(capped, 620 + 48 + 16, accuracy: 1)
+        manager.searchText = "Layout task 2"
+        await pump(fixture, for: 0.3)
+        let filtered = try height()
+        XCTAssertLessThan(filtered, two)
+        manager.searchText = "no-match-9"
+        await pump(fixture, for: 0.2)
+        let empty = try height()
+        XCTAssertGreaterThan(empty, IslandSizeCalculator.replyHeight + 64 + 80)
+        XCTAssertLessThan(empty, two)
+        manager.searchText = ""
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(try height(), capped, accuracy: 1)
+        manager.sessions = [first]
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(try height(), one, accuracy: 1)
+        XCTAssertTrue(editor.selected === first)
+        XCTAssertEqual(editor.draft, "只发给第一条")
+        editor.dismiss()
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(try height(), summary, accuracy: 1)
+        let count = fixture.harness.sizeReports.count
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(fixture.harness.sizeReports.count, count, "稳定后不重复改变窗口尺寸")
+    }
+
+    func testRecreatedSessionReplacesGroupedCardAndShrinksAfterLongText() async throws {
+        let sessionID = "codex-same-id"
+        let previous = AgentSession(id: sessionID, agentType: .codex, workingDirectory: "/tmp/previous")
+        previous.status = .idle
+        previous.agentResponse = "之前的内容"
+        let fixture = try makeFixture(sessions: [previous])
+        defer { fixture.close() }
+        let manager = fixture.manager
+        fixture.defaults.set(420.0, forKey: "panelMaxHeight")
+        let grouping = AppPreferences.defaults.object(forKey: "sessionGrouping")
+        defer { AppPreferences.defaults.set(grouping, forKey: "sessionGrouping") }
+        manager.grouping = .workspace
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        manager.quickReply.present(previous, automatic: true)
+        manager.quickReply.draft = "留在原实例"
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.2)
+        let shortHeight = fixture.window.frame.height
+
+        let current = AgentSession(id: sessionID, agentType: .codex, workingDirectory: "/tmp/current")
+        current.status = .idle
+        current.agentResponse = String(repeating: "长内容随窗口宽度换行。\n", count: 40)
+        manager.grouping = .none
+        manager.sessions = [current]
+        manager.quickReply.dismiss()
+        manager.quickReply.present(current, automatic: true)
+        await pump(fixture, for: 0.28)
+        XCTAssertTrue(manager.quickReply.selected === current)
+        XCTAssertTrue(manager.quickReply.draft.isEmpty)
+        XCTAssertEqual(fixture.harness.sizeReports.last?.height, 420 + 64)
+        XCTAssertGreaterThan(fixture.window.frame.height, shortHeight + 100)
+
+        current.agentResponse = "恢复短内容"
+        await pump(fixture, for: 0.2)
+        XCTAssertLessThan(fixture.window.frame.height, shortHeight)
+    }
+
+    func testReopeningUnchangedPanelStartsAtLastFittedHeight() async throws {
+        let chat = AgentSession(id: "height-reopen", agentType: .codex, prompt: "确认重开高度")
+        chat.status = .idle
+        chat.agentResponse = "短回复"
+        let fixture = try makeFixture(sessions: [chat])
+        defer { fixture.close() }
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.2)
+        let fitted = try XCTUnwrap(fixture.harness.sizeReports.last)
+        NotificationCenter.default.post(name: .xislandCollapse, object: nil)
+        await pump(fixture, for: 0.3)
+        XCTAssertEqual(fixture.window.islandState, .collapsed)
+        fixture.harness.sizeReports.removeAll()
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.25)
+        XCTAssertEqual(fixture.harness.sizeReports.first, fitted)
+        XCTAssertEqual(fixture.harness.sizeReports.last, fitted)
+    }
+
+    func testChangingWidthAtLimitThenReopeningWithDifferentContent() async throws {
+        let chat = AgentSession(id: "height-update", agentType: .codex, prompt: "核对回复")
+        chat.status = .idle
+        chat.agentResponse = String(repeating: "完整的用户回复\n", count: 60)
+        let fixture = try makeFixture(sessions: [chat])
+        defer { fixture.close() }
+        fixture.defaults.set(380.0, forKey: "panelWidth")
+        fixture.defaults.set(420.0, forKey: "panelMaxHeight")
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.2)
+        fixture.defaults.set(440.0, forKey: "panelWidth")
+        await pump(fixture, for: 0.2)
+        let capped = CGSize(width: 440, height: 484)
+        XCTAssertEqual(fixture.harness.sizeReports.last, capped)
+        for step in 0...2 {
+            NotificationCenter.default.post(name: .xislandCollapse, object: nil)
+            await pump(fixture, for: 0.25)
+            if step == 1 {
+                chat.agentResponse = "短回复"
+            } else if step == 2 {
+                let replacement = AgentSession(id: chat.id, agentType: .codex, prompt: chat.prompt)
+                replacement.status = .idle
+                replacement.agentResponse = "短回复"
+                fixture.manager.sessions = [replacement]
+            }
+            fixture.harness.sizeReports.removeAll()
+            NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+            await pump(fixture, for: 0.25)
+            let reports = fixture.harness.sizeReports
+            XCTAssertFalse(reports.isEmpty)
+            if step == 0 {
+                XCTAssertTrue(reports.allSatisfy { $0 == capped }, "宽度变化后重开，不能先显示估算高度")
+            } else {
+                XCTAssertTrue(reports.allSatisfy { $0.width == 440 && $0.height < capped.height })
+                XCTAssertGreaterThan(try XCTUnwrap(reports.last).height, 180)
+            }
+        }
+    }
+
+    func testTemporarySearchBarDoesNotReserveSpaceWhenReopened() async throws {
+        let chat = AgentSession(id: "height-filter", agentType: .codex, prompt: "检查筛选栏")
+        chat.status = .idle
+        chat.agentResponse = "已完成"
+        let fixture = try makeFixture(sessions: [chat])
+        defer { fixture.close() }
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.25)
+        let compact = try XCTUnwrap(fixture.harness.sizeReports.last)
+        NotificationCenter.default.post(name: .xislandToggleSearch, object: nil)
+        await pump(fixture, for: 0.25)
+        XCTAssertGreaterThan(try XCTUnwrap(fixture.harness.sizeReports.last).height, compact.height)
+        NotificationCenter.default.post(name: .xislandCollapse, object: nil)
+        await pump(fixture, for: 0.3)
+        fixture.harness.sizeReports.removeAll()
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.3)
+        XCTAssertEqual(fixture.harness.sizeReports.last, compact)
+        XCTAssertTrue(fixture.harness.sizeReports.allSatisfy { $0.height <= compact.height + 1 })
+    }
+
+    func testSessionListTracksFilterBarQuotaAndActivityLog() async throws {
+        let chat = AgentSession(id: "codex-supplemental", agentType: .codex, prompt: "本地布局")
+        chat.status = .idle
+        chat.agentResponse = "已完成"
+        let fixture = try makeFixture(sessions: [chat])
+        defer { fixture.close() }
+        try fixture.mount()
+        await pump(fixture, for: 0.15)
+        NotificationCenter.default.post(name: .xislandRequestExpand, object: fixture.window)
+        await pump(fixture, for: 0.2)
+        let compact = fixture.window.frame.height
+        NotificationCenter.default.post(name: .xislandToggleSearch, object: nil)
+        await pump(fixture, for: 0.25)
+        XCTAssertGreaterThan(fixture.window.frame.height, compact + 45)
+        NotificationCenter.default.post(name: .xislandToggleSearch, object: nil)
+        await pump(fixture, for: 0.2)
+        XCTAssertEqual(fixture.window.frame.height, compact, accuracy: 1)
+
+        fixture.quota.quotas = [QuotaInfo(provider: "OpenAI", requestsRemaining: 42, requestsLimit: 100)]
+        await pump(fixture, for: 0.2)
+        let withQuota = fixture.window.frame.height
+        XCTAssertGreaterThan(withQuota, compact + 16)
+        NotificationCenter.default.post(name: .xislandToggleActivityLog, object: nil)
+        await pump(fixture, for: 0.3)
+        XCTAssertGreaterThan(fixture.window.frame.height, withQuota + 32)
+        fixture.manager.quickReply.present(chat, automatic: true)
+        await pump(fixture, for: 0.2)
+        let replying = fixture.window.frame.height
+        fixture.quota.quotas = []
+        NotificationCenter.default.post(name: .xislandToggleActivityLog, object: nil)
+        await pump(fixture, for: 0.25)
+        XCTAssertEqual(fixture.window.frame.height, replying, accuracy: 1, "隐藏的日志和额度不能保留占位")
+    }
+
     func testIslandWindowHasTransparentMarginsWhenCollapsedAndExpanded() async throws {
         let session = AgentSession(id: "edge-fixture", agentType: .codex, prompt: "检查窗口边缘")
         session.status = .active

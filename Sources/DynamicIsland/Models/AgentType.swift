@@ -6,6 +6,7 @@ enum AgentType: String, CaseIterable, Codable, Identifiable, Sendable {
     case geminiCli = "gemini_cli"
     case antigravity = "antigravity"
     case cursor = "cursor"
+    case grokTerminal = "grok_terminal"
     case trae = "trae"
     case doubaoWork = "doubao_work"
     case muse = "muse"

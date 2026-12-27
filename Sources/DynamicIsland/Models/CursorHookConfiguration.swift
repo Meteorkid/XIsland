@@ -1,4 +1,5 @@
 import Foundation
+import DIShared
 import CoreFoundation
 
 enum CursorHookConfiguration {
@@ -51,10 +52,18 @@ enum CursorHookConfiguration {
     }
 
     private static func handler(event: String, bridgePath: String) -> [String: Any] {
+        if event == "stop" {
+            return ["command": stopPrefix + quote(bridgePath) + stopSuffix, "timeout": DIQuickReply.cursorHookSeconds]
+        }
         var result: [String: Any] = ["command": quote(bridgePath) + suffix(event)]
         result["timeout"] = permissionEvents.contains(event) ? 300 : 5
         return result
     }
+
+    // 只有成功退出才转交这次 stop 的 JSON。用 printf 传递数据，回复内容不参与 shell 求值。
+    private static let stopPrefix = "xi_followup=$("
+    private static let stopSuffix = " --agent cursor --hook stop --cursor-reply 1) && [ -n \"$xi_followup\" ]"
+        + " && printf '%s\\n' \"$xi_followup\" || printf '%s\\n' '{}' # XIsland:Cursor:stop"
 
     private static func suffix(_ event: String) -> String {
         // 权限 hook 必须保留 bridge 的等待与 JSON 决策，不能像观察 hook 一样丢弃输出并固定放行。
@@ -70,9 +79,11 @@ enum CursorHookConfiguration {
     private static func isOwned(_ entry: [String: Any], event: String) -> Bool {
         guard entry["type"] == nil || entry["type"] as? String == "command",
               let command = entry["command"] as? String else { return false }
-        let ending = suffix(event)
+        // 同时识别先前只观察 stop 的自有命令，第三方脚本一律保留。
+        let hasReply = event == "stop" && command.hasPrefix(stopPrefix) && command.hasSuffix(stopSuffix)
+        let ending = hasReply ? stopSuffix : suffix(event)
         if command.hasSuffix(ending) {
-            let quoted = String(command.dropLast(ending.count))
+            let quoted = String(command.dropFirst(hasReply ? stopPrefix.count : 0).dropLast(ending.count))
             guard quoted.hasPrefix("'"), quoted.hasSuffix("'"), quoted.count >= 2 else { return false }
             let path = String(quoted.dropFirst().dropLast()).replacingOccurrences(of: "'\\''", with: "'")
             return path.hasPrefix("/") && !path.utf8.contains(0) && quote(path) == quoted
