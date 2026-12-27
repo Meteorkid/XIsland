@@ -11,7 +11,7 @@
   Monitor Claude Code, Cursor, Codex, OpenCode, Gemini CLI and more — from a single floating panel.
 </p>
 
-> Downloads · docs · updates: <https://www.imagentx.top/en/products/xisland>
+> Downloads · docs · updates: <https://www.imagentx.top/en/products/xisland> · Community & remixes: <https://www.imagentx.top/en/products/xisland/community>
 
 > **Name note** — this project is not affiliated with any other app called X Island or XIsland, including `xisland.app`, which is a separate project by a different author. Official downloads come only from this repository's Releases and `imagentx.top`.
 
