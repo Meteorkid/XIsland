@@ -3,10 +3,22 @@ import AppKit
 import Foundation
 import os.log
 
+/// 只读官网的下载重定向，不跟随临时链接，也不在检查版本时请求安装包。
+private final class StoreReleaseRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 @MainActor
 @Observable
 final class UpdateManager {
     typealias ReleaseFetcher = () async throws -> Data
+    private enum ReleaseError: Error {
+        case unpublished
+        case signatureUnavailable(String)
+    }
 
     struct ReleaseInfo: Codable, Equatable {
         struct Asset: Codable, Equatable {
@@ -52,6 +64,11 @@ final class UpdateManager {
                 ?? assetURL(matching: ".dmg")
         }
 
+        var hasSignedAssets: Bool {
+            assetURL(named: AppUpdater.dmgFilename(for: normalizedVersion)) != nil &&
+                manifestURL != nil && signatureURL != nil
+        }
+
         var manifestURL: URL? {
             assetURL(named: "XIsland-\(normalizedVersion).manifest.json")
         }
@@ -70,7 +87,8 @@ final class UpdateManager {
 
         private func assetURL(where predicate: (Asset) -> Bool) -> URL? {
             guard let candidate = assets.first(where: predicate)?.browserDownloadURL,
-                  let host = candidate.host?.lowercased(),
+                  candidate.scheme?.lowercased() == "https", candidate.user == nil, candidate.password == nil,
+                  candidate.port == nil, let host = candidate.host?.lowercased(),
                   Self.allowedDownloadHosts.contains(host) else {
                 return nil
             }
@@ -85,7 +103,14 @@ final class UpdateManager {
             case body
         }
 
+        private enum Publication: String, CodingKey { case draft, prerelease }
+
         init(from decoder: any Decoder) throws {
+            let flags = try decoder.container(keyedBy: Publication.self)
+            if try flags.decodeIfPresent(Bool.self, forKey: .draft) == true ||
+                flags.decodeIfPresent(Bool.self, forKey: .prerelease) == true {
+                throw ReleaseError.unpublished
+            }
             let container = try decoder.container(keyedBy: CodingKeys.self)
             tagName = try container.decode(String.self, forKey: .tagName)
             htmlURL = try container.decode(URL.self, forKey: .htmlURL)
@@ -129,12 +154,16 @@ final class UpdateManager {
 
     private static let latestReleaseURL = URL(string: "https://github.com/Meteorkid/XIsland/releases/latest")!
     init(
-        fetchReleaseData: @escaping ReleaseFetcher = UpdateManager.fetchLatestReleaseData,
+        fetchReleaseData: ReleaseFetcher? = nil,
         updater: AppUpdater = AppUpdater(),
+        currentVersion: String = UpdateManager.bundleVersion,
         updatePublicKey: String? = AppUpdater.expectedUpdatePublicKey,
         updateKeyID: String? = AppUpdater.expectedUpdateKeyID
     ) {
-        self.fetchReleaseData = fetchReleaseData
+        self.currentVersion = Self.normalize(version: currentVersion)
+        self.fetchReleaseData = fetchReleaseData ?? {
+            try await Self.fetchLatestReleaseData(currentVersion: currentVersion, using: Self.loadMetadata)
+        }
         self.updater = updater
         self.updatePublicKey = updatePublicKey
         self.updateKeyID = updateKeyID
@@ -169,7 +198,9 @@ final class UpdateManager {
         autoCheckTimer = nil
     }
 
-    var currentVersion: String {
+    let currentVersion: String
+
+    nonisolated private static var bundleVersion: String {
         let rawVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
         return Self.normalize(version: rawVersion)
     }
@@ -239,10 +270,12 @@ final class UpdateManager {
     }
 
     func checkForUpdates() async {
+        guard state != .checking, !isInstalling else { return }
         state = .checking
 
         do {
             let data = try await fetchReleaseData()
+            try Task.checkCancellation()
             let release = try Self.githubReleaseDecoder.decode(ReleaseInfo.self, from: data)
             applyCheckResult(release)
         } catch is CancellationError {
@@ -251,8 +284,27 @@ final class UpdateManager {
             state = .idle
         } catch {
             latestRelease = nil
-            state = .failed(message: "Unable to check for updates.")
+            state = .failed(message: Self.checkFailureMessage(error))
             lastCheckedAt = Date()
+        }
+    }
+
+    private static func checkFailureMessage(_ error: Error) -> String {
+        // 只显示可操作的错误类别，不把 URL 或系统返回的详细信息带进界面。
+        let zh = L10n.isChinese
+        if case .signatureUnavailable(let version) = error as? ReleaseError {
+            return zh ? "官网有 \(version)，但暂时无法获取签名文件。请稍后重新检查。" :
+                "Version \(version) is available, but its signature files are unreachable. Check again later."
+        }
+        switch (error as? URLError)?.code {
+        case .notConnectedToInternet:
+            return zh ? "当前处于离线状态，联网后请重新检查。" : "You are offline. Reconnect and check again."
+        case .timedOut:
+            return zh ? "检查更新超时，请稍后重试。" : "The update check timed out. Try again shortly."
+        case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost:
+            return zh ? "无法连接更新服务，请检查网络后重试。" : "Cannot connect to the update service. Check your connection and retry."
+        default:
+            return zh ? "未能确认正式版信息，请稍后重新检查。" : "Cannot verify release information. Check again shortly."
         }
     }
 
@@ -270,11 +322,62 @@ final class UpdateManager {
             return
         }
 
+        if requiresSignedManifest && !release.hasSignedAssets {
+            latestRelease = nil
+            state = .failed(message: Self.missingReleaseFiles)
+            return
+        }
         state = .updateAvailable(version: release.normalizedVersion)
     }
 
+    private var requiresSignedManifest: Bool {
+        !(updatePublicKey?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    private static var missingReleaseFiles: String {
+        L10n.isChinese ? "发布文件或签名清单不完整，请稍后重新检查。" : "Release files or signatures are missing. Check again later."
+    }
+
+    /// 菜单与设置共用一个明确告知重启的操作。切换版本或重新检查期间不复用旧按钮。
+    var installActionTitle: String? {
+        guard let release = latestRelease, release.dmgURL != nil,
+              Self.isRemoteVersionNewer(release.normalizedVersion, than: currentVersion),
+              !requiresSignedManifest || release.hasSignedAssets else { return nil }
+        let version = release.normalizedVersion
+        switch state {
+        case .updateAvailable(let selected) where selected == version: break
+        case .failed: break
+        default: return nil
+        }
+        return L10n.isChinese ? "更新至 \(version) 并重启" : "Update to \(version) & Restart"
+    }
+
+    var checkActionTitle: String {
+        if state == .checking { return L10n.isChinese ? "正在检查…" : "Checking…" }
+        return L10n.isChinese ? "检查更新" : "Check for Updates"
+    }
+
+    var statusTitle: String {
+        let zh = L10n.isChinese
+        switch state {
+        case .idle: return zh ? "待检查" : "Idle"
+        case .checking: return checkActionTitle
+        case .upToDate: return zh ? "已是最新版本" : "Up to date"
+        case .updateAvailable(let version): return zh ? "发现新版本 \(version)" : "Version \(version) available"
+        case .installing(let stage):
+            if !zh { return stage.capitalized }
+            switch stage {
+            case "downloading": return "正在下载并校验…"
+            case "mounting": return "正在挂载…"
+            case "restarting": return "正在重启…"
+            default: return "正在安装…"
+            }
+        case .failed: return zh ? "更新未完成" : "Update failed"
+        }
+    }
+
     func installUpdate() async {
-        guard !isInstalling else { return }
+        guard !isInstalling, state != .checking else { return }
         isInstalling = true
         defer { isInstalling = false }
         guard let release = latestRelease else {
@@ -286,10 +389,14 @@ final class UpdateManager {
             return
         }
 
+        guard Self.isRemoteVersionNewer(release.normalizedVersion, than: currentVersion) else {
+            state = .upToDate
+            return
+        }
         let publicKey = updatePublicKey?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let signedManifestRequired = !(publicKey?.isEmpty ?? true)
-        if signedManifestRequired, (release.manifestURL == nil || release.signatureURL == nil) {
-            state = .failed(message: "This release does not include a signed update manifest. Please download and install the DMG manually.")
+        let signedManifestRequired = requiresSignedManifest
+        if signedManifestRequired, !release.hasSignedAssets {
+            state = .failed(message: Self.missingReleaseFiles)
             return
         }
 
@@ -316,6 +423,7 @@ final class UpdateManager {
                 version: release.normalizedVersion,
                 releaseURL: dmgURL,
                 appPath: installedAppPath,
+                runningVersion: currentVersion,
                 expectedSHA256: expectedSHA256,
                 manifestURL: signedManifestRequired ? release.manifestURL : nil,
                 signatureURL: signedManifestRequired ? release.signatureURL : nil,
@@ -324,10 +432,27 @@ final class UpdateManager {
                 onStage: stageHandler
             )
             state = .idle
-        } catch AppUpdaterError.terminationCancelled {
-            state = .failed(message: AppUpdaterError.terminationCancelled.localizedDescription)
+        } catch let issue as AppUpdaterError {
+            let zh = L10n.isChinese
+            switch issue {
+            case .installationChanged:
+                latestRelease = nil
+                state = .failed(message: zh ? "磁盘上的应用已经变化。请从「应用程序」重新打开 X Island 后检查。" : issue.localizedDescription)
+            case .readOnlyLocation:
+                latestRelease = nil
+                state = .failed(message: zh ? "当前位置不可写。请将 X Island 放入可写的「应用程序」目录后打开。" : issue.localizedDescription)
+            case .relaunchFailed:
+                state = .failed(message: zh ? "无法启动安装助手，原应用未被替换。" : issue.localizedDescription)
+            case .downloadFailed:
+                state = .failed(message: zh ? "无法下载更新文件，请检查网络后重试。" : issue.localizedDescription)
+            case .updateSignatureFailed, .integrityCheckFailed, .codeSigningFailed:
+                latestRelease = nil
+                state = .failed(message: zh ? "更新文件与签名或版本不匹配，已停止安装。请重新检查更新。" : issue.localizedDescription)
+            default:
+                state = .failed(message: issue.localizedDescription)
+            }
         } catch {
-            state = .failed(message: "Unable to install the update.")
+            state = .failed(message: L10n.isChinese ? "安装更新失败，请重新检查。" : "Unable to install the update.")
         }
     }
 
@@ -388,9 +513,11 @@ final class UpdateManager {
         }
     }
 
-    nonisolated static func releaseDataFromLatestRedirectURL(_ finalURL: URL, checkedAt: Date, body: String? = nil) throws -> Data {
+    nonisolated private static func releaseTag(from finalURL: URL) throws -> String {
         let pathComponents = finalURL.pathComponents
-        guard pathComponents.count >= 6,
+        guard finalURL.scheme == "https", finalURL.host?.lowercased() == "github.com",
+              finalURL.user == nil, finalURL.password == nil, finalURL.port == nil,
+              pathComponents.count == 6,
               pathComponents[1].lowercased() == "meteorkid",
               pathComponents[2].lowercased() == "xisland",
               pathComponents[3] == "releases",
@@ -400,10 +527,16 @@ final class UpdateManager {
         }
 
         let tag = pathComponents[5]
-        guard !tag.isEmpty else {
+        guard tag.range(of: #"^[vV]?[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+              normalizedVersionParts(tag) != nil else {
             throw URLError(.badServerResponse)
         }
 
+        return tag
+    }
+
+    nonisolated static func releaseDataFromLatestRedirectURL(_ finalURL: URL, checkedAt: Date, body: String? = nil) throws -> Data {
+        let tag = try releaseTag(from: finalURL)
         // GitHub API 的匿名配额只有 60 次/小时；配额耗尽时仍要用可预测的
         // Release 资产 URL 还原 DMG、清单和签名，避免界面直接失去 Install 按钮。
         let normalizedVersion = normalize(version: tag)
@@ -434,46 +567,117 @@ final class UpdateManager {
         return try JSONSerialization.data(withJSONObject: payload)
     }
 
-    private static func fetchLatestReleaseData() async throws -> Data {
-        // 获取重定向 URL 以确定最新版本 tag
-        var headRequest = URLRequest(url: latestReleaseURL)
+    private static func checkFallbackAllowed(after error: Error) throws {
+        try Task.checkCancellation()
+        if error is CancellationError || error is ReleaseError { throw error }
+        if let code = (error as? URLError)?.code, code == .cancelled || code == .notConnectedToInternet {
+            throw error
+        }
+    }
+
+    static func loadMetadata(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        if request.url == AppUpdater.storeDownloadURL {
+            return try await URLSession.shared.data(for: request, delegate: StoreReleaseRedirect())
+        }
+        return try await URLSession.shared.data(for: request)
+    }
+
+    static func fetchLatestReleaseData(
+        currentVersion: String = UpdateManager.bundleVersion,
+        using load: (URLRequest) async throws -> (Data, URLResponse)
+    ) async throws -> Data {
+        var headRequest = URLRequest(url: latestReleaseURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
         headRequest.httpMethod = "HEAD"
         headRequest.setValue("XIsland", forHTTPHeaderField: "User-Agent")
 
-        let (_, headResponse) = try await URLSession.shared.data(for: headRequest)
-        guard let httpResponse = headResponse as? HTTPURLResponse, (200..<300).contains(httpResponse.statusCode) else {
+        // 网页入口和 API 各自可用。网页查不到版本时直接请求正式发行记录。
+        var redirect: (tag: String, data: Data)?
+        do {
+            let (_, response) = try await load(headRequest)
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let url = http.url {
+                let data = try releaseDataFromLatestRedirectURL(url, checkedAt: Date())
+                // 已安装相同或更新的版本，无须再占用 API 配额或等待发布说明。
+                if !isRemoteVersionNewer(url.lastPathComponent, than: currentVersion) {
+                    try Task.checkCancellation()
+                    return data
+                }
+                redirect = (url.lastPathComponent, data)
+            }
+        } catch {
+            try checkFallbackAllowed(after: error)
+        }
+        try Task.checkCancellation()
+
+        let path = redirect.map { "tags/\($0.tag)" } ?? "latest"
+        let api = URL(string: "https://api.github.com/repos/Meteorkid/XIsland/releases/")!
+        var request = URLRequest(url: api.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 8)
+        request.setValue("XIsland", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await load(request)
+            guard let http = response as? HTTPURLResponse,
+                  http.url == request.url, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+            let release = try githubReleaseDecoder.decode(ReleaseInfo.self, from: data)
+            guard try releaseTag(from: release.htmlURL) == release.tagName,
+                  redirect == nil || redirect?.tag == release.tagName else { throw URLError(.badServerResponse) }
+            try Task.checkCancellation()
+            return data
+        } catch {
+            try checkFallbackAllowed(after: error)
+            // API 限流时仍能按官方标签定位带签名的发布附件。
+            if let redirect { return redirect.data }
+        }
+        try Task.checkCancellation()
+        var store = URLRequest(url: AppUpdater.storeDownloadURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        store.httpMethod = "HEAD"
+        let (_, response) = try await load(store)
+        try Task.checkCancellation()
+        let data = try storeReleaseData(response)
+        let release = try githubReleaseDecoder.decode(ReleaseInfo.self, from: data)
+        if isRemoteVersionNewer(release.normalizedVersion, than: currentVersion) {
+            // 官网仅提供 DMG。两个 GitHub 入口都失败时，先确认原签名文件仍可访问。
+            guard let manifest = release.manifestURL, let signature = release.signatureURL else {
+                throw ReleaseError.signatureUnavailable(release.normalizedVersion)
+            }
+            for url in [manifest, signature] {
+                do {
+                    // 正常 GET 可能可用，即使代理禁止了对 GitHub 的 HEAD 请求。
+                    let probe = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+                    let (bytes, response) = try await load(probe)
+                    try Task.checkCancellation()
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                          (1...65536).contains(bytes.count), http.mimeType != "text/html" else {
+                        throw URLError(.badServerResponse)
+                    }
+                } catch {
+                    try checkFallbackAllowed(after: error)
+                    throw ReleaseError.signatureUnavailable(release.normalizedVersion)
+                }
+            }
+        }
+        return data
+    }
+
+    private static func storeReleaseData(_ response: URLResponse) throws -> Data {
+        guard let http = response as? HTTPURLResponse, http.url == AppUpdater.storeDownloadURL,
+              http.statusCode == 302,
+              let location = http.value(forHTTPHeaderField: "Location"), let target = URL(string: location),
+              target.scheme == "https", target.host?.lowercased().hasSuffix(".r2.cloudflarestorage.com") == true,
+              target.user == nil, target.password == nil, target.port == nil else {
             throw URLError(.badServerResponse)
         }
-        guard let finalURL = headResponse.url else {
+        let tail = Array(target.pathComponents.suffix(4))
+        guard tail.count == 4, tail[0] == "releases", tail[1] == "xisland",
+              tail[2].range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+              tail[3] == AppUpdater.dmgFilename(for: tail[2]),
+              let tagURL = URL(string: "https://github.com/Meteorkid/XIsland/releases/tag/v\(tail[2])") else {
             throw URLError(.badServerResponse)
         }
-
-        // 从 GitHub API 获取 release body（包含 SHA256 校验和）
-        let pathComponents = finalURL.pathComponents
-        guard pathComponents.count >= 6,
-              pathComponents[3] == "releases",
-              pathComponents[4] == "tag"
-        else {
-            return try releaseDataFromLatestRedirectURL(finalURL, checkedAt: Date())
-        }
-        let tag = pathComponents[5]
-        let apiURL = URL(string: "https://api.github.com/repos/Meteorkid/XIsland/releases/tags/\(tag)")!
-        var apiRequest = URLRequest(url: apiURL)
-        apiRequest.setValue("XIsland", forHTTPHeaderField: "User-Agent")
-        apiRequest.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-
-        var body: String? = nil
-        if let (apiData, apiResponse) = try? await URLSession.shared.data(for: apiRequest),
-           let apiHTTPResponse = apiResponse as? HTTPURLResponse,
-           (200..<300).contains(apiHTTPResponse.statusCode) {
-            if (try? githubReleaseDecoder.decode(ReleaseInfo.self, from: apiData)) != nil {
-                return apiData
-            }
-            if let json = try? JSONSerialization.jsonObject(with: apiData) as? [String: Any] {
-                body = json["body"] as? String
-            }
-        }
-
-        return try releaseDataFromLatestRedirectURL(finalURL, checkedAt: Date(), body: body)
+        // 只保留版本，不记录有时效的存储 URL。安装时仍须取得原始签名清单。
+        return try releaseDataFromLatestRedirectURL(tagURL, checkedAt: Date())
     }
 }

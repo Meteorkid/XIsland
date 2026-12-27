@@ -6,7 +6,7 @@
 
 在 Mac 屏幕顶部跟踪多个 AI 编程任务。点开一条会话，查看它刚改了什么、正在等谁确认，或者把下一条指令回到原来的聊天。鼠标离开后，小岛可以自动收起。
 
-**[下载 3.0.0](https://github.com/Meteorkid/XIsland/releases/download/v3.0.0/XIsland-3.0.0.dmg)** · [版本说明与校验码](docs/releases/3.0.0.md) · [完整使用手册](docs/guide/zh.md) · [按客户端查接入](#接入目录) · [官网](https://www.imagentx.top/zh/products/xisland) · [社区](https://www.imagentx.top/zh/products/xisland/community)
+**[下载 3.0.1](https://github.com/Meteorkid/XIsland/releases/download/v3.0.1/XIsland-3.0.1.dmg)** · [版本说明与校验码](docs/releases/3.0.1.md) · [完整使用手册](docs/guide/zh.md) · [按客户端查接入](#接入目录) · [官网](https://www.imagentx.top/zh/products/xisland) · [社区](https://www.imagentx.top/zh/products/xisland/community)
 
 **Apple Silicon · macOS 14 及以上 · 7 天试用**　正式版使用长期自签名证书，未经 Apple 公证。首次打开前请先核对下载来源和 SHA-256。本项目由 Meteorkid 维护，官方渠道为本仓库与 `imagentx.top`，与 `xisland.app` 等同名项目无关。
 
@@ -35,6 +35,12 @@ brew install --cask meteorkid/tap/x-island
 ```
 
 [官方 Cask](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) · [安装、更新、权限与回退](docs/guide/zh.md#install)
+
+## 更新到 3.0.1
+
+从菜单栏选择「检查更新」，或打开 **设置 → 关于**。如果你还在用 3.0.0，这次升级仍会看到旧版的确认提示。旧版无法联网检查时，可[直接下载 3.0.1](https://github.com/Meteorkid/XIsland/releases/download/v3.0.1/XIsland-3.0.1.dmg)，安装前核对[校验值](docs/releases/3.0.1.md#checksums)。
+
+从 3.0.1 开始，发现新版后点一次「更新至 … 并重启」即可。自动检查只查版本，网络异常时可切换到备用官方入口。安装前仍会验证原签名与文件摘要。请先处理或复制未发送的草稿。[详细更新](docs/releases/3.0.1.md) · [使用说明](docs/guide/zh.md#install)
 
 ## 3.0.0 的变化
 
@@ -75,7 +81,7 @@ brew install --cask meteorkid/tap/x-island
 
 ## 接入目录
 
-3.0.0 提供 **32 个客户端入口**。表中列出实现范围。仅观察的来源在原客户端处理审批。全部入口都可起草回复，直接发送还要核对原会话、最新回合和投递通道。点击名称可查看配置、授权、验证和重试步骤。
+3.0.1 提供 **32 个客户端入口**。表中列出实现范围。仅观察的来源在原客户端处理审批。全部入口都可起草回复，直接发送还要核对原会话、最新回合和投递通道。点击名称可查看配置、授权、验证和重试步骤。
 
 [逐项能力和实测状态](docs/compatibility/client-capabilities.md) · [让 Agent 帮忙配置](docs/compatibility/llm-setup-prompts.md) · [回复通道和限制](docs/compatibility/quick-reply.md) · [排查手册](docs/guide/zh.md#trouble)
 

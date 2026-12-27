@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var checkForUpdatesMenuItem: NSMenuItem?
+    private weak var appMenuUpdateCheck: NSMenuItem?
     private var installUpdateMenuItem: NSMenuItem?
     private var diagnosticsWriter: AppDiagnosticsWriter?
     private let testConfiguration: AppTestConfiguration
@@ -615,12 +616,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(licenseItem)
         menu.addItem(NSMenuItem.separator())
         let checkForUpdatesItem = NSMenuItem(
-            title: "Check for Updates...",
+            title: updateManager.checkActionTitle,
             action: #selector(checkForUpdatesFromMenu),
             keyEquivalent: ""
         )
         let installUpdateItem = NSMenuItem(
-            title: "Install Update...",
+            title: L10n.isChinese ? "更新并重启" : "Update & Restart",
             action: #selector(installUpdateFromMenu),
             keyEquivalent: ""
         )
@@ -1028,17 +1029,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let settingsIndex = routeSettingsMenuItem(in: appSubmenu) ?? min(1, appSubmenu.items.count)
-        if appSubmenu.items.contains(where: { $0.action == #selector(checkForUpdatesFromMenu) }) {
+        if let item = appSubmenu.items.first(where: { $0.action == #selector(checkForUpdatesFromMenu) }) {
+            appMenuUpdateCheck = item
+            refreshUpdateMenuState()
             return
         }
 
         let checkForUpdatesItem = NSMenuItem(
-            title: "Check for Updates...",
+            title: updateManager.checkActionTitle,
             action: #selector(checkForUpdatesFromMenu),
             keyEquivalent: ""
         )
         checkForUpdatesItem.target = self
         appSubmenu.insertItem(checkForUpdatesItem, at: settingsIndex)
+        appMenuUpdateCheck = checkForUpdatesItem
+        refreshUpdateMenuState()
         appSubmenu.insertItem(NSMenuItem.separator(), at: settingsIndex + 1)
 
         // 快捷键菜单项
@@ -1452,17 +1457,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observeUpdateState() {
+        // 两个值共用一次性订阅，任一变化后只重新注册一次。
         withObservationTracking {
             _ = updateManager.state
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.refreshUpdateMenuState()
-                self?.refreshDiagnostics(islandState: self?.sessionManager.diagnosticsIslandState ?? "collapsed")
-                self?.observeUpdateState()
-            }
-        }
-
-        withObservationTracking {
             _ = updateManager.latestRelease
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -1495,54 +1492,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshUpdateMenuState() {
-        let imageName: String
+        let action = updateManager.installActionTitle
+        installUpdateMenuItem?.isHidden = action == nil
+        installUpdateMenuItem?.isEnabled = action != nil
+        if let action { installUpdateMenuItem?.title = action }
 
+        let imageName: String
+        let busy: Bool
         switch updateManager.state {
-        case .updateAvailable(let version):
-            checkForUpdatesMenuItem?.title = "Update Available: \(version)"
-            checkForUpdatesMenuItem?.isEnabled = true
-            // 只有存在 DMG 资产时才显示安装菜单
-            let hasDMG = updateManager.latestRelease?.dmgURL != nil
-            installUpdateMenuItem?.title = hasDMG ? "Install \(version)..." : "Download \(version)..."
-            installUpdateMenuItem?.isHidden = false
-            installUpdateMenuItem?.isEnabled = hasDMG
-            imageName = "arrow.down.circle.fill"
         case .checking:
-            checkForUpdatesMenuItem?.title = "Checking for Updates..."
-            checkForUpdatesMenuItem?.isEnabled = false
-            installUpdateMenuItem?.isHidden = true
+            busy = true
             imageName = "arrow.triangle.2.circlepath.circle"
-        case .installing(let stage):
-            checkForUpdatesMenuItem?.title = "Installing Update (\(stage))..."
-            checkForUpdatesMenuItem?.isEnabled = false
-            installUpdateMenuItem?.isHidden = true
+        case .installing:
+            busy = true
             imageName = "arrow.down.circle.fill"
-        case .upToDate:
-            checkForUpdatesMenuItem?.title = "Up to Date"
-            checkForUpdatesMenuItem?.isEnabled = true
-            installUpdateMenuItem?.isHidden = true
-            imageName = "sparkle"
+        case .updateAvailable:
+            busy = false
+            imageName = "arrow.down.circle.fill"
         case .failed:
-            checkForUpdatesMenuItem?.title = "Check for Updates..."
-            checkForUpdatesMenuItem?.isEnabled = true
-            installUpdateMenuItem?.isHidden = updateManager.latestRelease?.dmgURL == nil
-            installUpdateMenuItem?.title = "Install Update..."
-            installUpdateMenuItem?.isEnabled = updateManager.latestRelease?.dmgURL != nil
+            busy = false
             imageName = "exclamationmark.circle"
-        case .idle:
-            checkForUpdatesMenuItem?.title = "Check for Updates..."
-            checkForUpdatesMenuItem?.isEnabled = true
-            if let version = updateManager.latestRelease?.normalizedVersion,
-               updateManager.latestRelease?.dmgURL != nil,
-               UpdateManager.isRemoteVersionNewer(version, than: updateManager.currentVersion) {
-                installUpdateMenuItem?.title = "Install \(version)..."
-                installUpdateMenuItem?.isHidden = false
-                installUpdateMenuItem?.isEnabled = true
-                imageName = "arrow.down.circle.fill"
-            } else {
-                installUpdateMenuItem?.isHidden = true
-                imageName = "sparkle"
-            }
+        case .upToDate, .idle:
+            busy = false
+            imageName = "sparkle"
+        }
+        for case let item? in [checkForUpdatesMenuItem, appMenuUpdateCheck] {
+            item.isEnabled = !busy
+            item.title = busy ? updateManager.statusTitle : updateManager.checkActionTitle
         }
 
         statusItem?.button?.image = NSImage(

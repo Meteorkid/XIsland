@@ -1,4 +1,4 @@
-# X Island 3.0.0 user manual
+# X Island 3.0.1 user manual
 
 [Home](../../README.md) · [简体中文](zh.md) · [Client directory](../../README.md#client-directory) · [Implementation](components.md)
 
@@ -12,15 +12,23 @@ For a first task, follow the first two sections. If you already see tasks, jump 
 
 Use the official DMG on Apple Silicon with macOS 14 or later. See [platform scope](components.md#platforms) for separate clients and previews.
 
-1. Download `XIsland-3.0.0.dmg` from [this release](https://github.com/Meteorkid/XIsland/releases/tag/v3.0.0). Check the file before opening it.
+1. Download `XIsland-3.0.1.dmg` from [this release](https://github.com/Meteorkid/XIsland/releases/tag/v3.0.1). Check the file before opening it.
    ```bash
-   shasum -a 256 "$HOME/Downloads/XIsland-3.0.0.dmg"
+   shasum -a 256 "$HOME/Downloads/XIsland-3.0.1.dmg"
    ```
-2. Compare every character with the [published checksum](../releases/3.0.0.md#checksums). Stop on a mismatch. Drag **X Island.app** to Applications and open it there. Close the mounted image.
+2. Compare every character with the [published checksum](../releases/3.0.1.md#checksums). Stop on a mismatch. Drag **X Island.app** to Applications and open it there. Close the mounted image.
 3. Releases since 2.5.1 use the same dedicated self-signed certificate. Apple has not notarized this build. If macOS blocks a verified download you trust, go to **System Settings → Privacy & Security → Open Anyway** for this app. Check for multiple copies if permissions keep recurring.
 4. Use the menu bar icon to open Settings. Check the version in About. Initial activation requires a network connection. Previously activated devices use their existing authorization.
 
-Use **About** to check for signed updates. The app checks the update manifest signature and matches the DMG digest. Homebrew users can run `brew upgrade --cask meteorkid/tap/x-island`. With an authenticated GitHub CLI and the standard install location, `~/.xisland/bin/xisland upgrade` is another option. Use one method at a time.
+### Update inside the app
+
+1. Select **Check for Updates** in the menu bar or open **Settings → About**. Review the installed version, latest version and last check. Automatic checks never start an installation on their own.
+2. If an update is offered, finish or copy unsent reply drafts. Click **Update to … & Restart** once. X Island downloads the files, checks the signed manifest and DMG, saves history and requests a restart after replacement. Check the version in About when it reopens.
+3. If you are running 3.0.0, its existing confirmation flow still applies for this upgrade. The one-click action is available starting with 3.0.1. Use the official download above if the older checker cannot connect.
+
+**If an update stops**, reconnect and check again. A retryable GitHub DMG download failure triggers one attempt through the official website. The signature files still come from GitHub. Resolve any missing signatures, mismatches or history errors first. If another installer changed the copy on disk, reopen the installed app. If the current volume is read-only, move the app to a writable Applications folder first.
+
+**Other methods.** Homebrew users can run `brew upgrade --cask meteorkid/tap/x-island`. With an authenticated GitHub CLI and the standard install location, `~/.xisland/bin/xisland upgrade` is another option. Use one method at a time.
 
 Before downgrading, export important history, retain the old app and back up local data you need. Verify the original download for the version you intend to restore. Quit the app before switching versions. Check storage compatibility before opening an older build. The [history archive](../history-archive.md) is a portable reference, with no guarantee of direct import. Avoid resetting permissions or deleting a store to troubleshoot an update.
 

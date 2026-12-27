@@ -25,22 +25,22 @@ final class PreferencesViewTests: XCTestCase {
         XCTAssertEqual(TestAccessibility.questionOption(index: 2), "island.question-option.2")
     }
 
+    @MainActor
     func testInstallButtonHiddenWhenReleaseIsNotNewer() {
-        XCTAssertFalse(
-            PreferencesView.shouldShowInstallButton(
-                state: .upToDate,
-                latestRelease: release(version: "1.2.3")
-            )
-        )
+        let manager = UpdateManager(currentVersion: "1.2.3", updatePublicKey: nil)
+        manager.applyCheckResult(release(version: "1.2.3"))
+        XCTAssertNil(manager.installActionTitle)
     }
 
+    @MainActor
     func testInstallButtonShownWhenNewerReleaseIsAvailable() {
-        XCTAssertTrue(
-            PreferencesView.shouldShowInstallButton(
-                state: .updateAvailable(version: "1.2.4"),
-                latestRelease: release(version: "1.2.4")
-            )
-        )
+        let manager = UpdateManager(currentVersion: "1.2.3", updatePublicKey: nil)
+        manager.applyCheckResult(release(version: "1.2.4"))
+        XCTAssertEqual(manager.installActionTitle, L10n.isChinese ? "更新至 1.2.4 并重启" : "Update to 1.2.4 & Restart")
+        manager.state = .checking
+        XCTAssertNil(manager.installActionTitle)
+        manager.state = .installing(stage: "downloading")
+        XCTAssertNil(manager.installActionTitle)
     }
 
     private func release(version: String) -> UpdateManager.ReleaseInfo {

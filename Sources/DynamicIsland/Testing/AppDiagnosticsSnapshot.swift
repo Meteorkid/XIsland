@@ -161,7 +161,7 @@ public struct AppDiagnosticsSnapshot: Codable, Equatable {
             TestAccessibility.updateStatusLabel,
             TestAccessibility.updateCheckButton,
         ]
-        if updateManager.latestRelease?.dmgURL != nil {
+        if updateManager.installActionTitle != nil {
             identifiers.append(TestAccessibility.updateInstallButton)
         }
         return identifiers

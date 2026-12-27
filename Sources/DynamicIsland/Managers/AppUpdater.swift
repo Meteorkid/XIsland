@@ -20,6 +20,8 @@ enum AppUpdaterError: LocalizedError, Equatable {
     case mountFailed
     case appNotFound
     case installFailed
+    case installationChanged
+    case readOnlyLocation
     case relaunchFailed
     case integrityCheckFailed
     case codeSigningFailed
@@ -36,8 +38,12 @@ enum AppUpdaterError: LocalizedError, Equatable {
             return "The downloaded update did not contain X Island.app."
         case .installFailed:
             return "Unable to replace the installed app."
+        case .installationChanged:
+            return "The installed copy changed. Reopen X Island from Applications and check again."
+        case .readOnlyLocation:
+            return "Open X Island from a writable Applications folder before updating."
         case .relaunchFailed:
-            return "The update installed, but the app could not relaunch."
+            return "Unable to start the update helper. The installed app was not changed."
         case .integrityCheckFailed:
             return "The downloaded update failed integrity verification."
         case .codeSigningFailed:
@@ -252,14 +258,27 @@ struct AppUpdater {
         try Self.executeCommand(launchPath: launchPath, arguments: arguments)
     }
 
+    static let storeDownloadURL = URL(string: "https://www.imagentx.top/api/download/xisland?file=dmg")!
+
     private static let defaultDownloadFile: Downloader = { sourceURL, destinationURL in
-        let (temporaryURL, _) = try await URLSession.shared.download(from: sourceURL)
+        let (temporaryURL, response) = try await URLSession.shared.download(from: sourceURL)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url?.scheme == "https" else { throw URLError(.badServerResponse) }
 
         if FileManager.default.fileExists(atPath: destinationURL.path) {
             try FileManager.default.removeItem(at: destinationURL)
         }
 
         try FileManager.default.moveItem(at: temporaryURL, to: destinationURL)
+    }
+
+    private static func canRetryDownload(_ error: URLError) -> Bool {
+        switch error.code {
+        case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost, .badServerResponse:
+            return true
+        default:
+            return false
+        }
     }
 
     private static let defaultRelaunchApp: RelaunchHook = { appPath in
@@ -436,10 +455,40 @@ struct AppUpdater {
 // MARK: - 安装流程
 
 extension AppUpdater {
+    /// 运行中的副本可能早于磁盘上的副本。直接读 plist，避免 Bundle 的版本缓存。
+    struct InstallTarget: Equatable, Sendable {
+        let version: String
+        let identity: String
+
+        init(path: String, runningVersion: String) throws {
+            let app = URL(fileURLWithPath: path)
+            let parent = app.deletingLastPathComponent()
+            let files = FileManager.default
+            guard files.isWritableFile(atPath: parent.path),
+                  (try? parent.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true else {
+                throw AppUpdaterError.readOnlyLocation
+            }
+            guard let attr = try? files.attributesOfItem(atPath: path),
+                  attr[.type] as? FileAttributeType == .typeDirectory,
+                  let device = attr[.systemNumber] as? NSNumber,
+                  let inode = attr[.systemFileNumber] as? NSNumber,
+                  let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                  let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  info["CFBundleIdentifier"] as? String == "dev.xisland.app",
+                  let version = info["CFBundleShortVersionString"] as? String,
+                  AppUpdater.updateVersion(version, matches: runningVersion) else {
+                throw AppUpdaterError.installationChanged
+            }
+            self.version = version
+            self.identity = "\(device):\(inode)"
+        }
+    }
+
     func install(
         version: String,
         releaseURL: URL,
         appPath: String,
+        runningVersion: String? = nil,
         expectedSHA256: String? = nil,
         manifestURL: URL? = nil,
         signatureURL: URL? = nil,
@@ -452,6 +501,7 @@ extension AppUpdater {
             return
         }
 
+        let installed = try runningVersion.map { try InstallTarget(path: appPath, runningVersion: $0) }
         let trustedPublicKey = expectedPublicKey ?? Self.expectedUpdatePublicKey
         let trustedKeyID = expectedKeyID ?? Self.expectedUpdateKeyID
         let requiresSignedManifest = trustedPublicKey != nil
@@ -517,6 +567,14 @@ extension AppUpdater {
 
         do {
             try await downloadFile(releaseURL, dmgURL)
+        } catch let error as URLError where trustedPublicKey != nil && Self.canRetryDownload(error) {
+            // 仅在原清单签名已通过时尝试官网。官网可能尚未同步，下载后必须继续核对原版本与摘要。
+            try Task.checkCancellation()
+            do {
+                try await downloadFile(Self.storeDownloadURL, dmgURL)
+            } catch {
+                throw AppUpdaterError.downloadFailed
+            }
         } catch {
             throw AppUpdaterError.downloadFailed
         }
@@ -604,6 +662,9 @@ extension AppUpdater {
             throw AppUpdaterError.installFailed
         }
 
+        if let installed, try InstallTarget(path: appPath, runningVersion: installed.version) != installed {
+            throw AppUpdaterError.installationChanged
+        }
         await MainActor.run { onStage(.installing) }
         let installerScript = tempDirectory.appendingPathComponent("install-update.sh")
         do {
@@ -612,6 +673,7 @@ extension AppUpdater {
                 currentPID: ProcessInfo.processInfo.processIdentifier,
                 mountedAppPath: mountedAppPath,
                 appPath: appPath,
+                installed: installed,
                 mountDirectory: mountDirectory,
                 tempDirectory: tempDirectory.path,
                 expectedTeamIdentifier: Self.expectedTeamIdentifier ?? currentApplicationTeamIdentifier(),
@@ -659,6 +721,7 @@ extension AppUpdater {
         currentPID: Int32,
         mountedAppPath: String,
         appPath: String,
+        installed: InstallTarget? = nil,
         mountDirectory: String,
         tempDirectory: String,
         expectedTeamIdentifier: String? = nil,
@@ -674,6 +737,7 @@ extension AppUpdater {
             currentPID: currentPID,
             mountedAppPath: mountedAppPath,
             appPath: appPath,
+            installed: installed,
             mountDirectory: mountDirectory,
             tempDirectory: tempDirectory,
             expectedTeamIdentifier: expectedTeamIdentifier,
@@ -694,6 +758,7 @@ extension AppUpdater {
         currentPID: Int32,
         mountedAppPath: String,
         appPath: String,
+        installed: InstallTarget? = nil,
         mountDirectory: String,
         tempDirectory: String,
         expectedTeamIdentifier: String? = nil,
@@ -711,6 +776,8 @@ extension AppUpdater {
 
         TEMP_DIR=\(shellQuoted(tempDirectory))
         APP_PATH=\(shellQuoted(appPath))
+        ORIGINAL_ID=\(shellQuoted(installed?.identity ?? ""))
+        ORIGINAL_VERSION=\(shellQuoted(installed?.version ?? ""))
         MOUNT_DIR=\(shellQuoted(mountDirectory))
         EXPECTED_TEAM=\(shellQuoted(expectedTeamIdentifier ?? ""))
         EXPECTED_VERSION=\(shellQuoted(expectedVersion ?? ""))
@@ -727,6 +794,14 @@ extension AppUpdater {
         TRANSACTION_DIR=""
         REPLACEMENT_STARTED=0
         SUCCEEDED=0
+
+        original_is_unchanged() {
+          [ -z "$ORIGINAL_ID" ] && return 0
+          [ -d "$APP_PATH" ] && [ ! -L "$APP_PATH" ] &&
+          [ "$(/usr/bin/stat -f '%d:%i' "$APP_PATH")" = "$ORIGINAL_ID" ] &&
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")" = "dev.xisland.app" ] &&
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")" = "$ORIGINAL_VERSION" ]
+        }
 
         finish_install() {
           status=$?
@@ -748,7 +823,7 @@ extension AppUpdater {
               mv "$APP_PATH" "$TRANSACTION_DIR/failed.app" || rollback_ok=0
             fi
           fi
-          if [ "$SUCCEEDED" != 1 ] && [ "$rollback_ok" = 1 ] && [ -d "$APP_PATH" ]; then
+          if [ "$SUCCEEDED" != 1 ] && [ "$rollback_ok" = 1 ] && [ -d "$APP_PATH" ] && original_is_unchanged; then
             open "$APP_PATH" >/dev/null 2>&1 || true
           fi
           # 回滚失败时保留整个事务目录，避免删除唯一可恢复的旧包。
@@ -819,6 +894,10 @@ extension AppUpdater {
           exit 1
         fi
 
+        if ! original_is_unchanged; then
+          echo "Update cancelled: installed copy changed" >&2
+          exit 1
+        fi
         if [ -e "$APP_PATH" ] || [ -L "$APP_PATH" ]; then
           mv "$APP_PATH" "$TRANSACTION_DIR/previous.app"
         fi

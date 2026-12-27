@@ -183,7 +183,9 @@ final class AppUpdaterTests: XCTestCase {
             (.mountFailed, "Unable to mount the downloaded update."),
             (.appNotFound, "The downloaded update did not contain X Island.app."),
             (.installFailed, "Unable to replace the installed app."),
-            (.relaunchFailed, "The update installed, but the app could not relaunch."),
+            (.relaunchFailed, "Unable to start the update helper. The installed app was not changed."),
+            (.installationChanged, "The installed copy changed. Reopen X Island from Applications and check again."),
+            (.readOnlyLocation, "Open X Island from a writable Applications folder before updating."),
             (.integrityCheckFailed, "The downloaded update failed integrity verification."),
             (.codeSigningFailed, "The installed app failed code signing verification."),
             (.updateSignatureFailed, "The update manifest signature did not verify."),
@@ -292,6 +294,28 @@ final class AppUpdaterTests: XCTestCase {
     }
 
     func testSignedInstallVerifiesManifestAndPassesItToInstaller() async throws {
+        try await exerciseSignedInstall(primaryError: nil)
+    }
+
+    func testSignedDownloadRetriesOfficialStoreAfterNetworkFailure() async throws {
+        try await exerciseSignedInstall(primaryError: .timedOut)
+    }
+
+    func testCancelledDownloadDoesNotRequestStore() async throws {
+        try await exerciseSignedInstall(primaryError: .cancelled, expectedFailure: .downloadFailed)
+    }
+
+    func testDifferentStoreDMGIsRejectedBeforeMounting() async throws {
+        try await exerciseSignedInstall(primaryError: .timedOut, staleFile: true, expectedFailure: .updateSignatureFailed)
+    }
+
+    func testIntegrityFailureDoesNotRequestAnotherSource() async throws {
+        try await exerciseSignedInstall(primaryError: nil, staleFile: true, expectedFailure: .updateSignatureFailed)
+    }
+
+    private func exerciseSignedInstall(
+        primaryError: URLError.Code?, staleFile: Bool = false, expectedFailure: AppUpdaterError? = nil
+    ) async throws {
         let key = Curve25519.Signing.PrivateKey()
         let keyID = "test-key"
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -308,8 +332,10 @@ final class AppUpdaterTests: XCTestCase {
         let signature = try key.signature(for: manifestData).base64EncodedString()
         let manifestURL = URL(string: "https://github.com/XIsland-2.3.4.manifest.json")!
         let signatureURL = URL(string: "https://github.com/XIsland-2.3.4.manifest.sig")!
-        let dmgURL = URL(string: "https://github.com/XIsland-2.3.4.dmg")!
+        let dmgURL = URL(string: "https://github.com/Meteorkid/XIsland/releases/download/v2.3.4/XIsland-2.3.4.dmg")!
         let helperPath = URLRecorder()
+        let downloaded = URLRecorder()
+        let stages = StageRecorder()
 
         let updater = AppUpdater(
             runCommand: { launchPath, arguments in
@@ -326,13 +352,15 @@ final class AppUpdaterTests: XCTestCase {
                     at: destinationURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true
                 )
+                downloaded.append(sourceURL)
+                if sourceURL == dmgURL, let primaryError { throw URLError(primaryError) }
                 switch sourceURL.lastPathComponent {
                 case "XIsland-2.3.4.manifest.json":
                     try manifestData.write(to: destinationURL)
                 case "XIsland-2.3.4.manifest.sig":
                     try Data(signature.utf8).write(to: destinationURL)
                 default:
-                    try dmgData.write(to: destinationURL)
+                    try (staleFile ? Data("earlier-version".utf8) : dmgData).write(to: destinationURL)
                 }
             },
             relaunchApp: { _ in },
@@ -347,17 +375,30 @@ final class AppUpdaterTests: XCTestCase {
             }
         )
 
-        try await updater.install(
-            version: "2.3.4",
-            releaseURL: dmgURL,
-            appPath: "/Applications/X Island.app",
-            manifestURL: manifestURL,
-            signatureURL: signatureURL,
-            expectedPublicKey: key.publicKey.rawRepresentation.base64EncodedString(),
-            expectedKeyID: keyID,
-            onStage: { _ in }
-        )
-
+        var failure: AppUpdaterError?
+        do {
+            try await updater.install(
+                version: "2.3.4",
+                releaseURL: dmgURL,
+                appPath: "/Applications/X Island.app",
+                manifestURL: manifestURL,
+                signatureURL: signatureURL,
+                expectedPublicKey: key.publicKey.rawRepresentation.base64EncodedString(),
+                expectedKeyID: keyID,
+                onStage: { stages.record($0) }
+            )
+        } catch let error as AppUpdaterError {
+            failure = error
+        }
+        var expected = [manifestURL, signatureURL, dmgURL]
+        if primaryError == .timedOut { expected.append(AppUpdater.storeDownloadURL) }
+        XCTAssertEqual(downloaded.all(), expected)
+        XCTAssertEqual(failure, expectedFailure)
+        if expectedFailure != nil {
+            XCTAssertEqual(stages.stages(), [.downloading])
+            XCTAssertTrue(helperPath.all().isEmpty)
+            return
+        }
         let scriptURL = try XCTUnwrap(helperPath.all().first)
         let script = try String(contentsOf: scriptURL, encoding: .utf8)
         XCTAssertTrue(script.contains("HAS_SIGNED_MANIFEST=1"))
