@@ -43,6 +43,7 @@ enum IntegrationSetupDiscovery {
         let hasConfiguration: @Sendable (AgentType) -> Bool
         var qoderCNDirectory: String?
         var configDirectories: [String: String] = [:]
+        var hasCopilotConfiguration: (@Sendable ([VSCodeHookInstallation.Edition]) -> Bool)?
 
         @MainActor
         static var live: Self {
@@ -71,6 +72,10 @@ enum IntegrationSetupDiscovery {
                         qoderCNDirectory: ProcessInfo.processInfo.environment["QODERCN_CONFIG_DIR"],
                         configDirectories: ProcessInfo.processInfo.environment.filter {
                             ClientHookScope.variables.values.contains($0.key)
+                        }, hasCopilotConfiguration: { editions in
+                            VSCodeHookInstallation.isConfigured(homeDirectory: home.path,
+                                bridgePath: home.appendingPathComponent(".xisland/bin/di-bridge").path,
+                                editions: editions)
                         })
         }
     }
@@ -86,14 +91,25 @@ enum IntegrationSetupDiscovery {
 
     static func scan(environment: Environment) -> [IntegrationSetupDiscoveryEntry] {
         let bridge = environment.homeDirectory.appendingPathComponent(".xisland/bin/di-bridge").path
-        let extensions = Set((environment.extensionIDs ?? installedExtensionIDs(home: environment.homeDirectory)).map { $0.lowercased() })
+        let byEdition = environment.extensionIDs == nil ? extensionInventory(home: environment.homeDirectory) : [:]
+        let extensions = environment.extensionIDs.map { Set($0.map { $0.lowercased() }) }
+            ?? Set(byEdition.values.joined())
+        let bundledHosts = VSCodeHookInstallation.Edition.allCases.filter { edition in
+            guard environment.extensionIDs == nil, let host = environment.applicationURL(edition.bundleID) else { return false }
+            return hasBundledCopilot(in: host)
+        }
         let directories = executableDirectories(home: environment.homeDirectory, path: environment.path)
         func executable(_ names: [String]) -> URL? {
             for name in names {
                 for directory in directories {
                     guard !Task.isCancelled else { return nil }
                     let url = directory.appendingPathComponent(name, isDirectory: false)
-                    if environment.isExecutable(url) { return url }
+                    guard environment.isExecutable(url) else { continue }
+                    // 随 VS Code 提供的启动器即使没有安装 CLI 也可执行。内置宿主另核对扩展清单。
+                    if name == "copilot", url.resolvingSymlinksInPath().path.hasSuffix("/bin/copilot-shim/copilot") {
+                        continue
+                    }
+                    return url
                 }
             }
             return nil
@@ -107,7 +123,7 @@ enum IntegrationSetupDiscovery {
             let binary = executable(executableNames(for: agent))
             let namedApp = namedApplication(for: agent).flatMap { environment.applicationNamedURL($0) }
             let extensionInstalled = extensionIDs(for: agent).contains { extensions.contains($0) }
-            let app = applications.first?.1 ?? namedApp ?? (extensionInstalled
+            var app = applications.first?.1 ?? namedApp ?? (extensionInstalled
                 ? environment.applicationURL("com.microsoft.VSCode") ?? environment.applicationURL("com.microsoft.VSCodeInsiders") : nil)
             let codexBinary = agent == .codex ? applications.lazy.flatMap { codexExecutables(in: $0.1) }
                 .first(where: environment.isExecutable) ?? binary : nil
@@ -115,10 +131,15 @@ enum IntegrationSetupDiscovery {
             var automatic = descriptor.canAutoConfigure
             var detail: String?
             var editionHooks: EditionHookFiles?
+            var copilotHosts: [VSCodeHookInstallation.Edition] = []
             if agent == .glm {
                 installed = false
                 automatic = false
                 detail = "GLM 是模型来源，需要通过已接入的客户端上报。"
+            } else if agent == .cursor, app == nil, binary == nil,
+                      let alias = executable(["agent"]) {
+                // 官方 CLI 也可能只留下 agent 符号链接。解析目标即可，扫描时不运行命令。
+                installed = alias.resolvingSymlinksInPath().lastPathComponent == "cursor-agent"
             } else if agent == .trae {
                 let files = EditionHookFiles.trae(home: environment.homeDirectory,
                     cn: applications.contains { $0.0 == "cn.trae.app" },
@@ -135,8 +156,22 @@ enum IntegrationSetupDiscovery {
                 automatic = !files.invalidCNDirectory && !files.urls.isEmpty
                 if installed && !automatic { detail = "请为 QODERCN_CONFIG_DIR 指定绝对路径。" }
             } else if agent == .copilot {
-                // VS Code 宿主本身不证明用户安装了 Copilot。
+                // 仅有编辑器不算安装。内置扩展也不代表用户启用了旧版 Local 运行时。
                 installed = extensionInstalled
+                if environment.extensionIDs == nil {
+                    if extensionInstalled {
+                        copilotHosts = copilotEditions(in: byEdition)
+                    } else {
+                        copilotHosts = bundledHosts
+                        installed = !copilotHosts.isEmpty
+                        automatic = false
+                    }
+                    app = copilotHosts.compactMap { environment.applicationURL($0.bundleID) }.first
+                }
+            } else if agent == .copilotCli, !bundledHosts.isEmpty {
+                // 新运行时无需另装 CLI。编辑器和命令行共用一个注册目标和原生会话命名空间。
+                installed = true
+                app = bundledHosts.compactMap { environment.applicationURL($0.bundleID) }.first
             } else if agent == .tabnine || agent == .codeBuddy {
                 automatic = automatic && binary != nil
                 if installed && !automatic { detail = "自动配置需要对应的 CLI，IDE 扩展需单独核对。" }
@@ -158,8 +193,14 @@ enum IntegrationSetupDiscovery {
             let scope = ClientHookScope(agent: agent.rawValue, home: environment.homeDirectory,
                                         environment: environment.configDirectories)
             let validDirectory = directoryKey == nil || scope != nil
-            let hookConfigured = installed && agent != .glm && agent != .muse && validDirectory
-                && (editionHooks?.isConfigured(bridgePath: bridge) ?? environment.hasConfiguration(agent))
+            let hookConfigured: Bool
+            if !installed || agent == .glm || agent == .muse || !validDirectory {
+                hookConfigured = false
+            } else if agent == .copilot, let check = environment.hasCopilotConfiguration {
+                hookConfigured = check(copilotHosts)
+            } else {
+                hookConfigured = editionHooks?.isConfigured(bridgePath: bridge) ?? environment.hasConfiguration(agent)
+            }
             let mcpRequired = installed && ApprovalContextMapSettings.isEnabled()
                 && MCPConfigurationManager.isSupported(agent)
                 && MCPConfigurationManager.isConsentGranted(for: agent, bridgePath: bridge)
@@ -168,6 +209,9 @@ enum IntegrationSetupDiscovery {
             )
             let configured = hookConfigured && mcpConfigured
             var definition = try? expectedDefinition(for: agent, homeDirectory: environment.homeDirectory.path, bridgePath: bridge)
+            if !copilotHosts.isEmpty {
+                definition = definition.map { $0 + "\nvscode-hosts\n" + copilotHosts.map(\.bundleID).joined(separator: "\n") }
+            }
             if let editionHooks, let current = definition {
                 definition = current + editionHooks.fingerprintSuffix
             }
@@ -302,6 +346,9 @@ enum IntegrationSetupDiscovery {
         switch agent {
         case .claudeCode: ["claude"]
         case .codex: ["codex"]
+        // “cursor” 可能只是编辑器启动器，“agent” 也可能属于其他工具。
+        case .cursor: ["cursor-agent"]
+        case .grokTerminal: ["grok"]
         case .geminiCli: ["gemini"]
         case .antigravity: ["agy"]
         case .openCode: ["opencode"]
@@ -330,7 +377,7 @@ enum IntegrationSetupDiscovery {
     private static func applicationIDs(for agent: AgentType) -> [String] {
         switch agent {
         case .trae: ["cn.trae.app", "com.trae.app", "cn.trae.solo.app"]
-        case .copilot: ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders"]
+        case .copilot: VSCodeHookInstallation.Edition.allCases.map(\.bundleID)
         case .jetbrainsAi:
             ["com.jetbrains.intellij", "com.jetbrains.intellij.ce", "com.jetbrains.pycharm", "com.jetbrains.pycharm.ce",
              "com.jetbrains.WebStorm", "com.jetbrains.goland", "com.jetbrains.CLion", "com.jetbrains.rider",
@@ -353,21 +400,46 @@ enum IntegrationSetupDiscovery {
         }
     }
 
+    private static func hasBundledCopilot(in app: URL) -> Bool {
+        let file = app.appendingPathComponent("Contents/Resources/app/extensions/copilot/package.json")
+        return extensionIdentifier(at: file) == "github.copilot-chat"
+    }
+
+    private static func extensionIdentifier(at manifest: URL) -> String? {
+        guard let info = try? manifest.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              info.isRegularFile == true, let size = info.fileSize, size <= 1_048_576,
+              let data = try? Data(contentsOf: manifest),
+              let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let publisher = value["publisher"] as? String, let name = value["name"] as? String else { return nil }
+        return "\(publisher).\(name)".lowercased()
+    }
+
     static func installedExtensionIDs(home: URL) -> Set<String> {
-        let files = FileManager.default
-        var result = Set<String>()
-        for relative in [".vscode/extensions", ".vscode-insiders/extensions"] {
-            guard !Task.isCancelled else { return [] }
-            let root = home.appendingPathComponent(relative)
-            guard let directories = try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { continue }
+        Set(extensionInventory(home: home).values.joined())
+    }
+
+    static func copilotEditions(home: URL) -> [VSCodeHookInstallation.Edition] {
+        copilotEditions(in: extensionInventory(home: home))
+    }
+
+    private static func copilotEditions(in inventory: [VSCodeHookInstallation.Edition: Set<String>])
+        -> [VSCodeHookInstallation.Edition] {
+        VSCodeHookInstallation.Edition.allCases.filter { edition in
+            !(inventory[edition] ?? []).isDisjoint(with: extensionIDs(for: .copilot))
+        }
+    }
+
+    private static func extensionInventory(home: URL) -> [VSCodeHookInstallation.Edition: Set<String>] {
+        var result: [VSCodeHookInstallation.Edition: Set<String>] = [:]
+        for edition in VSCodeHookInstallation.Edition.allCases {
+            let root = home.appendingPathComponent(edition.extensionPath)
+            guard let directories = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+                else { continue }
             for directory in directories {
-                guard !Task.isCancelled else { return [] }
-                let manifest = directory.appendingPathComponent("package.json")
-                guard let size = try? manifest.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                      size <= 1_048_576, let data = try? Data(contentsOf: manifest),
-                      let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let publisher = value["publisher"] as? String, let name = value["name"] as? String else { continue }
-                result.insert("\(publisher).\(name)".lowercased())
+                guard !Task.isCancelled else { return [:] }
+                if let id = extensionIdentifier(at: directory.appendingPathComponent("package.json")) {
+                    result[edition, default: []].insert(id)
+                }
             }
         }
         return result

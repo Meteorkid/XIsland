@@ -167,7 +167,7 @@ enum TerminalApp: String, CaseIterable, Sendable {
         case .claudeCode, .geminiCli, .openCode, .droid, .qoder, .codeBuddy,
              .qwen, .kimi, .deepseek, .kiro, .amp, .pi, .hermes, .glm, .aider,
              .devin, .amazonQ, .tabnine, .cody, .cline, .`continue`, .copilotCli,
-             .rooCode, .pearai, .jetbrainsAi, .kiloCode:
+             .rooCode, .pearai, .jetbrainsAi, .kiloCode, .grokTerminal:
             // Kilo 没有已核实的会话级跳转链接，跳转目标交给会话上报的 terminal。
             return nil
         }

@@ -25,7 +25,7 @@ final class ClientCapabilityMatrixTests: XCTestCase {
     func testExactlyOneRowForEachCurrentClientAndNoConfigurationOnlyPass() throws {
         let rows = try rows()
         let clients = AgentType.allCases.filter { $0.isSupported && $0 != .glm }
-        XCTAssertEqual(rows.count, 31)
+        XCTAssertEqual(rows.count, 32)
         XCTAssertEqual(Set(rows.map(\.id)), Set(clients.map(\.rawValue)))
         for agent in clients {
             let followUp = try XCTUnwrap(rows.first { $0.id == agent.rawValue }?.followUp)

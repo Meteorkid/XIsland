@@ -74,6 +74,83 @@ final class IntegrationSetupRecoveryTests: XCTestCase {
         XCTAssertEqual(fixture.scanCalls, 2, "授权结果落地前只读复核当前配置")
     }
 
+    func testCodexMapAndTaskArrivingDuringTheSameTrustCheckKeepSeparateEvidence() async throws {
+        for accepted in [true, false] {
+            let fixture = ProbeFixture()
+            fixture.mcpRequired = true
+            let started = expectation(description: "trust check started")
+            fixture.onStart = { started.fulfill() }
+            let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+            let refresh = Task { await manager.refresh() }
+            defer { fixture.finish(.unavailable) }
+            await fulfillment(of: [started], timeout: 2)
+            let fingerprint = IntegrationSetupManager.expectedMCPFingerprint(for: .codex)
+            manager.recordActivity(from: .codex)
+            manager.recordMCPHandshake(from: .codex, fingerprint: fingerprint)
+            fixture.finish(accepted ? .granted : .required)
+            await refresh.value
+            fixture.suspends = false
+            await manager.refresh()
+            let row = try XCTUnwrap(manager.rows.first { $0.agent == .codex })
+            XCTAssertEqual(row.fullyConnected, accepted)
+            XCTAssertEqual(row.channels?.task != nil, accepted)
+            XCTAssertEqual(row.channels?.map != nil, accepted)
+        }
+    }
+
+    func testSupersededCodexProbeCannotReplayItsMapHandshakeIntoAnotherConfiguration() async throws {
+        let fixture = ProbeFixture()
+        fixture.mcpRequired = true
+        let started = expectation(description: "first check in progress")
+        fixture.onStart = { started.fulfill() }
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+        let refresh = Task { await manager.refresh() }
+        defer { fixture.finish(.unavailable) }
+        await fulfillment(of: [started], timeout: 2)
+        manager.recordMCPHandshake(from: .codex, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .codex))
+        fixture.fingerprint = "replacement"
+        fixture.suspends = false
+        await manager.refresh()
+        fixture.finish(.granted)
+        await refresh.value
+        let row = try XCTUnwrap(manager.rows.first { $0.agent == .codex })
+        XCTAssertEqual(row.phase, .waitingForActivity)
+        XCTAssertNil(row.channels?.map)
+    }
+
+    func testCancelledCodexProbeDoesNotKeepStaleReceiptsOrLoseEarlyCursorTask() async throws {
+        let fixture = ProbeFixture()
+        fixture.mcpRequired = true
+        let started = expectation(description: "suspended trust query")
+        fixture.onStart = { started.fulfill() }
+        var env = fixture.environment
+        let scan = env.scan
+        env.scan = {
+            await scan() + [IntegrationSetupDiscoveryEntry(agent: .cursor, installed: true, configured: true,
+                fingerprint: "cursor-unchanged", appURL: nil, codexBinary: nil, detail: nil,
+                canAutoConfigure: true, mcpRequired: true)]
+        }
+        env.isEnabled = { $0 == .cursor || $0 == .codex }
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: env)
+        manager.recordActivity(from: .cursor)
+        manager.recordMCPHandshake(from: .cursor, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+        let first = Task { await manager.refresh() }
+        defer { fixture.finish(.unavailable) }
+        await fulfillment(of: [started], timeout: 2)
+        XCTAssertTrue(try XCTUnwrap(manager.rows.first { $0.agent == .cursor }).fullyConnected)
+        manager.recordMCPHandshake(from: .codex, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .codex))
+        manager.recordActivity(from: .codex)
+        first.cancel()
+        fixture.finish(.granted)
+        await first.value
+        fixture.fingerprint = "codex-changed"
+        fixture.suspends = false
+        await manager.refresh()
+        let codex = try XCTUnwrap(manager.rows.first { $0.agent == .codex })
+        XCTAssertEqual(codex.channels, IntegrationChannels())
+        XCTAssertTrue(try XCTUnwrap(manager.rows.first { $0.agent == .cursor }).fullyConnected)
+    }
+
     func testCodexActivityDuringRejectedOrUnavailableProbeIsDiscarded() async throws {
         for result in [CodexHookTrustSnapshot.State.required, .unavailable] {
             let fixture = ProbeFixture()
@@ -160,6 +237,7 @@ final class IntegrationSetupRecoveryTests: XCTestCase {
     @MainActor
     private final class ProbeFixture {
         var fingerprint = "codex-definition"
+        var mcpRequired = false
         var configured = true
         var enabled = true
         var suspends = true
@@ -172,7 +250,7 @@ final class IntegrationSetupRecoveryTests: XCTestCase {
                 scanCalls += 1
                 return [IntegrationSetupDiscoveryEntry(agent: .codex, installed: true, configured: configured,
                     fingerprint: fingerprint, appURL: nil, codexBinary: URL(fileURLWithPath: "/fixture/codex"),
-                    detail: nil, canAutoConfigure: true)]
+                    detail: nil, canAutoConfigure: true, mcpRequired: mcpRequired)]
             }, isEnabled: { [self] _ in enabled }, configure: { _, _ in XCTFail("本测试不得配置客户端") },
             prepareTools: { XCTFail("本测试不得同步工具") }, inspectCodex: { [self] _ in
                 guard suspends else { return snapshot(.granted) }

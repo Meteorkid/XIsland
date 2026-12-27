@@ -244,6 +244,220 @@ final class IntegrationSetupManagerTests: XCTestCase {
         XCTAssertNotNil(row(.claudeCode, in: manager)?.lastSeen)
     }
 
+    func testRenamedCursorBundleKeepsOneClientIdentityAndItsActualName() async throws {
+        let cursor = IntegrationSetupDiscoveryEntry(agent: .cursor, installed: true, configured: true,
+            fingerprint: "cursor-config", appURL: URL(fileURLWithPath: "/Applications/Grok Build.app"),
+            codexBinary: nil, detail: nil, canAutoConfigure: true)
+        let fixture = Fixture(entries: [cursor])
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+        await manager.refresh()
+        XCTAssertEqual(manager.rows.filter { $0.agent == .cursor }.map(\.displayName), ["Grok Build (Cursor)"])
+        fixture.entries = [entry(.cursor)]
+        await manager.refresh()
+        XCTAssertEqual(row(.cursor, in: manager)?.displayName, AgentType.cursor.displayName)
+    }
+
+    func testMCPHandshakeAloneDoesNotClaimTaskActivity() async throws {
+        let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true)])
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+        await manager.refresh()
+        manager.recordMCPHandshake(from: .cursor,
+            fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+        let mapOnly = try XCTUnwrap(row(.cursor, in: manager))
+        XCTAssertFalse(mapOnly.detail.contains("已收到此配置下的真实活动"))
+        XCTAssertFalse(mapOnly.detail.contains("Activity received with this configuration"))
+        XCTAssertTrue(mapOnly.detail.contains("MCP"))
+        XCTAssertEqual(IntegrationSetupPresentation.rowAction(mapOnly, canPrepareAll: true,
+                                                             canPrepareFiles: true), .refresh)
+    }
+
+    func testTasksAndMapAreIndependentAcrossOrderRestartAndConfigurationChange() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 812_345_600)
+        for tasksFirst in [true, false] {
+            let defaults = try makeDefaults()
+            let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true)])
+            let manager = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+            await manager.refresh()
+            let fingerprint = IntegrationSetupManager.expectedMCPFingerprint(for: .cursor)
+            if tasksFirst {
+                manager.recordActivity(from: .cursor, at: now)
+            } else {
+                manager.recordMCPHandshake(from: .cursor, fingerprint: fingerprint, at: now)
+            }
+            let partial = try XCTUnwrap(row(.cursor, in: manager))
+            XCTAssertFalse(partial.fullyConnected)
+            XCTAssertEqual(partial.channels?.status(language: "zh"), tasksFirst ? "地图待验证" : "任务待验证")
+            XCTAssertEqual(partial.channels?.status(language: "en"), tasksFirst ? "Waiting for MCP" : "Waiting for tasks")
+            // 不同通道即便在十秒节流窗口内先后到达，也不能互相吞掉。
+            let later = now.addingTimeInterval(1)
+            if tasksFirst {
+                manager.recordMCPHandshake(from: .cursor, fingerprint: fingerprint, at: later)
+            } else {
+                manager.recordActivity(from: .cursor, at: later)
+            }
+            let both = try XCTUnwrap(row(.cursor, in: manager))
+            XCTAssertTrue(both.fullyConnected)
+            XCTAssertEqual(both.channels, IntegrationChannels(task: tasksFirst ? now : later,
+                                                            map: tasksFirst ? later : now))
+            let restart = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+            await restart.refresh()
+            XCTAssertEqual(row(.cursor, in: restart)?.channels, both.channels)
+            restart.recordMCPHandshake(from: .cursor, fingerprint: fingerprint, at: now.addingTimeInterval(13))
+            XCTAssertEqual(row(.cursor, in: restart)?.channels?.task, both.channels?.task)
+            fixture.entries = [entry(.cursor, fingerprint: "new-profile", mcpRequired: true)]
+            await restart.refresh()
+            let changed = try XCTUnwrap(row(.cursor, in: restart))
+            XCTAssertFalse(changed.fullyConnected)
+            XCTAssertNil(changed.channels?.task)
+            XCTAssertNil(changed.channels?.map)
+        }
+    }
+
+    func testConnectorHandshakeDoesNotReplaceRealDoubaoActivity() async throws {
+        let fixture = Fixture(entries: [entry(.doubaoWork, configured: false)])
+        let defaults = try makeDefaults()
+        let manager = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        let fingerprint = IntegrationSetupManager.expectedMCPFingerprint(for: .doubaoWork)
+        await manager.refresh()
+        manager.recordMCPHandshake(from: .doubaoWork, fingerprint: fingerprint)
+        XCTAssertNotEqual(phase(.doubaoWork, in: manager), .connected)
+        let task = Date()
+        manager.recordActivity(from: .doubaoWork, at: task)
+        manager.recordMCPHandshake(from: .doubaoWork, fingerprint: fingerprint, at: task.addingTimeInterval(15))
+        let restart = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await restart.refresh()
+        XCTAssertEqual(phase(.doubaoWork, in: restart), .connected)
+        XCTAssertEqual(row(.doubaoWork, in: restart)?.lastSeen, task)
+    }
+
+    func testLegacyMCPReceiptsNeverProveTaskDelivery() async throws {
+        let defaults = try makeDefaults()
+        let legacy = ["cursor", "doubao_work"].reduce(into: [String: [String: Any]]()) { values, key in
+            values[key] = ["source": "mcp", "fingerprint": "configuration-v1", "lastSeen": 123456]
+        }
+        defaults.set(try JSONSerialization.data(withJSONObject: legacy), forKey: "integrationSetup.v1.observations")
+        let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true), entry(.doubaoWork, configured: false)])
+        let manager = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await manager.refresh()
+        let cursor = try XCTUnwrap(row(.cursor, in: manager))
+        XCTAssertFalse(cursor.fullyConnected)
+        XCTAssertNil(cursor.channels?.task)
+        XCTAssertNotNil(cursor.channels?.map)
+        XCTAssertNotEqual(phase(.doubaoWork, in: manager), .connected)
+        fixture.entries = [entry(.cursor, mcpRequired: false)]
+        await manager.refresh()
+        XCTAssertEqual(phase(.cursor, in: manager), .waitingForActivity)
+        manager.recordMCPHandshake(from: .cursor, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+        XCTAssertEqual(phase(.cursor, in: manager), .waitingForActivity)
+    }
+
+    func testCodexTaskDoesNotTurnIntoHandshakeOnRefreshAndRevocationClearsBoth() async throws {
+        let fixture = Fixture(entries: [entry(.codex, mcpRequired: true)])
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+        let fingerprint = IntegrationSetupManager.expectedMCPFingerprint(for: .codex)
+        await manager.refresh()
+        manager.recordActivity(from: .codex)
+        await manager.refresh()
+        XCTAssertEqual(phase(.codex, in: manager), .waitingForActivity)
+        XCTAssertNotNil(row(.codex, in: manager)?.channels?.task)
+        manager.recordMCPHandshake(from: .codex, fingerprint: fingerprint)
+        XCTAssertTrue(try XCTUnwrap(row(.codex, in: manager)).fullyConnected)
+        fixture.codexSnapshot = trust(.required)
+        await manager.refresh()
+        manager.recordMCPHandshake(from: .codex, fingerprint: fingerprint)
+        manager.recordActivity(from: .codex)
+        XCTAssertEqual(phase(.codex, in: manager), .needsAuthorization)
+        XCTAssertNil(row(.codex, in: manager)?.channels)
+        fixture.codexSnapshot = trust(.granted)
+        await manager.refresh()
+        XCTAssertEqual(phase(.codex, in: manager), .waitingForActivity)
+        XCTAssertNil(row(.codex, in: manager)?.channels?.task)
+        XCTAssertNil(row(.codex, in: manager)?.channels?.map)
+    }
+
+    func testDisabledOrCancelledEarlyHandshakeDoesNotRestoreOnNextScan() async throws {
+        let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true)])
+        let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+        let fingerprint = IntegrationSetupManager.expectedMCPFingerprint(for: .cursor)
+        manager.recordMCPHandshake(from: .cursor, fingerprint: fingerprint)
+        manager.shutdown()
+        manager.resumeAfterLicenseActivation()
+        fixture.disabledAgents = [.cursor]
+        manager.recordMCPHandshake(from: .cursor, fingerprint: fingerprint)
+        fixture.disabledAgents = []
+        await manager.refresh()
+        XCTAssertEqual(phase(.cursor, in: manager), .waitingForActivity)
+        XCTAssertNil(row(.cursor, in: manager)?.channels?.map)
+    }
+
+    func testBundledCopilotGuidanceDoesNotStartLocalHookInstallation() async throws {
+        for configured in [false, true] {
+            let copilot = IntegrationSetupDiscoveryEntry(agent: .copilot, installed: true, configured: configured,
+                fingerprint: "bundled", appURL: URL(fileURLWithPath: "/fixture/VSCode.app"),
+                codexBinary: nil, detail: nil, canAutoConfigure: false)
+            let fixture = Fixture(entries: [copilot])
+            let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+            await manager.refresh(prepareAutomatically: true)
+            let setup = try XCTUnwrap(row(.copilot, in: manager))
+            XCTAssertEqual(setup.phase, configured ? .waitingForActivity : .needsSetup)
+            XCTAssertTrue(setup.detail.contains("Local") && setup.detail.contains("Copilot"))
+            XCTAssertFalse(setup.canConfigure)
+            XCTAssertTrue(fixture.configurationCalls.isEmpty)
+        }
+    }
+
+    func testFirstScanPreservesBothChannelsOnlyWithUnchangedEnabledConfiguration() async throws {
+        for configured in [true, false] {
+            let fixture = Fixture(entries: [entry(.cursor, configured: configured, mcpRequired: true)])
+            let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)
+            manager.recordActivity(from: .cursor)
+            manager.recordMCPHandshake(from: .cursor, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+            await manager.refresh()
+            XCTAssertEqual(row(.cursor, in: manager)?.fullyConnected, configured)
+            fixture.entries = [entry(.cursor, fingerprint: "different", mcpRequired: true)]
+            await manager.refresh()
+            XCTAssertNil(row(.cursor, in: manager)?.channels?.task)
+            XCTAssertNil(row(.cursor, in: manager)?.channels?.map)
+        }
+    }
+
+    func testImmediateReenableCannotReuseMapEvidenceWithoutAnIntermediateScan() async throws {
+        let defaults = try makeDefaults()
+        let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true), entry(.workBuddy, configured: false)])
+        let manager = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await manager.refresh()
+        manager.recordActivity(from: .workBuddy)
+        manager.recordActivity(from: .cursor)
+        manager.recordMCPHandshake(from: .cursor, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+        XCTAssertTrue(try XCTUnwrap(row(.cursor, in: manager)).fullyConnected)
+        manager.invalidateMapConnections(for: [.cursor])
+        XCTAssertFalse(try XCTUnwrap(row(.cursor, in: manager)).fullyConnected)
+        let restart = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await restart.refresh()
+        XCTAssertEqual(row(.cursor, in: restart)?.channels, IntegrationChannels())
+        XCTAssertTrue(try XCTUnwrap(row(.workBuddy, in: restart)).fullyConnected)
+    }
+
+    func testTurningOffMCPThenEnablingItAgainRequiresNewEvidence() async throws {
+        let dual = entry(.cursor, mcpRequired: true)
+        let fixture = Fixture(entries: [dual])
+        let defaults = try makeDefaults()
+        let manager = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await manager.refresh()
+        manager.recordActivity(from: .cursor)
+        manager.recordMCPHandshake(from: .cursor, fingerprint: IntegrationSetupManager.expectedMCPFingerprint(for: .cursor))
+        XCTAssertTrue(try XCTUnwrap(row(.cursor, in: manager)).fullyConnected)
+        fixture.entries = [entry(.cursor, fingerprint: "only-hooks", mcpRequired: false)]
+        await manager.refresh()
+        fixture.entries = [dual]
+        let restart = IntegrationSetupManager(defaults: defaults, environment: fixture.environment)
+        await restart.refresh()
+        let after = try XCTUnwrap(row(.cursor, in: restart))
+        XCTAssertEqual(after.phase, .waitingForActivity)
+        XCTAssertNil(after.channels?.task)
+        XCTAssertNil(after.channels?.map)
+    }
+
     func testMCPHandshakeArrivingBeforeFirstScanIsNotLost() async throws {
         let fixture = Fixture(entries: [entry(.cursor, mcpRequired: true)])
         let manager = IntegrationSetupManager(defaults: try makeDefaults(), environment: fixture.environment)

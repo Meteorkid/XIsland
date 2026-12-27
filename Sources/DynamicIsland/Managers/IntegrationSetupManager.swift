@@ -70,6 +70,13 @@ final class IntegrationSetupManager {
         let fingerprint: String
         let lastSeen: Date
         let source: ActivitySource?
+        // MCP 和任务 hooks 可以先后到达。旧记录只有握手时不能推断任务已上报。
+        var taskLastSeen: Date?
+
+        func connectionFingerprint(requiresMCP: Bool) -> String? {
+            // 非地图接入（包括豆包连接器）必须等到任务事件，旧握手不能恢复成已接入。
+            requiresMCP == (source == .mcp) ? fingerprint : nil
+        }
     }
 
     private struct ConfigurationFailureRecord: Codable {
@@ -98,7 +105,8 @@ final class IntegrationSetupManager {
     private var entries: [AgentType: IntegrationSetupDiscoveryEntry] = [:]
     private var evidence: [AgentType: IntegrationSetupEvidence] = [:]
     private var observations: [String: ObservationRecord]
-    private var mcpHandshakes: [AgentType: (date: Date, fingerprint: String)] = [:]
+    // 首次发现和 Codex 核验期间，每个来源每个通道只保留最新时间，不保存用户内容。
+    private var pendingActivity: [AgentType: IntegrationChannels] = [:]
     private var attempts: [String: String]
     private var configurationErrors: [String: ConfigurationFailureRecord]
     private var reminders: [String: String]
@@ -112,8 +120,7 @@ final class IntegrationSetupManager {
     private var preparedArtifacts: [AgentType: URL] = [:]
     private var artifactFailures: [AgentType: String] = [:]
     private var artifactFingerprints: [AgentType: String] = [:]
-    private var codexProbeFingerprint: String?
-    private var pendingCodexActivity: (fingerprint: String, date: Date, source: ActivitySource)?
+    private var checkingCodexTrust = false
     private var checkingCodexRow: IntegrationSetupRow?
     private(set) var isPresented = false
     private var isShuttingDown = false
@@ -143,11 +150,12 @@ final class IntegrationSetupManager {
     }
 
     var attentionCount: Int {
-        rows.filter { [.needsConfiguration, .needsAuthorization, .needsSetup, .checkFailed].contains($0.phase) }.count
+        IntegrationSetupPresentation.pendingRows(rows).count
     }
 
     var hasUnpresentedReminder: Bool {
         rows.contains { row in
+            guard !row.isOptionalLegacyCopilot else { return false }
             let fingerprint = evidence[row.agent]?.configurationFingerprint
             if IntegrationSetupReminderPolicy.shouldPrompt(agent: row.agent, phase: row.phase,
                     fingerprint: fingerprint, lastPrompted: reminders) { return true }
@@ -167,6 +175,17 @@ final class IntegrationSetupManager {
         await refresh(prepareAutomatically: prepareAutomatically)
     }
 
+    func inspectConnections() async -> [IntegrationHealthCheck.Item] {
+        guard !isShuttingDown else { return [] }
+        let discovered = await environment.scan()
+        let phases = Dictionary(uniqueKeysWithValues: rows.map { ($0.agent, $0.phase) })
+        let enabled = discovered.filter { environment.isEnabled($0.agent) }
+        return (try? await IntegrationSetupIO.run {
+            IntegrationHealthCheck.scan(enabled, home: FileManager.default.homeDirectoryForCurrentUser,
+                environment: ProcessInfo.processInfo.environment, phases: phases)
+        }) ?? []
+    }
+
     /// 用户主动批量准备时允许重试失败项，仍不启用已关闭来源或重写完整配置。
     func prepareAll() async {
         await refresh(prepareAutomatically: true, retryFailed: true)
@@ -180,10 +199,9 @@ final class IntegrationSetupManager {
             refreshPending = true
             preparationPending = preparationPending || prepareAutomatically
             retryPreparationPending = retryPreparationPending || retryFailed
-            if !environment.isEnabled(.codex) {
-                codexProbeFingerprint = nil
-                pendingCodexActivity = nil
-            }
+            // 本次核验即将失效。新扫描不能继承它尚未被授权的回执。
+            pendingActivity.removeAll()
+            checkingCodexTrust = false
             return
         }
         isRefreshing = true
@@ -229,9 +247,13 @@ final class IntegrationSetupManager {
 
     private func performRefresh(prepareAutomatically: Bool, retryFailed: Bool, generation: Int) async {
         guard isCurrent(generation) else { return }
-        defer { checkingCodexRow = nil }
+        defer {
+            checkingCodexRow = nil
+            if !isCurrent(generation) { pendingActivity.removeValue(forKey: .codex) }
+        }
         var discovered = await environment.scan()
         guard isCurrent(generation) else { return }
+        let firstDefinitions = Dictionary(uniqueKeysWithValues: discovered.map { ($0.agent, $0.fingerprint) })
         for entry in discovered where IntegrationSetupArtifacts.supportsPreparation(for: entry.agent) {
             if artifactFingerprints[entry.agent] != entry.fingerprint {
                 preparedArtifacts.removeValue(forKey: entry.agent)
@@ -306,6 +328,8 @@ final class IntegrationSetupManager {
             checkingCodexRow = rows.first { $0.agent == .codex }
         }
         entries = Dictionary(uniqueKeysWithValues: discovered.map { ($0.agent, $0) })
+        let inactiveMaps = discovered.filter { !$0.mcpRequired || !environment.isEnabled($0.agent) }
+        discardMapRecords(for: inactiveMaps.map(\.agent))
         if entries[.muse]?.installed != true || !environment.isEnabled(.muse) {
             stopMuseReports()
         } else if museMonitor == nil, defaults.bool(forKey: Key.museReports) {
@@ -317,25 +341,32 @@ final class IntegrationSetupManager {
             // 当前开启周期必须实际收到一次报告，不能继承上次监听时的状态。
             let rawObserved = entry.agent == .muse && !receivedThisRun.contains(.muse)
                 ? nil : observations[entry.agent.rawValue]
-            let observed = entry.mcpRequired && rawObserved?.source != .mcp ? nil : rawObserved
             evidence[entry.agent] = IntegrationSetupEvidence(
                 installed: entry.installed || receivedThisRun.contains(entry.agent),
                 enabled: environment.isEnabled(entry.agent), configured: entry.configured,
                 configurationFingerprint: entry.fingerprint,
-                observedFingerprint: observed?.fingerprint)
+                observedFingerprint: rawObserved?.connectionFingerprint(requiresMCP: entry.mcpRequired))
             // 检测进行中保留上一次已知阻断，不能短暂闪成“已接通”。
             if entry.agent == .codex, entry.configured {
                 evidence[entry.agent]?.authorization = previous?.authorization ?? .unknown
                 evidence[entry.agent]?.checkFailed = true
             }
         }
+        // 先消费其他客户端的首轮回执。Codex 的慢速授权查询不应阻塞它们。
+        for agent in Array(pendingActivity.keys) {
+            guard let entry = entries[agent], entry.installed, environment.isEnabled(agent),
+                  firstDefinitions[agent] == entry.fingerprint, entry.configured || !entry.canAutoConfigure else {
+                pendingActivity.removeValue(forKey: agent)
+                continue
+            }
+            if agent != .codex { consumePendingActivity(for: agent) }
+        }
         rebuildRows()
 
         if let codex = entries[.codex], evidence[.codex]?.installed == true,
            evidence[.codex]?.enabled == true, codex.configured {
-            codexProbeFingerprint = codex.fingerprint
-            pendingCodexActivity = nil
-            defer { codexProbeFingerprint = nil; pendingCodexActivity = nil }
+            checkingCodexTrust = true
+            defer { checkingCodexTrust = false }
             let snapshot: CodexHookTrustSnapshot
             if let binary = codex.codexBinary {
                 snapshot = await environment.inspectCodex(binary)
@@ -348,9 +379,6 @@ final class IntegrationSetupManager {
             let current = await environment.scan().first { $0.agent == .codex }
             guard isCurrent(generation) else { return }
             let enabled = environment.isEnabled(.codex)
-            let pending = pendingCodexActivity
-            codexProbeFingerprint = nil
-            pendingCodexActivity = nil
             checkingCodexRow = nil
             if snapshot.state == .required {
                 // 撤销授权后不能用撤销前的活动，在再次授权时直接恢复绿色。
@@ -365,26 +393,17 @@ final class IntegrationSetupManager {
                 evidence[.codex]?.authorization = snapshot.state == .granted ? .granted
                     : snapshot.state == .required ? .required : .unknown
                 evidence[.codex]?.authorizationFingerprint = snapshot.state == .granted ? fingerprint : nil
-                evidence[.codex]?.observedFingerprint = observations[AgentType.codex.rawValue]?.fingerprint
-                if snapshot.state == .granted, let pending, pending.fingerprint == current.fingerprint {
-                    recordIntegrationEvidence(from: .codex, at: pending.date, source: pending.source)
-                }
+                evidence[.codex]?.observedFingerprint = observations[AgentType.codex.rawValue]?
+                    .connectionFingerprint(requiresMCP: current.mcpRequired)
             } else {
+                pendingActivity.removeValue(forKey: .codex)
                 entries[.codex] = current
                 evidence[.codex] = IntegrationSetupEvidence(installed: current?.installed ?? false, enabled: enabled,
                     configured: current?.configured ?? false, configurationFingerprint: current?.fingerprint,
                     checkFailed: current?.configured == true && enabled)
             }
         }
-        // A client can initialize MCP immediately after launch, before the first
-        // configuration scan has populated evidence. Bind the retained handshake
-        // only after the current configuration and Codex authorization are known.
-        for (agent, receipt) in Array(mcpHandshakes) {
-            if recordIntegrationEvidence(from: agent, at: receipt.date, source: .mcp,
-                                         fingerprint: receipt.fingerprint) {
-                mcpHandshakes.removeValue(forKey: agent)
-            }
-        }
+        consumePendingActivity(for: .codex)
         rebuildRows()
         for row in rows where row.phase == .connected || row.phase == .waitingForActivity {
             // 曾恢复正常的来源再次需要授权时，即使 hash 没变也应重新提醒。
@@ -474,14 +493,44 @@ final class IntegrationSetupManager {
         preparationPending = false
         retryPreparationPending = false
         presentationPending = false
-        codexProbeFingerprint = nil
-        pendingCodexActivity = nil
+        checkingCodexTrust = false
+        pendingActivity.removeAll()
         checkingCodexRow = nil
+    }
+
+    private func consumePendingActivity(for agent: AgentType) {
+        guard let receipt = pendingActivity.removeValue(forKey: agent) else { return }
+        if let date = receipt.task { recordIntegrationEvidence(from: agent, at: date, source: .hook) }
+        if let date = receipt.map { recordIntegrationEvidence(from: agent, at: date, source: .mcp) }
+    }
+
+    private func discardMapRecords(for agents: [AgentType]) {
+        var changed = false
+        for agent in agents {
+            guard let record = observations[agent.rawValue],
+                  record.source == .mcp || record.taskLastSeen != nil else { continue }
+            observations.removeValue(forKey: agent.rawValue)
+            changed = true
+        }
+        if changed { saveObservations() }
+    }
+
+    /// 撤回同意和关闭地图时同步失效，避免关掉后立即重开复用同一份旧记录。
+    func invalidateMapConnections(for agents: [AgentType]) {
+        discardMapRecords(for: agents)
+        for agent in agents {
+            pendingActivity.removeValue(forKey: agent)
+            guard entries[agent]?.mcpRequired == true else { continue }
+            evidence[agent]?.observedFingerprint = nil
+            evidence[agent]?.configured = false
+            if agent == .codex { checkingCodexRow = nil }
+        }
+        rebuildRows()
     }
 
     func recordActivity(from agent: AgentType, at date: Date = Date()) {
         guard agent != .muse || museMonitor != nil else { return }
-        _ = recordIntegrationEvidence(from: agent, at: date, source: agent == .muse ? .fileReport : .hook)
+        recordIntegrationEvidence(from: agent, at: date, source: agent == .muse ? .fileReport : .hook)
     }
 
     static func expectedMCPFingerprint(for agent: AgentType) -> String {
@@ -491,51 +540,53 @@ final class IntegrationSetupManager {
     }
 
     func recordMCPHandshake(from agent: AgentType, fingerprint: String, at date: Date = Date()) {
-        guard agent != .muse else { return }
-        guard fingerprint == Self.expectedMCPFingerprint(for: agent) else { return }
-        mcpHandshakes[agent] = (date, fingerprint)
-        if recordIntegrationEvidence(from: agent, at: date, source: .mcp, fingerprint: fingerprint) {
-            mcpHandshakes.removeValue(forKey: agent)
-        }
+        guard !isShuttingDown, agent != .muse, environment.isEnabled(agent),
+              fingerprint == Self.expectedMCPFingerprint(for: agent) else { return }
+        recordIntegrationEvidence(from: agent, at: date, source: .mcp)
     }
 
-    @discardableResult
-    private func recordIntegrationEvidence(from agent: AgentType, at date: Date,
-                                           source: ActivitySource,
-                                           fingerprint expectedFingerprint: String? = nil) -> Bool {
-        guard !isShuttingDown, agent.isSupported, agent != .glm, var state = evidence[agent], state.enabled, environment.isEnabled(agent) else { return false }
-        if entries[agent]?.mcpRequired == true {
-            guard source == .mcp else { return false }
-            guard expectedFingerprint == Self.expectedMCPFingerprint(for: agent) else { return false }
+    private func recordIntegrationEvidence(from agent: AgentType, at date: Date, source: ActivitySource) {
+        guard !isShuttingDown, agent.isSupported, agent != .glm, environment.isEnabled(agent) else { return }
+        if evidence[agent] == nil || (agent == .codex && checkingCodexTrust) {
+            if source == .hook { pendingActivity[agent, default: .init()].task = date }
+            if source == .mcp { pendingActivity[agent, default: .init()].map = date }
+            return
         }
-        if agent == .codex, let fingerprint = codexProbeFingerprint {
-            guard state.configured, state.configurationFingerprint == fingerprint else { return false }
-            pendingCodexActivity = (fingerprint, date, source)
-            return false
-        }
+        guard var state = evidence[agent], state.enabled else { return }
+        let requiresMCP = entries[agent]?.mcpRequired == true
+        // 初始化 MCP 或列出工具只证明连接器可用，不能替代客户端实际上报。
+        if source == .mcp && !requiresMCP { return }
+        if requiresMCP && !state.configured { return }
         guard !state.checkFailed, state.authorization != .required, state.authorization != .failed,
-              let fingerprint = state.configurationFingerprint else { return false }
+              let fingerprint = state.configurationFingerprint else { return }
         if agent == .codex {
             guard state.configured, state.authorization == .granted,
-                  state.authorizationFingerprint == fingerprint else { return false }
+                  state.authorizationFingerprint == fingerprint else { return }
         }
-        if let previous = observations[agent.rawValue], previous.fingerprint == fingerprint,
-           state.observedFingerprint == fingerprint, date.timeIntervalSince(previous.lastSeen) < 10 {
-            return true
+        let previous = currentObservation(for: agent, fingerprint: fingerprint)
+        if requiresMCP && source == .hook {
+            if let seen = previous?.taskLastSeen, date.timeIntervalSince(seen) < 10 { return }
+            var record = previous ?? ObservationRecord(fingerprint: fingerprint, lastSeen: date, source: .hook)
+            record.taskLastSeen = date
+            observations[agent.rawValue] = record
+            saveObservations()
+            rebuildRows()
+            return
         }
+        if let previous, previous.source == source, state.observedFingerprint == fingerprint,
+           date.timeIntervalSince(previous.lastSeen) < 10 { return }
         receivedThisRun.insert(agent)
         state.installed = true
         state.observedFingerprint = fingerprint
         evidence[agent] = state
         observations[agent.rawValue] = ObservationRecord(fingerprint: fingerprint, lastSeen: date,
-                                                          source: source)
+            source: source, taskLastSeen: requiresMCP ? previous?.taskLastSeen : nil)
         reminders.removeValue(forKey: agent.rawValue)
         introductions[agent.rawValue] = fingerprint
         saveObservations()
         defaults.set(reminders, forKey: Key.reminders)
         defaults.set(introductions, forKey: Key.introductions)
         rebuildRows()
-        return true
     }
 
     func markPresented() {
@@ -685,6 +736,11 @@ final class IntegrationSetupManager {
         }
     }
 
+    private func currentObservation(for agent: AgentType, fingerprint: String?) -> ObservationRecord? {
+        guard let record = observations[agent.rawValue], record.fingerprint == fingerprint else { return nil }
+        return record
+    }
+
     private func rebuildRows() {
         rows = IntegrationSetupDescriptor.all.map { baseDescriptor in
             // 回查期间保留同一配置的最近结果，避免每八秒把一行挪到“检查失败”分组。
@@ -692,7 +748,9 @@ final class IntegrationSetupManager {
             var descriptor = baseDescriptor
             let entry = entries[descriptor.agent]
             if let entry {
-                if descriptor.canAutoConfigure && !entry.canAutoConfigure { descriptor.requiresManualSetup = true }
+                if descriptor.canAutoConfigure && !entry.canAutoConfigure {
+                    descriptor.requiresManualSetup = descriptor.agent != .copilot || !entry.configured
+                }
                 descriptor.canAutoConfigure = entry.canAutoConfigure
             }
             let state = evidence[descriptor.agent] ?? IntegrationSetupEvidence()
@@ -708,19 +766,30 @@ final class IntegrationSetupManager {
                 failure = nil
             }
             if failure != nil { phase = .checkFailed }
-            if phase == .checkFailed {
+            let observation = currentObservation(for: descriptor.agent, fingerprint: state.configurationFingerprint)
+            var channels: IntegrationChannels?
+            if entry?.mcpRequired == true, phase == .connected || phase == .waitingForActivity {
+                channels = IntegrationChannels(task: observation?.taskLastSeen,
+                    map: observation?.source == .mcp ? observation?.lastSeen : nil)
+            }
+            if let channels {
+                detail = channels.detail(language: L10n.effectiveLanguage)
+            } else if let failure {
+                detail = text("自动配置失败：\(failure.message)",
+                              "Automatic configuration failed: \(failure.message)")
+            } else if phase == .checkFailed {
                 detail = text("暂时无法确认客户端授权。请确认软件已安装且支持 hooks，完成原客户端设置后重新检查。",
                               "Client authorization could not be checked. Confirm the app supports hooks, complete its setup, then check again.")
             } else if phase == .connected, entry?.editionHooks?.hasBothEditions == true {
                 detail = text("已收到活动。两个版本共用此状态，请在各自的客户端新建任务验证。",
                               "Activity received. Both editions share this status. Start a task in each to verify both.")
+            } else if descriptor.agent == .copilot, entry?.canAutoConfigure == false,
+                      phase == .needsSetup || phase == .waitingForActivity {
+                detail = text("此项仅用于旧版 Local。新版 VS Code 会话请使用 Copilot (VS Code / CLI)，无需重复配置。",
+                              "This option is for legacy Local sessions only. Use Copilot (VS Code / CLI) for the shared runtime.")
             } else if phase == .connected {
                 detail = text("已收到此配置下的真实活动。不同客户端版本的具体能力请参阅接入说明。",
                               "Activity received with this configuration. See the guide for capabilities in your client version.")
-            }
-            if let failure {
-                detail = text("自动配置失败：\(failure.message)",
-                              "Automatic configuration failed: \(failure.message)")
             }
             if let artifactFailure = artifactFailures[descriptor.agent] {
                 detail = artifactFailure
@@ -734,7 +803,9 @@ final class IntegrationSetupManager {
             }
             return IntegrationSetupRow(agent: descriptor.agent, phase: phase, detail: detail,
                 canConfigure: entry?.canAutoConfigure ?? descriptor.canAutoConfigure,
-                lastSeen: phase == .connected ? observations[descriptor.agent.rawValue]?.lastSeen : nil,
+                lastSeen: phase == .connected ? observation?.lastSeen : nil, channels: channels,
+                displayNameOverride: descriptor.agent == .cursor && entry?.appURL?.lastPathComponent == "Grok Build.app"
+                    ? "Grok Build (Cursor)" : nil,
                 filesReady: descriptor.agent == .muse ? museMonitor != nil
                     : preparedArtifacts[descriptor.agent] != nil && artifactFailures[descriptor.agent] == nil)
         }

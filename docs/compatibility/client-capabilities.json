@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "checkedAt": "2026-12-16",
-  "baseVersion": "2.4.3",
+  "checkedAt": "2026-12-26",
+  "baseVersion": "2.5.2",
   "platform": "macOS",
-  "scope": "2.4.3 共列出 31 款客户端，其中 Muse 桌面版为可选的实验入口。GLM 按模型来源单列。快捷回复与活动上报分别核对。",
+  "scope": "基于 2.5.2 的未发布适配，共 32 个客户端入口。原生列沿用 12 月 16 日的历史证据，12 月 26 日补测项在各行单列。GLM 是模型来源，Muse 文件上报为实验功能。",
   "clients": [
     {
       "id": "claude_code",
@@ -48,12 +48,14 @@
         "ClaudePlanReviewTests",
         "DIBridgeQuestionResponseTests",
         "NativeTurnEndedTests",
-        "PermissionQueueTests"
+        "PermissionQueueTests",
+        "IntegrationSetupManagerTests",
+        "VerifiedReplyTests"
       ],
-      "currentNative": "lifecycle",
-      "evidence": "本轮 CLI 2.1.334 从临时目录加载产品生成的配置，实际触发 SessionStart 和 SessionEnd，桥接和会话管理器匹配到同一会话。2.3.7 曾收到真实任务，最终回复超时。",
-      "limitations": "初始化不含模型或工具。历史 2.1.234 本地模拟模型只验证了部分读操作和拒绝。",
-      "nextCheck": "在隔离项目发起一次只读调用，再分别核对带理由拒绝、单题问答和计划决定。",
+      "currentNative": "local_read",
+      "evidence": "12 月 26 日用 2.1.334 和独立 CLAUDE_CONFIG_DIR 实测文件读取、单次允许、带理由拒绝。双会话只向 A 续聊，隔离接收器重启后状态恢复且收到新任务。",
+      "limitations": "本机固定响应。未连接线上模型，未验证全部权限模式、桌面插件、问答和计划决定。",
+      "nextCheck": "单独验证交互式终端的问答、计划审查和客户端前台同步。",
       "complete": false,
       "channel": "hook"
     },
@@ -96,10 +98,12 @@
         "CodexLifecycleStateTests",
         "CodexLifecycleIdentityTests",
         "DIBridgeQuestionResponseTests",
-        "PermissionQueueTests"
+        "PermissionQueueTests",
+        "IntegrationSetupRecoveryTests",
+        "VerifiedReplyTests"
       ],
       "currentNative": "discovery",
-      "evidence": "本轮 CLI 0.177.3 在隔离目录发现 12 条命令，0 条受信任。合成审批通过真实桥接进程、SocketServer 与 SessionManager 往返，覆盖批准、带理由拒绝、交回和错目录回退。2.3.7 曾在用户确认后收到真实 CLI 回显。",
+      "evidence": "12 月 26 日用 CLI 0.177.3 和桌面内置 0.180.0-alpha.5.1 分别在独立目录发现 12 条命令，均未授予信任。合成审批通过真实桥接进程、SocketServer 与 SessionManager 往返，覆盖批准、带理由拒绝、交回和错目录回退。2.3.7 曾在用户确认后收到真实 CLI 回显。 两套核心各用本机固定响应实测两条独立线程，view_image 回传与测试图逐字节相同，原会话续聊一次。完成事件来自隔离回放。",
       "limitations": "未改用户信任，未验证真实 Codex 消费这三种决定。桌面端未单独验收。",
       "nextCheck": "人工核对信任后，触发无副作用的需确认操作，分别验证允许、带理由拒绝、交回和断连。",
       "complete": false,
@@ -163,7 +167,7 @@
         "AntigravityHookAdapterTests"
       ],
       "currentNative": "not_run",
-      "evidence": "历史 App 2.13.0 只核对到配置并停在登录页。本机现有 App 2.40.0 未登录复测。",
+      "evidence": "历史 App 2.13.0 停在登录页。12 月 26 日核对 App 2.43.0 安装信息，未做受控任务验收。",
       "limitations": "桌面、agy 和 IDE 分别验收。没有审批回传证据。",
       "nextCheck": "登录后在各端分别执行两次并发只读调用，以调用标识匹配前后事件。",
       "complete": false,
@@ -171,16 +175,18 @@
     },
     {
       "id": "cursor",
-      "followUp": "handoff",
+      "followUp": "session",
       "client": "Cursor CLI / IDE",
       "guide": "cursor-setup.md",
       "sourceScope": "partial",
       "sources": [
+        "https://docs.grok.com/build/agents-window/hooks",
+        "https://docs.grok.com/build/features/hooks",
         "https://cursor.com/docs/hooks",
         "https://forum.cursor.com/t/cursor-cli-2026-11-05-macos-user-level-cursor-hooks-json-is-never-loaded-project-level-cursor-hooks-json-works/177989/7"
       ],
-      "official": "Shell 与 MCP 有前置权限事件。当前公开文档发生重定向，补查版本对应 CLI 的项目级行为。",
-      "route": "原生 hooks.json，Shell 与 MCP 保留原生确认",
+      "official": "Grok Build 的 Agents Window 沿用 .cursor/hooks.json，Terminal UI 另用 .grok/hooks/*.json。两者不可互换。",
+      "route": "Cursor CLI 与编辑器共用用户级入口，项目加载另验",
       "signals": [
         "sessionStart",
         "beforeSubmitPrompt",
@@ -200,12 +206,57 @@
       ],
       "suites": [
         "CursorHookAdapterTests",
-        "PermissionQueueTests"
+        "PermissionQueueTests",
+        "IntegrationSetupDiscoveryTests",
+        "IntegrationSetupManagerTests",
+        "CursorReplyTests",
+        "IntegrationHealthTests"
       ],
       "currentNative": "version_only",
-      "evidence": "2.3.7 曾通过 CLI 2026.11.05-86047df 项目信任和真实 Ask 上报。本机 CLI 2026.12.02-8b70b6c 仅核对版本与命令入口。",
-      "limitations": "用户级配置与项目级实际加载分开确认。当前桥接不承诺从岛上允许。",
+      "evidence": "2.3.7 曾通过 CLI 2026.11.05-86047df 项目信任和真实 Ask 上报。本机 CLI 2026.12.02-8b70b6c 仅核对版本与命令入口。 12 月 26 日补测独立 cursor-agent、指向它的 agent 链接及编辑器共存识别。 同回合单次回复、错会话、错代次、超时、无回执保留草稿已做离线回归。",
+      "limitations": "窗口版与独立 Grok Terminal UI 分开。CLI 隔离配置未登录，stop 续聊默认关闭，目前只有协议和状态机测试，未取得真实提示回执。",
       "nextCheck": "先测仅用户级 hooks，再用隔离项目复核 Shell、MCP 的拒绝及交回。",
+      "complete": false,
+      "channel": "hook"
+    },
+    {
+      "id": "grok_terminal",
+      "followUp": "copy",
+      "client": "Grok Terminal UI",
+      "guide": "grok-terminal-setup.md",
+      "sourceScope": "direct",
+      "sources": [
+        "https://docs.grok.com/build/features/hooks",
+        "https://docs.grok.com/build/agents-window/hooks"
+      ],
+      "official": "独立终端使用 PascalCase 事件和 camelCase 载荷，与 Agents Window 分开配置。",
+      "route": "~/.grok/hooks/xisland.json",
+      "signals": [
+        "SessionStart",
+        "SessionEnd",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "PermissionDenied",
+        "Stop",
+        "StopFailure",
+        "Notification",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact"
+      ],
+      "decisions": [],
+      "suites": [
+        "GrokTerminalHookTests",
+        "NativeHookProfileTests",
+        "IntegrationHealthTests"
+      ],
+      "currentNative": "not_run",
+      "evidence": "12 月 26 日验证配置往返、继承副本过滤、会话与工具归属、压缩开始和结束、最终完成。编译桥接回放 14 种事件。",
+      "limitations": "本机没有可用的 grok 终端，未实测真实任务。只观察，不接管审批。",
+      "nextCheck": "在独立的 Grok 终端确认命令，运行两条不同标记的只读任务，核对是否与 Agents Window 重复。",
       "complete": false,
       "channel": "hook"
     },
@@ -262,10 +313,11 @@
       "decisions": [],
       "suites": [
         "DoubaoWorkConnectorConfigurationTests",
-        "DoubaoWorkMCPTests"
+        "DoubaoWorkMCPTests",
+        "IntegrationSetupManagerTests"
       ],
       "currentNative": "not_run",
-      "evidence": "2.3.7 曾完成桌面导入和显式活动实测。",
+      "evidence": "2.3.7 曾完成桌面导入和显式活动实测。 12 月 26 日补测连接器握手不计为任务，重复握手不覆盖已有活动时间。",
       "limitations": "仅显示调用工具时上报的活动。静默、云电脑、完整任务结束与审批都不由连接器推断。",
       "nextCheck": "重新导入后显式调用 xisland_activity 并核对唯一标记，闲置期间不应出现完成。",
       "complete": false,
@@ -284,9 +336,19 @@
       ],
       "official": "Meta 说明桌面应用可按用户要求处理 Mac 文件。Muse Code 的命令行 hooks 是另一种产品接口。以下文件格式由 X Island 自行定义。",
       "route": "用户主动开启后，按任务编号与序号观察独立 JSON 报告",
-      "signals": ["running", "waiting", "approval", "completed", "failed"],
+      "signals": [
+        "running",
+        "waiting",
+        "approval",
+        "completed",
+        "failed"
+      ],
       "decisions": [],
-      "suites": ["MuseIntegrationTests", "SessionCheckpointPipelineTests", "SessionManagerMirrorIsolationTests"],
+      "suites": [
+        "MuseIntegrationTests",
+        "SessionCheckpointPipelineTests",
+        "SessionManagerMirrorIsolationTests"
+      ],
       "currentNative": "app_detected",
       "evidence": "本机 LaunchServices 确认 Muse 16.1（com.meta.endo）。临时文件验证了状态映射、去重、停用、后台排队及历史恢复。人工验收窗口内未收到指定文件。",
       "limitations": "报告不能证明写入者身份。未验证 Muse 真实写回，无全局任务订阅、对话级跳转、权限决定或答案回传。",
@@ -426,7 +488,7 @@
         "https://code.visualstudio.com/docs/agent-customization/hooks#existing-local-hooks"
       ],
       "official": "VS Code Local hooks 支持命令事件，兼容格式与 Copilot CLI 的字段不同。",
-      "route": "VS Code 注册的 Local hooks 文件",
+      "route": "VS Code Local，内置扩展仅识别和引导",
       "signals": [
         "SessionStart",
         "UserPromptSubmit",
@@ -441,12 +503,13 @@
       "suites": [
         "VSCodeHookAdapterTests",
         "VSCodeHookInstallationTests",
-        "VSCodeHookSettingsTests"
+        "VSCodeHookSettingsTests",
+        "IntegrationSetupDiscoveryTests"
       ],
       "currentNative": "not_run",
-      "evidence": "历史 VS Code 1.110.1 与 Copilot Chat 0.38.2 可选择 Local，停在 GitHub 登录。",
-      "limitations": "未验证已登录的真实活动。Agent Host、Remote 和 CLI 不能共用验收结果。",
-      "nextCheck": "登录后选择 Local，发送唯一提示并触发只读工具，核对主会话和子代理。",
+      "evidence": "历史 VS Code 1.110.1 与 Copilot Chat 0.38.2 可选择 Local，停在 GitHub 登录。 12 月 26 日核对 VS Code 1.151.1 内置清单和隔离发现逻辑，未发起会话。",
+      "limitations": "这是旧 Local 独立入口。新版共享 hooks 见 GitHub Copilot（VS Code / CLI）。未使用真实登录状态，未验收 Remote。",
+      "nextCheck": "先确认会话类型，分别验证 Local 和新 Copilot 运行时。新运行时应单独核对配置来源及事件去重。",
       "complete": false,
       "channel": "hook"
     },
@@ -487,8 +550,8 @@
     },
     {
       "id": "workbuddy",
-      "followUp": "handoff",
-      "client": "WorkBuddy 桌面端",
+      "followUp": "session",
+      "client": "WorkBuddy 桌面端 / 随包 CLI",
       "guide": "workbuddy-setup.md",
       "sourceScope": "partial",
       "sources": [
@@ -514,11 +577,15 @@
       "suites": [
         "WorkBuddyHookAdapterTests",
         "WorkBuddyPluginExportTests",
-        "WorkBuddySessionTests"
+        "WorkBuddySessionTests",
+        "IntegrationSetupArtifactsTests",
+        "VerifiedReplyTests",
+        "ProductionPeerPolicyTests",
+        "IntegrationHealthTests"
       ],
-      "currentNative": "not_run",
-      "evidence": "WorkBuddy 5.12.2 与 X Island 2.3.7 曾通过真实任务及重启上报。5.12.3 本轮仅查版本和隔离插件测试。",
-      "limitations": "导出成功不表示已安装。子代理、嵌套任务、审批及新版恢复仍需实测。",
+      "currentNative": "bundled_read",
+      "evidence": "5.12.2 有历史桌面验收。12 月 26 日在 WorkBuddy 5.13.2 随包 CLI 2.185.0 加载真实导出插件。实际收到 Read、FinalStop 与原会话续聊。隔离接收进程重启后状态保留，新会话只提醒一次。 候选窗口验证单次与重复加载。同一原生回合的相同提示只记录一次，两个同名聊天均能定向续聊。",
+      "limitations": "本轮使用随包命令行及隔离 hooks，未在日常桌面端安装插件或确认标签页同步。仅通过末轮身份核对的顶层任务可直发，其他保留复制与跳转。",
       "nextCheck": "在插件市场核对启用状态，发唯一任务，重启两端后核对新标记和 FinalStop。",
       "complete": false,
       "channel": "plugin"
@@ -744,7 +811,7 @@
         "PiPluginConfigurationTests"
       ],
       "currentNative": "local_read",
-      "evidence": "本轮官方 1.3.0 自动发现临时目录的扩展，执行真实 read，八类插件事件经桥接到达。本机固定响应，调用结果和会话关闭已核对。",
+      "evidence": "本轮官方 1.3.0 自动发现临时目录的扩展，执行真实 read，八类插件事件经桥接到达。本机固定响应，调用结果和会话关闭已核对。 12 月 26 日另测 OpenClaw 随包 Pi 0.58.0，RPC 模式执行真实 read，到达 6 条事件。",
       "limitations": "仅验收一个本地交互链路。未使用真实模型服务，未验证其他版本及窗口切换。",
       "nextCheck": "在用户选定的环境中验证正常对话、会话切换和关闭事件归属。",
       "complete": false,
@@ -973,14 +1040,16 @@
     {
       "id": "copilot_cli",
       "followUp": "copy",
-      "client": "GitHub Copilot CLI",
+      "client": "GitHub Copilot（VS Code / CLI）",
       "guide": "copilot-cli-setup.md",
       "sourceScope": "direct",
       "sources": [
-        "https://docs.github.com/en/copilot/reference/hooks-reference"
+        "https://docs.github.com/en/copilot/reference/hooks-reference",
+        "https://code.visualstudio.com/docs/agent-customization/hooks",
+        "https://docs.github.com/en/copilot/reference/hooks-configuration"
       ],
-      "official": "CLI 有独立的 camelCase 观察事件和 permissionRequest 决定格式，权限请求有例外。",
-      "route": "用户级 hooks/xisland.json，支持 COPILOT_HOME",
+      "official": "新版 VS Code 与 CLI 使用相同的个人 hooks 路径和 camelCase 事件。旧 Local 仍走独立入口。",
+      "route": "共享 ~/.copilot/hooks/xisland.json 或 COPILOT_HOME 下对应文件",
       "signals": [
         "sessionStart",
         "sessionEnd",
@@ -997,11 +1066,13 @@
       ],
       "decisions": [],
       "suites": [
-        "CopilotCliHookAdapterTests"
+        "CopilotCliHookAdapterTests",
+        "IntegrationSetupDiscoveryTests",
+        "IntegrationHealthTests"
       ],
       "currentNative": "not_run",
-      "evidence": "编译桥接、原生字段和通知的合成用例通过。",
-      "limitations": "暂不注册 permissionRequest。缺少固定版本的完整请求输入及并发身份样本，不能把等待通知当作可批准请求。",
+      "evidence": "12 月 26 日核对 VS Code 1.151.1 的内置扩展，回放共享事件、工具参数和重复投递。CLI 启动器不计作安装。",
+      "limitations": "当前只验证共享协议和配置。来源不能精确区分宿主，不注册 permissionRequest，不将通知当作可批准请求。",
       "nextCheck": "本机 CLI 先验证通知与工具事件，再用无副作用样本核对请求标识和决定回执。",
       "complete": false,
       "channel": "hook"

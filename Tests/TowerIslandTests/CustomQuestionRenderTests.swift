@@ -14,7 +14,8 @@ final class CustomQuestionRenderTests: XCTestCase {
         session.pendingQuestion = PendingQuestion(requestingAgent: .openCode, text: "请输入项目目录，或选择建议路径。",
             options: ["当前项目", "新建目录"], respond: { _ in }, cancel: nil, allowsCustomAnswer: true)
         session.pendingQuestion?.state.draftAnswer = "/tmp/我的项目"
-        let output = URL(fileURLWithPath: "/tmp/xisland-custom-question-render")
+        let output = URL(fileURLWithPath: ProcessInfo.processInfo.environment["X_ISLAND_RENDER_AUX_DIR"] ?? "/tmp")
+                .appendingPathComponent("xisland-custom-question-render")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         try render(QuestionAnswerView(session: session, onComplete: {}).environment(manager).environment(theme),
                    to: output.appendingPathComponent("panel.png"))

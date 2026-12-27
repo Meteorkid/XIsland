@@ -33,7 +33,7 @@ struct QuickReplyProtocol {
     }
 
     var start: Step {
-        if target.agent == .claudeCode {
+        if target.agent == .claudeCode || target.agent == .workBuddy {
             return .submit(["type": "user", "session_id": target.nativeID, "uuid": messageID,
                             "parent_tool_use_id": NSNull(), "message": ["role": "user", "content": text]])
         }
@@ -42,7 +42,7 @@ struct QuickReplyProtocol {
     }
 
     mutating func receive(_ frame: Object) -> Step {
-        if target.agent == .claudeCode { return claude(frame) }
+        if target.agent == .claudeCode || target.agent == .workBuddy { return streamClient(frame) }
         if let method = frame["method"] as? String {
             // 原生交互不能由快捷回复代为批准。普通事件继续由原有 hooks 处理。
             if let id = frame["id"] {
@@ -99,7 +99,7 @@ struct QuickReplyProtocol {
             && (source.st_mode & S_IFMT) == S_IFDIR
     }
 
-    private mutating func claude(_ frame: Object) -> Step {
+    private mutating func streamClient(_ frame: Object) -> Step {
         let type = frame["type"] as? String
         if type == "control_request" { return .rejected(.uncertain) }
         guard type == "user" || type == "result" || (type == "system" && frame["subtype"] as? String == "init")
@@ -108,11 +108,24 @@ struct QuickReplyProtocol {
         if type == "result" {
             return .finished(accepted && frame["is_error"] as? Bool == false && frame["subtype"] as? String == "success")
         }
-        if type == "system" { initialized = true }
-        if type == "user", frame["uuid"] as? String == messageID,
-           let message = frame["message"] as? Object, message["role"] as? String == "user",
-           message["content"] as? String == text {
-            replayed = true
+        if type == "system" {
+            if target.agent == .workBuddy && !sameDirectory(frame["cwd"]) { return .rejected(.uncertain) }
+            initialized = true
+        }
+        // 同一会话的后续 user 帧还承载工具结果。首次回显核对结束后只跟踪结束状态。
+        if type == "user", accepted { return .wait }
+        if type == "user", let message = frame["message"] as? Object, message["role"] as? String == "user" {
+            if target.agent == .workBuddy {
+                // 2.185 为回放帧重新分配 UUID。必须在同一子进程收到对应会话的逐字单块回执。
+                guard initialized, frame["isReplay"] as? Bool == true, frame["parent_tool_use_id"] is NSNull,
+                      let uuid = frame["uuid"] as? String, UUID(uuidString: uuid) != nil,
+                      let parts = message["content"] as? [Object], parts.count == 1,
+                      parts[0]["type"] as? String == "text", parts[0]["text"] as? String == text
+                else { return .rejected(.uncertain) }
+                replayed = true
+            } else if frame["uuid"] as? String == messageID, message["content"] as? String == text {
+                replayed = true
+            }
         }
         if initialized && replayed && !accepted {
             accepted = true

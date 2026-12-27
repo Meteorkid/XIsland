@@ -79,6 +79,35 @@ final class IntegrationSetupArtifactsTests: XCTestCase {
         }
     }
 
+    func testFinderMetadataDoesNotInvalidateAnUnmodifiedWorkBuddyExport() throws {
+        let directory = try root()
+        let prepared = try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge)
+        let metadata = Data("test Finder metadata".utf8)
+        for folder in [prepared, prepared.appendingPathComponent("hooks")] {
+            let file = folder.appendingPathComponent(".DS_Store")
+            try metadata.write(to: file)
+            let reused = try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge)
+            XCTAssertEqual(reused, prepared)
+            XCTAssertEqual(try Data(contentsOf: file), metadata)
+        }
+        try Data("modified".utf8).write(to: prepared.appendingPathComponent("hooks/hooks.json"))
+        XCTAssertThrowsError(try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge))
+    }
+
+    func testFinderMetadataExceptionRejectsDirectoriesAndSymlinks() throws {
+        for asLink in [false, true] {
+            let directory = try root()
+            let prepared = try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge)
+            let extra = prepared.appendingPathComponent(".DS_Store")
+            if asLink {
+                try FileManager.default.createSymbolicLink(at: extra, withDestinationURL: prepared.appendingPathComponent("hooks/hooks.json"))
+            } else {
+                try FileManager.default.createDirectory(at: extra, withIntermediateDirectories: false)
+            }
+            XCTAssertThrowsError(try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge))
+        }
+    }
+
     func testUnexpectedFilesAlsoPreventReuse() throws {
         let directory = try root()
         let prepared = try IntegrationSetupArtifacts.prepare(for: .workBuddy, directory: directory, bridgeURL: bridge)

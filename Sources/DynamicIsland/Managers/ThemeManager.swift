@@ -22,7 +22,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable {
 /// Manages the app's color scheme with dark/light/system modes.
 /// Sets NSApp.appearance so both AppKit and SwiftUI resolve colors correctly.
 @Observable @MainActor
-final class ThemeManager {
+final class ThemeManager: Observable {
     private static let storageKey = "appearanceMode"
 
     /// Called after scheme changes so AppDelegate can sync window.appearance.

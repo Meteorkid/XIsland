@@ -87,7 +87,7 @@ enum ZeroConfigManager {
             return
         }
         if agent == .copilotCli {
-            let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment)
+            guard let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment) else { return }
             do {
                 try HookConfigurationFile.update(at: url) { try CopilotCliHookConfiguration.merging(into: $0, bridgePath: bridgePath) }
             } catch {
@@ -180,8 +180,22 @@ enum ZeroConfigManager {
 
     static func isAutoConfigEnabled(for agent: AgentType, defaults: UserDefaults = AppPreferences.defaults) -> Bool {
         let key = autoConfigKey(for: agent)
+        if agent == .copilotCli, defaults.object(forKey: key) == nil,
+           defaults.object(forKey: autoConfigKey(for: .copilot)) != nil {
+            return defaults.bool(forKey: autoConfigKey(for: .copilot))
+        }
         if defaults.object(forKey: key) == nil { return true }
         return defaults.bool(forKey: key)
+    }
+
+    /// Local 首次切换前保留新版入口原来的实际值，之后两个开关分别管理。
+    @MainActor
+    static func saveAutoConfigPreference(_ enabled: Bool, for agent: AgentType, defaults: UserDefaults) {
+        let shared = autoConfigKey(for: .copilotCli)
+        if agent == .copilot, defaults.object(forKey: shared) == nil {
+            defaults.set(isAutoConfigEnabled(for: .copilotCli, defaults: defaults), forKey: shared)
+        }
+        defaults.set(enabled, forKey: autoConfigKey(for: agent))
     }
 
     // Muse 不维护第三方配置文件，可在偏好开关的同步回调内完成停用。
@@ -194,10 +208,10 @@ enum ZeroConfigManager {
     static func setAutoConfigEnabled(_ enabled: Bool, for agent: AgentType,
                                      onDisabled: @MainActor () -> Void) async {
         guard !Task.isCancelled else { return }
-        AppPreferences.defaults.set(enabled, forKey: autoConfigKey(for: agent))
+        saveAutoConfigPreference(enabled, for: agent, defaults: AppPreferences.defaults)
         if !enabled { onDisabled() }
         let editionHooks: EditionHookFiles?
-        if enabled && (agent == .trae || agent == .qoder) {
+        if enabled && (agent == .trae || agent == .qoder || agent == .copilot) {
             guard let entry = await IntegrationSetupDiscovery.scan().first(where: { $0.agent == agent }),
                   entry.canAutoConfigure else { return }
             editionHooks = entry.editionHooks
@@ -218,6 +232,9 @@ enum ZeroConfigManager {
     /// cannot submit an approval graph that the user has hidden.
     @MainActor
     static func setApprovalGraphMCPEnabled(_ enabled: Bool) async {
+        if !enabled, !AppPreferences.isIsolated {
+            AppDelegate.shared?.integrationSetupManager.invalidateMapConnections(for: MCPConfigurationManager.supportedAgents())
+        }
         approvalGraphMCPUpdateGeneration += 1
         let generation = approvalGraphMCPUpdateGeneration
         let previous = approvalGraphMCPUpdateTail
@@ -353,7 +370,7 @@ enum ZeroConfigManager {
         else if agent == .cursor { relativePath = CursorHookConfiguration.relativeConfigPath }
         else if agent == .codeBuddy { relativePath = CodeBuddyHookConfiguration.relativeConfigPath }
         else if agent == .copilotCli {
-            let url = CopilotCliHookConfiguration.configURL(homeDirectory: homeDirectory, environment: environment)
+            guard let url = CopilotCliHookConfiguration.configURL(homeDirectory: homeDirectory, environment: environment) else { return false }
             guard FileManager.default.fileExists(atPath: url.path), let config = try? HookConfigurationFile.read(at: url) else { return false }
             return !CopilotCliHookConfiguration.isConfigured(in: config, bridgePath: "\(homeDirectory)/.xisland/bin/di-bridge")
         }
@@ -717,7 +734,7 @@ enum ZeroConfigManager {
             return WindsurfHookConfiguration.isConfigured(in: config, bridgePath: "\(home)/.xisland/bin/di-bridge")
         }
         if agent == .copilotCli {
-            let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment)
+            guard let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment) else { return false }
             guard let config = try? HookConfigurationFile.read(at: url) else { return false }
             return CopilotCliHookConfiguration.isConfigured(in: config, bridgePath: "\(home)/.xisland/bin/di-bridge")
         }
@@ -810,7 +827,7 @@ enum ZeroConfigManager {
             return
         }
         if agent == .copilotCli {
-            let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment)
+            guard let url = CopilotCliHookConfiguration.configURL(homeDirectory: home, environment: ProcessInfo.processInfo.environment) else { return }
             do { try HookConfigurationFile.update(at: url) { try CopilotCliHookConfiguration.removing(from: $0) } }
             catch { print("[ZeroConfig] Copilot CLI hook removal failed: \(error.localizedDescription)") }
             return

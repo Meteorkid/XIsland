@@ -6,9 +6,14 @@ struct IntegrationSetupRow: Identifiable {
     let detail: String
     let canConfigure: Bool
     let lastSeen: Date?
+    var channels: IntegrationChannels?
+    var displayNameOverride: String?
     var filesReady = false
 
     var id: String { agent.rawValue }
+    var displayName: String { displayNameOverride ?? agent.displayName }
+    var fullyConnected: Bool { phase == .connected && channels?.complete != false }
+    var isOptionalLegacyCopilot: Bool { agent == .copilot && phase == .needsSetup && !canConfigure }
 }
 
 struct IntegrationSetupView: View {
@@ -24,8 +29,11 @@ struct IntegrationSetupView: View {
     var focusRequest: IntegrationSetupFocusRequest? = nil
     var clientLaunchFailure: IntegrationClientLauncher.Failure? = nil
     var openingAgent: AgentType? = nil
+    var onInspect: (() async -> [IntegrationHealthCheck.Item])?
+    @State private var showInspection = false
+    @State private var inspectionRequest: IntegrationSetupFocusRequest?
 
-    @State private var showsReadySources = false
+    @State private var showsReadySources: Bool?
     @State private var showsAllSources = false
     @State private var expandedDetails: Set<String> = []
     @State private var handledFocusID: UUID?
@@ -37,11 +45,15 @@ struct IntegrationSetupView: View {
     private var otherRows: [IntegrationSetupRow] { IntegrationSetupPresentation.otherRows(rows) }
     private var hasDisabledSources: Bool { otherRows.contains { $0.phase == .disabled } }
     private var focusTarget: IntegrationSetupFocusTarget? {
-        IntegrationSetupPresentation.focusTarget(focusRequest, rows: rows, handledID: handledFocusID)
+        IntegrationSetupPresentation.focusTarget(inspectionRequest ?? focusRequest, rows: rows, handledID: handledFocusID)
     }
     private var allConnected: Bool {
-        pendingRows.isEmpty && !readyRows.isEmpty && readyRows.allSatisfy { $0.phase == .connected }
+        pendingRows.isEmpty && !readyRows.isEmpty && readyRows.allSatisfy(\.fullyConnected)
     }
+    private var hasPendingChannels: Bool {
+        readyRows.contains { $0.channels?.complete == false }
+    }
+
     private var primaryAction: IntegrationSetupAction? {
         IntegrationSetupPresentation.primaryAction(rows, canPrepareAll: onPrepareAll != nil,
                                                    canPrepareFiles: onPrepareFiles != nil)
@@ -81,6 +93,15 @@ struct IntegrationSetupView: View {
         .frame(width: 680, height: 640)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityIdentifier("integration-setup.root")
+        .sheet(isPresented: $showInspection) {
+            if let onInspect {
+                IntegrationHealthView(scan: onInspect, openGuide: onOpenGuide, locate: { agent in
+                    inspectionRequest = IntegrationSetupFocusRequest(agent: agent)
+                    showInspection = false
+                })
+            }
+        }
+        .onChange(of: focusRequest?.id) { _, _ in inspectionRequest = nil }
     }
 
     private var header: some View {
@@ -91,8 +112,8 @@ struct IntegrationSetupView: View {
             Text(copy("完成软件接入", "Connect your apps"))
                 .font(.system(size: 26, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text(copy("支持的配置自动完成；需要授权的软件，首次确认一次。",
-                      "Supported setup is automatic. Confirm once in each app that needs authorization."))
+            Text(copy("支持的项目会自动配置。需要授权时，请在对应软件中确认。",
+                      "Supported apps are configured automatically. Confirm any requested access in the app."))
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -144,10 +165,7 @@ struct IntegrationSetupView: View {
                   systemImage: allConnected ? "checkmark.circle.fill" : "rectangle.connected.to.line.below")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(allConnected ? Color.green : Color.primary)
-            Text(allConnected ? copy("这些软件已收到活动，之后会自动记住。", "Activity has been received. These connections are remembered.")
-                 : readyRows.isEmpty ? (hasDisabledSources ? copy("已在设置中关闭，可在 X Island 设置中重新开启。", "Connections were disabled in settings. Re-enable them in X Island settings.")
-                                                          : copy("安装或打开软件后，点击「重新检查」。", "Install or open an app, then choose Check again."))
-                 : copy("在软件中开始一条任务，收到活动后就会显示已接入。", "Start a task in an app. It will show as connected after activity arrives."))
+            Text(setupHint)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -156,14 +174,32 @@ struct IntegrationSetupView: View {
         .accessibilityIdentifier(readyRows.isEmpty ? "integration-setup.empty" : "integration-setup.ready-summary")
     }
 
+    private var setupHint: String {
+        if allConnected { return copy("已收到这些软件的活动，接入记录已保存。", "Activity received. Your connections are saved.") }
+        if readyRows.isEmpty {
+            return hasDisabledSources
+                ? copy("可在设置中重新开启接入。", "Re-enable connections in Settings.")
+                : copy("安装或打开软件后，点击「重新检查」。", "Install or open an app, then choose Check again.")
+        }
+        if hasPendingChannels {
+            return copy("任务上报和审批地图分别验证。请按下方提示完成剩余步骤。",
+                        "Task activity and approval map MCP are checked separately. See the remaining steps below.")
+        }
+        return copy("在软件中开始一条任务，收到活动后就会显示已接入。",
+                    "Start a task in an app. It will show as connected after activity arrives.")
+    }
+
     private var readySources: some View {
-        DisclosureGroup(isExpanded: $showsReadySources) {
+        DisclosureGroup(isExpanded: Binding(
+            get: { showsReadySources ?? (pendingRows.isEmpty && hasPendingChannels) },
+            set: { showsReadySources = $0 }
+        )) {
             sourceList(readyRows).padding(.top, 8)
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 Text(copy("已准备与已连接（\(readyRows.count)）", "Ready and connected (\(readyRows.count))"))
                     .font(.system(size: 12, weight: .medium))
-                Text(readyRows.map(\.agent.displayName).joined(separator: " · "))
+                Text(readyRows.map(\.displayName).joined(separator: " · "))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -207,10 +243,10 @@ struct IntegrationSetupView: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text(row.agent.displayName).font(.system(size: 13, weight: .semibold))
+                        Text(row.displayName).font(.system(size: 13, weight: .semibold))
                         Text(sourceStatus(row))
                             .font(.system(size: 11))
-                            .foregroundStyle(row.phase == .connected ? Color.green : Color.secondary)
+                            .foregroundStyle(row.fullyConnected ? Color.green : Color.secondary)
                     }
                     Text(summary(for: row))
                         .font(.system(size: 12))
@@ -275,7 +311,7 @@ struct IntegrationSetupView: View {
             if row.phase == .connected { return copy("已收到文件上报", "Report received") }
             if row.filesReady && row.phase == .needsSetup { return copy("等待上报", "Waiting for report") }
         }
-        return statusTitle(row.phase)
+        return row.channels?.status(language: L10n.effectiveLanguage) ?? statusTitle(row.phase)
     }
 
     private func summary(for row: IntegrationSetupRow) -> String {
@@ -328,15 +364,24 @@ struct IntegrationSetupView: View {
         }
     }
 
+    private func activityDate(_ title: String, _ date: Date) -> some View {
+        Text(title + " · " + date.formatted(
+            .dateTime.year().month().day().hour().minute().locale(Locale(identifier: L10n.effectiveLanguage))))
+    }
+
     private func rowDetails(_ row: IntegrationSetupRow) -> some View {
         DisclosureGroup(isExpanded: Binding(get: { expandedDetails.contains(row.id) }, set: {
             if $0 { expandedDetails.insert(row.id) } else { expandedDetails.remove(row.id) }
         })) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(row.detail)
-                if row.phase == .connected, let date = row.lastSeen {
-                    Text(copy("最近活动：", "Last activity: ") + date.formatted(
-                        .dateTime.year().month().day().hour().minute().locale(Locale(identifier: L10n.effectiveLanguage))))
+                if let channels = row.channels {
+                    if let date = channels.task { activityDate(copy("最近任务活动", "Last task activity"), date) }
+                    if let date = channels.map { activityDate(copy("最近 MCP 连接", "Last MCP connection"), date) }
+                } else {
+                    Text(row.detail)
+                    if row.phase == .connected, let date = row.lastSeen {
+                        activityDate(copy("最近活动", "Last activity"), date)
+                    }
                 }
                 Button(copy("打开完整指南", "Open full guide")) { onOpenGuide(row.agent) }
                     .buttonStyle(.link)
@@ -361,22 +406,28 @@ struct IntegrationSetupView: View {
             Button(action: onRefresh) {
                 HStack(spacing: 8) {
                     if isRefreshing { ProgressView().controlSize(.small) }
-                    Text(copy("重新检查", "Check again")).frame(minHeight: 32)
+                    Text(copy("重新检查", "Check again"))
                 }
             }
-            .buttonStyle(.bordered)
             .disabled(isRefreshing)
             .accessibilityIdentifier("integration-setup.refresh")
+            if onInspect != nil {
+                Button { showInspection = true } label: {
+                    Label(copy("接入体检", "Health check"), systemImage: "stethoscope")
+                }
+                .disabled(isRefreshing)
+                .accessibilityIdentifier("integration-setup.health")
+            }
             Spacer()
-            Text(copy("已完成的接入会自动记住", "Completed connections are remembered"))
-                .font(.system(size: 11))
+            Text(copy("已自动记住接入状态", "Connections are remembered"))
+                .font(.caption)
                 .foregroundStyle(.secondary)
             Button(allConnected ? copy("完成", "Done") : copy("稍后再说", "Not now"), action: onLater)
-                .buttonStyle(.bordered)
-                .controlSize(.large)
                 .keyboardShortcut(.cancelAction)
                 .accessibilityIdentifier("integration-setup.later")
         }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 
     private func copyMuseInstructions() {

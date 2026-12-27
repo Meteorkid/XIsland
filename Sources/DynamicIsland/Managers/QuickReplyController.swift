@@ -11,18 +11,20 @@ struct QuickReplyTarget: Equatable, Sendable {
     let directory: String
     let turnID: String?
     let requestID: UUID?
-
-    var sessionID: String { "\(agent.rawValue)-\(nativeID)" }
+    let expiresAt: Date?
+    let projectFolder: String?
+    var sessionID: String { DIQuickReply.sessionID(agent: agent.rawValue, nativeID: nativeID) }
 
     init?(_ message: DIMessage, session: AgentSession) {
         let agent = session.agentType
         guard let route = message.quickReply, route.text == nil,
               message.agentType == agent.rawValue, !session.isSubagent, !session.hasPendingInteraction,
               session.sourceInstanceId == nil, message.nativeMessageReplay != true, message.nativeAgentId == nil,
-              message.sessionId == session.id, message.sessionId == "\(agent.rawValue)-\(route.nativeID)",
+              message.sessionId == session.id, message.sessionId == DIQuickReply.sessionID(agent: agent.rawValue, nativeID: route.nativeID),
               let path = message.workingDir, path.hasPrefix("/"), path != "/", !path.utf8.contains(0),
               path == session.workingDirectory, ClientHookScope.accepts(message, agent: agent.rawValue)
         else { return nil }
+        var expiry: Date?
         switch agent {
         case .codex, .claudeCode:
             guard route.kind == .resumable, route.requestID == nil, UUID(uuidString: route.nativeID) != nil,
@@ -30,6 +32,21 @@ struct QuickReplyTarget: Equatable, Sendable {
                   (message.type == .statusUpdate && message.nativeEvent == "Stop"
                     && message.observedState == "completionUnconfirmed")
                     || (message.type == .sessionEnd && message.observedState == "completed") else { return nil }
+        case .workBuddy:
+            guard route.kind == .resumable, route.requestID == nil, UUID(uuidString: route.nativeID) != nil,
+                  message.nativeEvent == "workbuddy_5_7_6:FinalStop", message.type == .sessionEnd,
+                  message.observedState == "completed", message.nativeTurnId?.isEmpty == false,
+                  let folder = route.projectFolder, DIQuickReply.validProjectFolder(folder) else { return nil }
+        case .cursor:
+            guard route.kind == .offer, route.requestID != nil, route.projectFolder == nil,
+                  message.type == .statusUpdate, message.nativeEvent == "stop", message.observedState == "idle",
+                  session.status == .idle, UUID(uuidString: route.nativeID) != nil,
+                  let turn = message.nativeTurnId, UUID(uuidString: turn) != nil else { return nil }
+            // 保存队列积压时不能延长宿主的等待时间。
+            let now = Date()
+            let deadline = min(message.timestamp, now).addingTimeInterval(Double(DIQuickReply.cursorOfferSeconds))
+            guard deadline > now else { return nil }
+            expiry = deadline
         case .openCode:
             guard route.kind == .offer, route.requestID != nil, session.status == .idle,
                   DIQuickReply.validOpenCodeID(route.nativeID) else { return nil }
@@ -41,12 +58,15 @@ struct QuickReplyTarget: Equatable, Sendable {
         directory = path
         turnID = message.nativeTurnId
         requestID = route.requestID
+        expiresAt = expiry
+        projectFolder = route.projectFolder
     }
 
     func matches(_ session: AgentSession) -> Bool {
         session.replyIdentity == identity && agent == session.agentType && session.id == sessionID
             && session.quickReplyTarget == self && directory == session.workingDirectory
             && session.canComposeReply && !session.hasRunningSubagents
+            && (expiresAt.map { $0.timeIntervalSinceNow > 0 } ?? true)
     }
 }
 
@@ -68,8 +88,7 @@ enum QuickReplyAction: Equatable {
 extension AgentType {
     var quickReplyCapability: QuickReplyAction {
         switch self {
-        case .codex, .claudeCode, .openCode: .send
-        case .cursor, .workBuddy: .copyAndOpen
+        case .codex, .claudeCode, .openCode, .workBuddy, .cursor: .send
         default: .copy
         }
     }
@@ -108,13 +127,14 @@ final class QuickReplyController {
 
     func present(_ session: AgentSession, automatic: Bool = false) {
         guard session.canComposeReply, sending == nil, !automatic || !protectsPanel else { return }
+        if selected !== session { releaseCursorOffer() }
         selected = session
         origin = session.agentType
         presentation = UUID()
         target = session.quickReplyTarget
-        directAvailable = target.map { $0.agent == .openCode || cli.executable(for: $0.agent) != nil } ?? false
+        directAvailable = target.map { $0.requestID != nil || cli.executable(for: $0.agent) != nil } ?? false
         fallback = .copy
-        if !directAvailable, session.agentType.quickReplyCapability != .copy,
+        if session.agentType.quickReplyCapability != .copy,
            case .conversation = TerminalJumpManager.plan(for: TerminalJumpManager.snapshot(session)) {
             fallback = .copyAndOpen
         }
@@ -126,7 +146,14 @@ final class QuickReplyController {
     func pin() { pinned = true }
     func focus() { pinned = true; focusRequest = UUID() }
 
+    private func releaseCursorOffer() {
+        if sending == nil, let target, target.agent == .cursor, selected?.quickReplyTarget == target {
+            relay.revoke(target.sessionID)
+        }
+    }
+
     func dismiss() {
+        releaseCursorOffer()
         presentation = UUID()
         selected = nil
         origin = nil
@@ -152,7 +179,8 @@ final class QuickReplyController {
 
     func action(in manager: SessionManager) -> QuickReplyAction {
         guard let session = selected, origin == session.agentType, manager.isReplySessionCurrent(session) else { return .copy }
-        if directAvailable, target?.matches(session) == true { return .send }
+        if directAvailable, let target, target.matches(session),
+           target.agent != .cursor || TaskAttentionSettings.cursorReplyEnabled() { return .send }
         return fallback
     }
 
@@ -179,7 +207,7 @@ final class QuickReplyController {
         let result: QuickReplyResult
         if let injected {
             result = await injected(target, text, current)
-        } else if target.agent == .openCode {
+        } else if target.requestID != nil {
             result = await relay.send(text, to: target, stillCurrent: current)
         } else {
             result = await cli.send(text, to: target, stillCurrent: current) { [weak manager] success in
@@ -194,8 +222,9 @@ final class QuickReplyController {
             return !manager.hasInteraction
         }
         if result == .uncertain { uncertain.insert(session.replyIdentity) }
-        if target.agent == .openCode, session.quickReplyTarget == target { session.quickReplyTarget = nil }
+        if target.requestID != nil, session.quickReplyTarget == target { session.quickReplyTarget = nil }
         guard presentation == token, selected === session else { return false }
+        if result == .changed || result == .unavailable { directAvailable = false }
         feedback = result
         return false
     }

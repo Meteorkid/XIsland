@@ -52,9 +52,10 @@ struct SessionGroup: Identifiable {
 
 // MARK: - SessionManager
 
+// SourceKit 的惰性跨模块索引会省略宏合成的协议声明。显式声明供 SwiftUI 测试目标使用。
 @Observable
 @MainActor
-final class SessionManager {
+final class SessionManager: Observable {
     private enum ApprovalGraphSessionResolution {
         case success(AgentSession)
         case failure(ApprovalGraphResponsePayload)
@@ -71,6 +72,7 @@ final class SessionManager {
     }
     var sessions: [AgentSession] = []
     let quickReply = QuickReplyController()
+    @ObservationIgnored private var copilotDeliveries: [String: TimeInterval] = [:]
     var selectedSessionId: String?
     var focusedInteraction: InteractionFocus?
     /// O(1) 查找索引：session ID → sessions 数组下标
@@ -464,6 +466,7 @@ final class SessionManager {
     func suspendForLicense() {
         isLicenseSuspended = true
         quickReply.reset()
+        copilotDeliveries.removeAll()
         for session in sessions { session.quickReplyTarget = nil }
         endMuseObservation()
         stopAcceptingPersistenceOperations()
@@ -785,13 +788,13 @@ final class SessionManager {
             .diagnosticsValue
     }
 
-    func handleMessage(_ message: DIMessage) {
+    func handleMessage(_ message: DIMessage, verifiedCursorPrompt: Bool = false) {
         performPersistedOperation(replySessionID: message.sessionId, completion: { [self] in
             handledMessageCount += 1
             AppDelegate.shared?.refreshDiagnostics(islandState: diagnosticsIslandState)
             // 会话状态已落盘，同步给伴端。未启用或无连接时内部直接返回，零开销。
             publishToCompanion()
-        }) { [self] in handleMessageImmediately(message) }
+        }) { [self] in handleMessageImmediately(message, verifiedCursorPrompt: verifiedCursorPrompt) }
     }
 
     /// Muse 文件只能提供有限的状态。不把报告正文当作命令、对话、工具或可操作的权限请求。
@@ -892,7 +895,9 @@ final class SessionManager {
         }
     }
 
-    private func handleMessageImmediately(_ message: DIMessage) {
+    private static let pairedCompactionAgents: Set<AgentType> = [.qwen, .qoder, .grokTerminal]
+
+    private func handleMessageImmediately(_ message: DIMessage, verifiedCursorPrompt: Bool) {
         // 历史结束事件不能关闭新一轮活动或重新制造待查看完成。
         if message.type == .sessionEnd, message.nativeMessageReplay == true { return }
         if !message.hasObservationMetadata, sessionById(message.sessionId)?.sourceInstanceId != nil { return }
@@ -910,8 +915,30 @@ final class SessionManager {
             if message.nativeEvent == "amazonq_wrapper_end" { closedAmazonQWrapperIDs.insert(message.sessionId) }
         }
         guard ZeroConfigManager.acceptsActivity(from: sourceAgent, message: message) else { return }
-        if message.nativeEvent == "PostCompact", [.qwen, .qoder].contains(sourceAgent),
+        if sourceAgent == .copilotCli, let key = message.nativeDeliveryID, key.utf8.count == 44 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if let last = copilotDeliveries[key], now - last < 5 { return }
+            if copilotDeliveries.count >= 256 {
+                copilotDeliveries = copilotDeliveries.filter { now - $0.value < 5 }
+                if copilotDeliveries.count >= 256, let oldest = copilotDeliveries.min(by: { $0.value < $1.value }) {
+                    copilotDeliveries.removeValue(forKey: oldest.key)
+                }
+            }
+            copilotDeliveries[key] = now
+        }
+        if message.nativeEvent == "PostCompact", Self.pairedCompactionAgents.contains(sourceAgent),
            sessionById(message.sessionId) == nil { return }
+        if sourceAgent == .cursor {
+            let known = nativeTurns[message.sessionId]
+            if message.nativeEvent == "beforeSubmitPrompt", let turn = message.nativeTurnId,
+               known?.observed.contains(turn) == true { return }
+            if message.nativeEvent == "stop" {
+                if let state = (sessionById(message.sessionId) ?? sessionMatchingMirror(of: message))?.status,
+                   state == .completed || state == .observationUnavailable { return }
+                if let turn = message.nativeTurnId, let known, known.current != turn,
+                   known.current != nil || known.observed.contains(turn) { return }
+            }
+        }
         if sourceAgent == .hermes, let turn = message.nativeTurnId,
            let known = nativeTurns[message.sessionId], known.current != turn {
             // 仅新提示能建立下一轮。旧轮的完成、中断和工具回执不得更改当前任务。
@@ -1010,7 +1037,13 @@ final class SessionManager {
             break
         }
 
-        if let session = sessionById(message.sessionId) { rememberNativeTurn(message, session: session) }
+        if let session = sessionById(message.sessionId) {
+            // 只有经过同一串行队列、旧回合和镜像过滤的原生新提示可以作为提交证据。
+            if verifiedCursorPrompt, session.agentType == .cursor, session.status == .active {
+                quickReply.relay.observeCursorPrompt(message)
+            }
+            rememberNativeTurn(message, session: session)
+        }
 
         if message.hasObservationMetadata, let session = sessionById(message.sessionId) {
             session.sourceNamespace = message.sourceNamespace
@@ -1065,7 +1098,7 @@ final class SessionManager {
         }
         if message.type == .sessionStart || message.type == .sessionEnd || message.type == .toolStart
             || session.hasPendingInteraction || message.observedState != nil {
-            if session.quickReplyTarget?.agent == .openCode { quickReply.relay.revoke(session.id) }
+            if session.quickReplyTarget?.requestID != nil { quickReply.relay.revoke(session.id) }
             session.quickReplyTarget = QuickReplyTarget(message, session: session)
             session.acceptedReplyID = nil
             if session.status == .completionUnconfirmed, let target = session.quickReplyTarget,
@@ -1081,9 +1114,14 @@ final class SessionManager {
     }
 
     private func rememberNativeTurn(_ message: DIMessage, session: AgentSession) {
+        if session.agentType == .cursor && [.sessionStart, .sessionEnd].contains(message.type) {
+            nativeTurns[session.id]?.current = nil
+        }
         guard let turnID = message.nativeTurnId, message.nativeMessageReplay != true,
               session.agentType == resolvedAgentType(for: message) else { return }
         switch session.agentType {
+        case .cursor:
+            guard message.nativeEvent == "beforeSubmitPrompt" else { return }
         case .hermes:
             guard message.nativeEvent == "pre_llm_call" else { return }
         case .codex:
@@ -2167,9 +2205,17 @@ final class SessionManager {
         // 等前一条 idle 经过同一个串行 reducer，避免后台检查点较慢时丢失回复入口。
         performPersistedOperation(replySessionID: message.sessionId, onRejected: { channel.cancel() }) { [self] in
             guard let session = sessionById(message.sessionId), isReplySessionCurrent(session),
-                  let target = QuickReplyTarget(message, session: session), target.agent == .openCode else {
+                  let target = QuickReplyTarget(message, session: session), target.requestID != nil else {
                 channel.cancel()
                 return
+            }
+            if target.agent == .cursor {
+                guard TaskAttentionSettings.cursorReplyEnabled(), let turn = target.turnID,
+                      nativeTurns[session.id]?.current == turn, !session.hasRunningSubagents else {
+                    channel.cancel()
+                    return
+                }
+                nativeTurns[session.id]?.current = nil
             }
             quickReply.relay.install(target, for: session, channel: channel)
             if session.quickReplyTarget == target { scheduleReplyAttention(target) }
@@ -2205,7 +2251,7 @@ final class SessionManager {
             _ = resumeSession(session)
             persistSession(session)
             publishToCompanion()
-            if target.agent == .openCode {
+            if target.requestID != nil {
                 // 已入队但插件断开时，不能永远显示工作中。
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(30))
@@ -2434,6 +2480,8 @@ final class SessionManager {
         let duplicatePrompt = nativeChatID(message, role: .user).map { id in
             session.chatHistory.contains { $0.id == id }
         } ?? false
+        // 迟到的观察副本也不能回写当前标题、活动时间或原会话回复目标。
+        if duplicatePrompt, session.agentType == .workBuddy, message.nativeEvent == "workbuddy_5_7_6:UserPromptSubmit" { return }
         let acceptsActivity = message.nativeMessageReplay != true && !duplicatePrompt
         var refreshCheckpoint = false
         if acceptsActivity {
@@ -2967,6 +3015,8 @@ final class SessionManager {
         clearStaleInteraction(session)
         let matchingIndex = session.events.lastIndex {
             if let id = message.toolCallId { return $0.toolCallId == id }
+            if session.agentType == .copilotCli || session.agentType == .grokTerminal,
+               let input = message.toolInput, $0.input != input { return false }
             return $0.toolCallId == nil && $0.tool == (message.tool ?? "") && !$0.isComplete
         }
         let updatesToolMetadata = message.nativeEvent == "acp" || message.nativeEvent == "continue_snapshot"
@@ -3245,7 +3295,7 @@ final class SessionManager {
     private func handleContextCompact(_ message: DIMessage) {
         let session = findOrCreateSession(message)
         guard message.nativeMessageReplay != true else { return }
-        if [.qwen, .qoder].contains(session.agentType), message.nativeEvent == "PreCompact",
+        if Self.pairedCompactionAgents.contains(session.agentType), message.nativeEvent == "PreCompact",
            session.hasPendingInteraction || [.waitingPermission, .waitingAnswer, .waitingPlanReview, .error, .completed].contains(session.status) {
             return
         }
@@ -3258,7 +3308,7 @@ final class SessionManager {
         // 有原生压缩结果的入口等待事实，不用旧客户端的计时器推断恢复。
         if isKimiCodeMessage(message), message.nativeEvent == "kimi_code.PreCompact" { return }
         if isCodexTurnObservation(message), message.nativeEvent == "PreCompact" { return }
-        if [.qwen, .qoder].contains(session.agentType), message.nativeEvent == "PreCompact" { return }
+        if Self.pairedCompactionAgents.contains(session.agentType), message.nativeEvent == "PreCompact" { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak session] in
             self?.performPersistedOperation { [weak self, weak session] in
                 // 只在 session 仍存在且仍处于 compacting 时恢复。
@@ -3279,7 +3329,7 @@ final class SessionManager {
 
     private func handleRecap(_ message: DIMessage) {
         let session: AgentSession
-        if message.nativeEvent == "PostCompact", [.qwen, .qoder].contains(resolvedAgentType(for: message)) {
+        if message.nativeEvent == "PostCompact", Self.pairedCompactionAgents.contains(resolvedAgentType(for: message)) {
             // 压缩成功仅补充原会话摘要，不能复活已结束会话或覆盖正在等待的交互。
             guard message.nativeMessageReplay != true, let current = sessionById(message.sessionId),
                   current.agentType == resolvedAgentType(for: message),
@@ -3288,6 +3338,11 @@ final class SessionManager {
             if session.status == .compacting && !session.hasPendingInteraction {
                 session.status = .active
                 session.statusText = ""
+            }
+            if session.agentType == .grokTerminal {
+                // Grok 只报告压缩结束。保留已有摘要，不将结束通知当作新摘要。
+                reportIntegrationActivity(message, session: session)
+                return
             }
         } else {
             session = findOrCreateSession(message)
@@ -3407,6 +3462,9 @@ final class SessionManager {
             let museResume = stored.agentType == .muse && stored.status == .observationUnavailable
                 && message.nativeEvent?.hasPrefix("muse.report.") == true
             if isClosed && !museResume {
+                // 迟到的旧轮通知不能把已归档的任务恢复成进行中或清除未读标记。
+                if incomingAgent == .cursor, message.nativeEvent == "stop" { return false }
+                if Self.pairedCompactionAgents.contains(stored.agentType), message.nativeEvent == "PreCompact" { return false }
                 if isKimiCodeMessage(message), message.nativeEvent == "kimi_code.UserPromptSubmit" { return false }
                 guard message.nativeMessageReplay != true else { return false }
                 switch message.type {

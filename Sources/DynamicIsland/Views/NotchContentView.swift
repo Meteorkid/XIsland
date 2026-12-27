@@ -43,6 +43,10 @@ struct NotchContentView: View {
     @State private var lastExpandedInteractionMarkAt: Date = .distantPast
     /// Last known expanded `shapeHeight` (black panel), used to interpolate notch corner radii with `shapeHeight` during spring (avoids boolean snap).
     @State private var cachedExpandedShapeHeight: CGFloat = 220
+    @State private var measuredPanelHeight: CGFloat?
+    @State private var reopenHint: (signature: Int, height: CGFloat)?
+    @State private var hasTemporaryLayout = false
+    @AppStorage("recapOnlyCards") private var recapOnlyCards = false
     @State var activityLogExpanded = false
     @State private var notificationTokens: [NSObjectProtocol] = []
     @State private var preparedHandoffGeneration: UInt64?
@@ -149,21 +153,31 @@ struct NotchContentView: View {
     }
 
     private var expandedHeight: CGFloat {
-        // 高度只由会话数量与卡片模式决定，不跟随内容或动画实时变化，
-        // 避免展开后窗口反复变长变高。内容超出时由列表内部滚动。
-        IslandSizeCalculator.expandedHeight(
-            for: state,
-            visibleSessionCount: manager.filteredSessions.count,
-            panelMaxHeight: panelMaxHeight,
-            activityLogExpanded: activityLogExpanded,
-            perSessionHeight: cardHeightEstimate, showsReply: manager.quickReply.selected != nil
-        )
+        isExpanded ? targetSize(for: state).height : 0
     }
 
-    /// 卡片高度差异很大：仅摘要约 130pt，完整详情约 220pt。
-    /// 估算偏低会把内容裁掉，这是「展开不完整」的直接原因。
-    @AppStorage("recapOnlyCards") private var recapOnlyCards = false
-    private var cardHeightEstimate: CGFloat { recapOnlyCards ? 132 : 220 }
+    /// 只在收起、重开时核对普通列表，避免动画和流式回复的每一帧都扫描任务。
+    /// 仅用于首帧估算，不保存正文，也不参与会话或回复目标的判定。
+    private func reopenSignature() -> Int? {
+        guard !hasTemporaryLayout, manager.quickReply.selected == nil,
+              !activityLogExpanded, !manager.hasInteraction else { return nil }
+        var signature = Hasher()
+        signature.combine(panelWidth)
+        signature.combine(panelMaxHeight)
+        signature.combine(manager.grouping)
+        signature.combine(quotaTracker.quotas.isEmpty)
+        signature.combine(recapOnlyCards)
+        for session in manager.filteredSessions {
+            signature.combine(session.replyIdentity)
+            signature.combine(session.status)
+            signature.combine(session.lastActivityTime)
+            signature.combine(session.childRevision.eventVersion)
+            signature.combine(session.prompt)
+            signature.combine(session.agentResponse)
+            signature.combine(session.recapText)
+        }
+        return signature.finalize()
+    }
 
     private var shapeWidth: CGFloat {
         isExpanded ? expandedWidth : pillWidth
@@ -466,7 +480,9 @@ struct NotchContentView: View {
 
     // 拆分泛型修饰链，避免较旧Swift编译器在整段body上类型推断超时。
     private var islandSurface: some View {
-        ZStack(alignment: .top) {
+        let limits = IslandSizeCalculator.expandedHeightRange(for: state, panelMaxHeight: panelMaxHeight,
+            activityLogExpanded: activityLogExpanded, showsReply: manager.quickReply.selected != nil)
+        return ZStack(alignment: .top) {
             let scheme = themeManager.resolvedScheme
             IslandSwitchBackground(
                 topRadius: notchTopCornerRadius, bottomRadius: notchBottomCornerRadius,
@@ -478,8 +494,15 @@ struct NotchContentView: View {
             .frame(width: shapeWidth, height: shapeHeight)
 
             expandedContent
-                .frame(width: expandedWidth > 0 ? expandedWidth : panelWidth,
-                       height: isExpanded ? expandedHeight : 0, alignment: .top)
+                // 先按面板宽度和内容上限排版，再测量。外层负责动画，不能把当前窗口高度反馈给测量层。
+                .frame(minHeight: limits.lowerBound, maxHeight: limits.upperBound, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+                .onPreferenceChange(TemporarySessionLayoutKey.self) { hasTemporaryLayout = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
+                    guard isExpanded, height.isFinite, height > 0, measuredPanelHeight != height else { return }
+                    measuredPanelHeight = height
+                }
+                .frame(width: panelWidth, height: expandedHeight, alignment: .top)
                 .clipped()
                 .opacity(showContent ? 1 : 0)
                 .allowsHitTesting(showContent)
@@ -569,9 +592,9 @@ struct NotchContentView: View {
         .onChange(of: isReadyForLinkedPreview, initial: true) { _, _ in
             updateLinkedPreviewReadiness()
         }
-        .onChange(of: expandedHeight) { _, _ in
+        .onChange(of: CGSize(width: expandedWidth, height: expandedHeight)) { _, size in
             if isExpanded {
-                cachedExpandedShapeHeight = max(collapsedShapeHeight + 1, expandedHeight)
+                cachedExpandedShapeHeight = max(collapsedShapeHeight + 1, size.height)
                 reportSize()
             }
         }
@@ -793,6 +816,8 @@ struct NotchContentView: View {
             expandPending = false
             collapseAnimating = false
             interactionExpansionAfterHandoff = false
+            measuredPanelHeight = nil
+            reopenHint = nil
             showContent = false
             state = .collapsed
             lastCollapseAt = Date()
@@ -947,6 +972,13 @@ struct NotchContentView: View {
             window.islandState = newState
         }
 
+        if !isExpanded {
+            measuredPanelHeight = nil
+            if newState == .expanded, let hint = reopenHint, hint.signature == reopenSignature() {
+                measuredPanelHeight = hint.height
+            }
+            reopenHint = nil
+        }
         let timing = transitionTiming
         let target = targetSize(for: newState)
         if newState != .collapsed {
@@ -988,6 +1020,11 @@ struct NotchContentView: View {
         if notchWindow?.isInteractiveSwitchPreviewActive == true {
             notchWindow?.cancelIslandSwitchPreview()
             return
+        }
+        if state == .expanded, let height = measuredPanelHeight, let signature = reopenSignature() {
+            reopenHint = (signature, height)
+        } else {
+            reopenHint = nil
         }
         manager.quickReply.dismiss()
         notchWindow?.isCollapsedPreviewReady = false
@@ -1097,19 +1134,12 @@ struct NotchContentView: View {
 
     private func targetSize(for state: IslandState) -> (width: CGFloat, height: CGFloat) {
         IslandSizeCalculator.targetSize(
-            for: state,
-            visibleSessionCount: manager.filteredSessions.count,
-            panelWidth: panelWidth,
-            panelMaxHeight: panelMaxHeight,
-            activityLogExpanded: activityLogExpanded,
-            perSessionHeight: cardHeightEstimate, showsReply: manager.quickReply.selected != nil
+            for: state, visibleSessionCount: measuredPanelHeight == nil ? manager.filteredSessions.count : manager.sessions.count,
+            panelWidth: panelWidth, panelMaxHeight: panelMaxHeight, activityLogExpanded: activityLogExpanded,
+            showsReply: manager.quickReply.selected != nil, measuredHeight: measuredPanelHeight
         )
     }
 
-    /// Toolbar row in `expandedHeader` (~10+10 vertical padding + ~28 controls).
-    private static let expandedPanelHeaderHeight: CGFloat = IslandSizeCalculator.expandedPanelHeaderHeight
-    /// Space between session list / cards and the bottom rounded edge of the expanded panel.
-    private static let expandedPanelBottomInset: CGFloat = IslandSizeCalculator.expandedPanelBottomInset
     /// Spans slightly past the camera housing; kept compact (competitor-style bar).
     private static let collapsedPillWidthNotched: CGFloat = 276
     /// Bottom-only rounding when docked under the notch (top edge flush with screen).
@@ -1140,7 +1170,7 @@ struct NotchContentView: View {
                 if let session = manager.quickReply.selected {
                     QuickReplyComposer(session: session, onDelivered: collapse)
                         .id(manager.quickReply.presentation)
-                        .frame(height: IslandSizeCalculator.replyHeight)
+                        .fixedSize(horizontal: false, vertical: true)
                         .layoutPriority(1)
                 } else if activityLogExpanded {
                     activityLogContent

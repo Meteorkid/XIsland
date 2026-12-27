@@ -6,7 +6,9 @@ enum IslandSizeCalculator {
     static let expandedPanelBottomInset: CGFloat = 16
     /// 交互卡片包含请求说明与操作按钮，不能按一行普通会话估算高度。
     static let interactionContentMinimumHeight: CGFloat = 320
+    /// 仅用于首帧预估及保留审批操作空间，正常排版读取输入区的固有高度。
     static let replyHeight: CGFloat = 140
+    private static let activityLogHeight: CGFloat = 140
     static let defaultCollapsedShapeHeight: CGFloat = 38.77
     static let collapsedPillWidthNotched: CGFloat = 276
     /// 收起状态默认宽度（未被刘海遮挡时）
@@ -40,23 +42,38 @@ enum IslandSizeCalculator {
         }
     }
 
+    /// SwiftUI 排版和窗口预展开共用上下限。回复框占用列表预算，活动日志沿用独立的空间。
+    static func expandedHeightRange(for state: IslandState, panelMaxHeight: CGFloat,
+                                    activityLogExpanded: Bool, showsReply: Bool) -> ClosedRange<CGFloat> {
+        guard state != .collapsed else { return 0...0 }
+        let limit = max(0, panelMaxHeight)
+        let chrome = expandedPanelHeaderHeight + expandedPanelBottomInset
+        let interaction = state == .expanded ? 0 : interactionContentMinimumHeight
+        let minimum = min(limit, interaction + (showsReply ? replyHeight : 0))
+        let log = activityLogExpanded && !showsReply ? activityLogHeight : 0
+        return (chrome + minimum + log)...(chrome + limit + log)
+    }
+
     static func expandedHeight(
         for state: IslandState,
         visibleSessionCount: Int,
         panelMaxHeight: CGFloat,
         activityLogExpanded: Bool = false,
         perSessionHeight: CGFloat = 80,
-        showsReply: Bool = false
+        showsReply: Bool = false,
+        measuredHeight: CGFloat? = nil
     ) -> CGFloat {
-        switch state {
-        case .collapsed: return 0
-        case .expanded, .permission, .question, .planReview:
-            let minimumContentHeight: CGFloat = state == .expanded ? 0 : interactionContentMinimumHeight
-            let listH = min(max(CGFloat(visibleSessionCount) * perSessionHeight + 30, minimumContentHeight)
-                            + (showsReply ? replyHeight : 0), panelMaxHeight)
-            let logH: CGFloat = activityLogExpanded && !showsReply ? 140 : 0
-            return expandedPanelHeaderHeight + listH + logH + expandedPanelBottomInset
+        guard state != .collapsed else { return 0 }
+        let range = expandedHeightRange(for: state, panelMaxHeight: panelMaxHeight,
+                                        activityLogExpanded: activityLogExpanded, showsReply: showsReply)
+        if let measuredHeight, measuredHeight.isFinite, measuredHeight > 0 {
+            return min(range.upperBound, max(range.lowerBound, measuredHeight.rounded(.up)))
         }
+        // NSPanel 先于 SwiftUI 展开，只有第一帧尚未测得内容时才需要估算。
+        let estimate = CGFloat(visibleSessionCount) * perSessionHeight + 30
+        let footer = showsReply ? replyHeight : (activityLogExpanded ? activityLogHeight : 0)
+        let initial = expandedPanelHeaderHeight + estimate + footer + expandedPanelBottomInset
+        return min(range.upperBound, max(range.lowerBound, initial))
     }
 
     // MARK: - Target size (for window resize before state updates)
@@ -68,7 +85,8 @@ enum IslandSizeCalculator {
         panelMaxHeight: CGFloat,
         activityLogExpanded: Bool = false,
         perSessionHeight: CGFloat = 80,
-        showsReply: Bool = false
+        showsReply: Bool = false,
+        measuredHeight: CGFloat? = nil
     ) -> (width: CGFloat, height: CGFloat) {
         switch state {
         case .collapsed:
@@ -79,7 +97,7 @@ enum IslandSizeCalculator {
                 visibleSessionCount: visibleSessionCount,
                 panelMaxHeight: panelMaxHeight,
                 activityLogExpanded: activityLogExpanded,
-                perSessionHeight: perSessionHeight, showsReply: showsReply
+                perSessionHeight: perSessionHeight, showsReply: showsReply, measuredHeight: measuredHeight
             ))
         }
     }

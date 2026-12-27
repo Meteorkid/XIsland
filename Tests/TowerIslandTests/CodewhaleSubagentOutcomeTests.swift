@@ -160,6 +160,7 @@ final class CodewhaleSubagentOutcomeTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         XCTAssertGreaterThan(bitmap.pixelsHigh, 100)
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            .write(to: URL(fileURLWithPath: "/tmp/xisland-codewhale-outcome-render.png"))
+            .write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["X_ISLAND_RENDER_AUX_DIR"] ?? "/tmp")
+                .appendingPathComponent("xisland-codewhale-outcome-render.png"))
     }
 }

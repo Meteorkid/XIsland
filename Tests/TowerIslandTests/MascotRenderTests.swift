@@ -27,7 +27,12 @@ final class MascotRenderTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for scheme in [ColorScheme.dark, .light] {
             let gallery = galleryView.environment(\.colorScheme, scheme).defaultAppStorage(defaults)
-            try render(gallery, size: NSSize(width: 940, height: 1000), scheme: scheme,
+            // 支持的客户端增多会换行，固定高度会裁掉标题和最后几种任务状态。
+            let content = NSHostingView(rootView: gallery.frame(width: 940).fixedSize(horizontal: false, vertical: true))
+            let height = content.fittingSize.height.rounded(.up)
+            let rows = (AgentType.allCases.count + 3) / 4
+            XCTAssertGreaterThan(height, CGFloat(rows * 58 + (rows - 1) * 14 + 240))
+            try render(gallery, size: NSSize(width: 940, height: height), scheme: scheme,
                        to: directory.appendingPathComponent("mascot-gallery-\(scheme).png"))
         }
         try render(MascotGuideView().defaultAppStorage(defaults).environment(\.colorScheme, .dark),

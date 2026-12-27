@@ -17,7 +17,8 @@ import time
 def verify(repository: Path, bridge_binary: Path) -> dict:
     extension = repository / 'Sources/XIslandVSCode'
     receiver = repository / 'Sources/DynamicIsland/Managers/SocketServer.swift'
-    protocol = repository / 'Sources/DIShared/Protocol.swift'
+    # DIMessage 的关联类型分布在多个源文件中，测试接收端应与 DIShared 目标一致。
+    shared_sources = sorted((repository / 'Sources/DIShared').glob('*.swift'))
     source = receiver.read_text()
     reader = re.search(r'    static func readMessage\(from fd: Int32[^\n]*\) -> Data\? \{.*?\n    \}', source, re.S)
     limit = re.search(r'    static let maxMessageBytes = [^\n]+', source)
@@ -60,7 +61,7 @@ FileManager.default.createFile(atPath: path + ".done", contents: Data())
 ''')
         subprocess.run(['node', str(extension / 'node_modules/typescript/bin/tsc'), '-p', str(extension),
                         '--outDir', str(root / 'js')], check=True, timeout=30)
-        subprocess.run(['swiftc', str(protocol), str(main), '-o', str(root / 'receiver')], check=True, timeout=60)
+        subprocess.run(['swiftc', *map(str, shared_sources), str(main), '-o', str(root / 'receiver')], check=True, timeout=60)
         def source(agent):
             return f'{agent}-' + 'a' * 24 + '-11111111-1111-4111-8111-111111111111'
         def session(agent, task):
@@ -120,7 +121,7 @@ const timer = setInterval(() => {
             'sentEvents': len(messages), 'receivedEvents': len(received),
             'receiverScope': 'Current SocketServer.readMessage and DIProtocol.decode; isolated accept/close harness',
             'sourceSha256': {str(path.relative_to(repository)): hashlib.sha256(path.read_bytes()).hexdigest()
-                             for path in [receiver, protocol, extension / 'src/transport.ts', Path(__file__).resolve()]},
+                             for path in [receiver, *shared_sources, extension / 'src/transport.ts', Path(__file__).resolve()]},
             'realClientVerified': False}
 
 

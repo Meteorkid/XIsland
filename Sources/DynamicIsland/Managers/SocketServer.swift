@@ -264,19 +264,46 @@ final class SocketServer: @unchecked Sendable {
         if systemShellPaths.contains(path) {
             return .trusted
         }
-        if path == bridgePath {
-            guard let attributes = fileAttributes(path),
-                  let owner = attributes[.ownerAccountID] as? NSNumber,
-                  owner.uint32Value == ownUID,
-                  let mode = attributes[.posixPermissions] as? NSNumber else {
-                return .untrusted(reason: "di-bridge at \(path) has unverifiable ownership")
-            }
-            guard mode.uint16Value & 0o022 == 0 else {
-                return .untrusted(reason: "di-bridge at \(path) is group- or world-writable")
-            }
-            return .trusted
-        }
+        if path == bridgePath { return bridgePermissions(fileAttributes(path), at: path, ownUID: ownUID) }
         return .untrusted(reason: "peer executable \(path) is not an approved client")
+    }
+
+    private static func bridgePermissions(_ attributes: [FileAttributeKey: Any]?, at path: String,
+                                          ownUID: uid_t) -> PeerTrust {
+        guard let attributes, let owner = attributes[.ownerAccountID] as? NSNumber, owner.uint32Value == ownUID,
+              let mode = attributes[.posixPermissions] as? NSNumber else {
+            return .untrusted(reason: "di-bridge at \(path) has unverifiable ownership")
+        }
+        guard mode.uint16Value & 0o022 == 0 else {
+            return .untrusted(reason: "di-bridge at \(path) is group- or world-writable")
+        }
+        return .trusted
+    }
+
+    /// 旧版 WorkBuddy 插件可能绑定当前 App 内的 di-bridge。仅在两份可执行文件
+    /// 同属当前用户、权限合规、内容一致时接收其观察事件，不扩大审批和 MCP 的入口。
+    static func matchesBundledObserver(_ identity: PeerIdentity?, ownUID: uid_t,
+                                       bridgePath: String, app: URL) -> Bool {
+        guard let identity, identity.effectiveUID == ownUID, let path = identity.executablePath, path != bridgePath,
+              app.pathExtension == "app", path == app.appendingPathComponent("Contents/MacOS/di-bridge").path
+        else { return false }
+        let files = FileManager.default
+        for file in [path, bridgePath] {
+            guard let attributes = try? files.attributesOfItem(atPath: file),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  case .trusted = bridgePermissions(attributes, at: file, ownUID: ownUID),
+                  files.isExecutableFile(atPath: file) else { return false }
+        }
+        return files.contentsEqual(atPath: path, andPath: bridgePath)
+    }
+
+    static func isWorkBuddyObservation(_ message: DIMessage) -> Bool {
+        guard message.agentType == "workbuddy", message.sessionId.hasPrefix("workbuddy-"),
+              let event = message.nativeEvent, WorkBuddyPluginConfiguration.events.contains(where: {
+                  event == "workbuddy_5_7_6:" + $0
+              }), [.sessionStart, .sessionEnd, .statusUpdate, .toolComplete].contains(message.type) else { return false }
+        guard let reply = message.quickReply else { return true }
+        return reply.kind == .resumable && event == "workbuddy_5_7_6:FinalStop" && message.type == .sessionEnd
     }
 
     // MARK: - 连接处理
@@ -285,6 +312,8 @@ final class SocketServer: @unchecked Sendable {
         let ownUID = geteuid()
         let bridgePath = DISocketConfig.socketDir + "/bin/di-bridge"
         let identity = Self.peerIdentity(of: fd)
+        let bundledObserver = Self.matchesBundledObserver(identity, ownUID: ownUID, bridgePath: bridgePath,
+                                                         app: Bundle.main.bundleURL)
         switch Self.evaluatePeer(
             identity,
             ownUID: ownUID,
@@ -294,7 +323,8 @@ final class SocketServer: @unchecked Sendable {
         case .trusted:
             break
         case .untrusted(let reason):
-            logger.error("Rejected connection: \(reason, privacy: .public)")
+            if bundledObserver { break }
+            logger.error("Rejected connection: \(reason, privacy: .private)")
             close(fd)
             releaseConnection()
             return
@@ -325,6 +355,11 @@ final class SocketServer: @unchecked Sendable {
             return
         }
 
+        if bundledObserver && !Self.isWorkBuddyObservation(message) {
+            close(fd)
+            releaseConnection()
+            return
+        }
         // Muse 桌面版不是 socket 客户端。不能从通用 hook、MCP 握手等渠道确认它的接入。
         if AgentType.from(message.agentType) == .muse || AgentType.from(message.approvalGraphRequest?.target.agentType) == .muse {
             close(fd)
@@ -347,8 +382,22 @@ final class SocketServer: @unchecked Sendable {
         }
 
         if let reply = message.quickReply {
-            let verified = Self.isApprovalGraphPeerTrusted(identity, ownUID: ownUID, bridgePath: bridgePath)
-            if reply.kind == .resumable {
+            let verified = bundledObserver || Self.isApprovalGraphPeerTrusted(identity, ownUID: ownUID, bridgePath: bridgePath)
+            if message.agentType == "cursor", message.type == .statusUpdate,
+               message.nativeEvent == "stop", reply.kind == .offer {
+                let channel = SocketResponseChannel(fd: fd, idleTimeout: Double(DIQuickReply.cursorBridgeSeconds),
+                    onRelease: { [weak self] in self?.releaseConnection() })
+                Task { @MainActor in
+                    // 等待回信是可选能力。即使已关闭，仍然送达普通结束事件。
+                    var update = message
+                    update.quickReply = nil
+                    self.sessionManager.handleMessage(update)
+                    if verified && TaskAttentionSettings.cursorReplyEnabled() {
+                        self.sessionManager.acceptReplyOffer(message, channel: channel)
+                    } else { channel.cancel() }
+                }
+                return
+            } else if reply.kind == .resumable {
                 // 旧式单向上报照常显示，只有已核对的桥接程序可以启用回复。
                 var update = message
                 if !verified { update.quickReply = nil }
@@ -426,7 +475,9 @@ final class SocketServer: @unchecked Sendable {
                 }
             }
         default:
-            Task { @MainActor in self.sessionManager.handleMessage(message) }
+            let verifiedPrompt = message.agentType == "cursor" && message.nativeEvent == "beforeSubmitPrompt"
+                && Self.isApprovalGraphPeerTrusted(identity, ownUID: ownUID, bridgePath: bridgePath)
+            Task { @MainActor in self.sessionManager.handleMessage(message, verifiedCursorPrompt: verifiedPrompt) }
             close(fd)
             releaseConnection()
         }
@@ -444,11 +495,8 @@ final class SocketServer: @unchecked Sendable {
               let path = identity.executablePath,
               URL(fileURLWithPath: path).resolvingSymlinksInPath().path
                 == URL(fileURLWithPath: bridgePath).resolvingSymlinksInPath().path,
-              let attributes = fileAttributes(path),
-              let owner = attributes[.ownerAccountID] as? NSNumber,
-              let mode = attributes[.posixPermissions] as? NSNumber,
-              owner.uint32Value == ownUID else { return false }
-        return mode.uint16Value & 0o022 == 0
+              case .trusted = bridgePermissions(fileAttributes(path), at: path, ownUID: ownUID) else { return false }
+        return true
     }
 
     /// 整个响应共用一个截止时间，避免部分写入把单次超时无限延长。

@@ -79,6 +79,24 @@ final class InteractionPanelSizingTests: XCTestCase {
         }
     }
 
+    func testMeasuredHeightIncludesChromeAndReplyExactlyOnce() {
+        for count in [0, 1, 8, 100] {
+            let size = IslandSizeCalculator.targetSize(for: .expanded, visibleSessionCount: count,
+                panelWidth: 380, panelMaxHeight: 620, activityLogExpanded: true,
+                showsReply: true, measuredHeight: 329.5)
+            XCTAssertEqual(size.height, 330)
+            XCTAssertEqual(size.width, 380)
+        }
+        XCTAssertEqual(IslandSizeCalculator.expandedHeight(for: .expanded, visibleSessionCount: 1,
+            panelMaxHeight: 320, showsReply: true, measuredHeight: 1_200), 384)
+        XCTAssertEqual(IslandSizeCalculator.expandedHeight(for: .expanded, visibleSessionCount: 1,
+            panelMaxHeight: 320, measuredHeight: .nan), 174)
+        for state in interactionStates {
+            XCTAssertEqual(IslandSizeCalculator.expandedHeight(for: state, visibleSessionCount: 0,
+                panelMaxHeight: 620, measuredHeight: 120), 384)
+        }
+    }
+
     func testCollapsedStateHasNoExpandedHeight() {
         XCTAssertEqual(height(.collapsed, count: 1), 0)
         XCTAssertEqual(IslandSizeCalculator.expandedHeight(

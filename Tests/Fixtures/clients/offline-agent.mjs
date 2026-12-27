@@ -5,6 +5,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, join } from "node:path";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 
 const dir = process.env.X_ISLAND_TEST_RUNTIME_DIR;
 assert.equal(process.env.X_ISLAND_TEST_MODE, "1");
@@ -86,6 +87,7 @@ try {
   const endpoint = "http://127.0.0.1:" + server.address().port + "/v1";
   const prompt = "Read fixture.txt once and confirm completion.";
   let args;
+  const rpc = agent === "pi" && process.env.X_ISLAND_TEST_PI_RPC === "1";
   if (agent === "pi") {
     const model = {id:"fixture", name:"Local fixture", reasoning:false, input:["text"],
       contextWindow:128000, maxTokens:1024, cost:{input:0, output:0, cacheRead:0, cacheWrite:0}};
@@ -97,6 +99,14 @@ try {
     args = ["--offline", "--no-mcp", "--no-context-files", "--no-skills", "--no-prompt-templates",
       "--no-themes", "--no-approve", "--no-session", "--tools", "read", "--print", "--mode", "json",
       "--provider", "xisland-local", "--model", "fixture", "--thinking", "off", prompt];
+    if (rpc) {
+      // 旧版 Pi 的打印模式会在异步插件事件队列完成前退出。由真实 RPC 宿主按序关闭会话。
+      await writeFile(join(profile, "extensions", "fixture-close.ts"),
+        'export default function(pi){ pi.on("agent_end", async (_,ctx)=>{ctx.shutdown()}); }',
+        {flag:"wx",mode:0o600});
+      args = ["--no-session","--no-skills","--no-prompt-templates","--tools","read",
+        "--mode","rpc","--provider","xisland-local","--model","fixture","--thinking","off"];
+    }
   } else if (agent === "gemini_cli") {
     // Gemini CLI 自带的回放格式。模型回复为夹具，文件读取和 hooks 仍由官方客户端执行。
     const responses = join(dir, "model.responses");
@@ -130,11 +140,19 @@ try {
   }
   const executable = agent === "aider" ? join(dir,"di-bridge") : process.execPath;
   const child = spawn(executable, agent === "aider" ? args : [process.argv[2], ...args],
-    {cwd, stdio:[agent === "aider" ? "pipe" : "ignore", "pipe", "pipe"], timeout:20000, killSignal:"SIGTERM"});
+    {cwd, stdio:[agent === "aider" || rpc ? "pipe" : "ignore", "pipe", "pipe"], timeout:20000, killSignal:"SIGTERM"});
   if (agent === "aider") child.stdin.end("Reply to AIDER_FIXTURE.\n/exit\n");
   let stdout = "", stderr = "";
-  child.stdout.on("data", buf => { stdout += buf; });
   child.stderr.on("data", buf => { stderr += buf; });
+  child.stdout.on("data", buf => { stdout += buf; });
+  if (rpc) {
+    const lines = createInterface({input:child.stdout});
+    lines.on("line", line => {
+      const item = JSON.parse(line);
+      if (item.type === "agent_end") child.stdin.write('{"id":"finish","type":"get_state"}\n');
+    });
+    child.stdin.write(JSON.stringify({id:"read",type:"prompt",message:prompt})+"\n");
+  }
   const [code] = await once(child, "close");
   if (code || (agent !== "gemini_cli" && !calls)) console.error("Unexpected CLI exit", code, calls, stderr.slice(-640));
   assert.equal(code, 0, "CLI initialization or execution failed");

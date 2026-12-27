@@ -20,6 +20,8 @@ enum ReplyCopy {
 }
 
 struct QuickReplySettingsView: View {
+    @AppStorage(TaskAttentionSettings.cursorReplyKey, store: AppPreferences.defaults) private var cursorReply = false
+    var onDisableCursorReply: () -> Void = {}
     @AppStorage(TaskAttentionSettings.quickReplyKey, store: AppPreferences.defaults) private var show = true
     @AppStorage("quickReplyPreset1", store: AppPreferences.defaults) private var first = ""
     @AppStorage("quickReplyPreset2", store: AppPreferences.defaults) private var second = ""
@@ -32,6 +34,17 @@ struct QuickReplySettingsView: View {
                     .accessibilityIdentifier("preferences.quickReplyOnCompletion")
                 Text(L10n.isChinese ? "点短语只填入草稿。按回车执行框内标明的操作，⇧ 回车换行。直接发送会用原客户端账号继续任务，可能产生用量。"
                      : "Phrases fill the draft. Return performs the labeled action. Shift-Return adds a line. Sending uses the client account and may incur usage.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Toggle(L10n.isChinese ? "Cursor 完成后允许原会话回复（实验）" : "Reply in Cursor after completion (experimental)",
+                       isOn: $cursorReply)
+                    .accessibilityIdentifier("preferences.cursorStopReply")
+                    .disabled(!show && !cursorReply)
+                    .onChange(of: cursorReply && show) { _, enabled in
+                        if !enabled { onDisableCursorReply() }
+                    }
+                Text(L10n.isChinese
+                     ? "需开启完成提醒。支持的回合最多等待 \(DIQuickReply.cursorOfferSeconds) 秒，超时保留草稿。"
+                     : "Requires completion alerts. Eligible turns wait up to \(DIQuickReply.cursorOfferSeconds) seconds. Unsent drafts are kept.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ForEach(Array([$first, $second, $third].enumerated()), id: \.offset) { index, field in
                     TextField(ReplyCopy.defaults[index], text: field)
@@ -79,6 +92,9 @@ struct QuickReplyComposer: View {
         if reply.feedback == .unavailable {
             return L10n.isChinese ? "客户端不可用，草稿已保留" : "Client unavailable. Draft kept."
         }
+        if reply.target != nil && action != .send {
+            return L10n.isChinese ? "直发已结束，草稿已保留。请点击右侧按钮" : "Direct reply closed. Draft kept. Use the button."
+        }
         if reply.feedback == .changed || (reply.target != nil && reply.target != session.quickReplyTarget) {
             return L10n.isChinese ? "会话有更新，请重新选择回复" : "Chat changed. Reopen the reply."
         }
@@ -93,6 +109,13 @@ struct QuickReplyComposer: View {
                 Text(session.agentType.shortName).fontWeight(.semibold).fixedSize()
                 Text(session.displayTitle).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
+                if let deadline = reply.target?.expiresAt, action == .send, !busy, deadline > Date() {
+                    Text(timerInterval: deadline.addingTimeInterval(-Double(DIQuickReply.cursorOfferSeconds))...deadline,
+                         countsDown: true, showsHours: false)
+                        .monospacedDigit().frame(width: 35)
+                        .foregroundStyle(.cyan)
+                        .accessibilityLabel(L10n.isChinese ? "直发剩余时间" : "Direct reply time left")
+                }
                 Text(String(session.id.suffix(6))).font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary).help(session.id).fixedSize()
                 Button { reply.dismiss() } label: {
@@ -104,7 +127,10 @@ struct QuickReplyComposer: View {
             .font(.system(size: 11))
             HStack(alignment: .bottom, spacing: 6) {
                 ZStack(alignment: .topLeading) {
-                    QuickReplyEditor(controller: reply, presentation: token, submit: { perform(token) })
+                    QuickReplyEditor(controller: reply, presentation: token, submit: {
+                        // 输入中直发到期，回车不能突然改为覆盖剪贴板或打开另一个应用。
+                        if reply.target == nil || action == .send { perform(token) }
+                    })
                     if reply.draft.isEmpty {
                         Text(ReplyCopy.placeholder).foregroundStyle(.secondary).font(.system(size: 13))
                             .padding(.leading, 5).padding(.top, 2).allowsHitTesting(false)

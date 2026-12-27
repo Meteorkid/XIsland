@@ -21,7 +21,7 @@ CHANNELS = {"hook": "原生 hooks", "plugin": "插件", "extension": "扩展", "
             "file_report": "本机文件上报"}
 SCOPE = {"direct": "直接", "partial": "部分", "indirect": "间接"}
 NATIVE = {"not_run": "待实测", "discovery": "仅发现", "lifecycle": "仅生命周期",
-          "app_detected": "仅识别应用",
+          "app_detected": "仅识别应用", "bundled_read": "随包 CLI 实读",
           "local_read": "本地实读", "version_only": "仅版本", "trust_required": "待信任", "timeout": "超时"}
 
 
@@ -31,7 +31,7 @@ def check(ok, message):
 
 
 def validate(rows, test_log):
-    check(len(rows) == len({row["id"] for row in rows}) == 31, "客户端缺失或重复")
+    check(len(rows) == len({row["id"] for row in rows}) == 32, "客户端缺失或重复")
     declarations = set()
     for source in (ROOT / "Tests/TowerIslandTests").glob("*.swift"):
         declarations.update(re.findall(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b", source.read_text()))
@@ -67,12 +67,12 @@ def render(data):
         "## 如何读这张表",
         "",
         "- **公开依据**按覆盖程度区分。直接表示官方文档或源码说明了使用的接口。部分表示只覆盖某版、某一端或部分字段。间接表示只找到平台或标准协议，缺少客户端专属事件合同。",
-        "- **本轮原生**记录当前证据。仅版本表示只调用版本或帮助命令。仅发现表示客户端已列出配置。仅生命周期表示收到了真实的开始、结束事件。本地实读表示客户端用本机固定响应执行了真实文件读取。待信任、超时、待实测都没有通过本轮活动验收。",
+        "- **本轮原生**记录当前证据。仅版本表示只调用版本或帮助命令。仅发现表示客户端已列出配置。仅生命周期表示收到了真实的开始、结束事件。本地实读表示客户端用本机固定响应执行了真实文件读取。随包 CLI 实读不证明桌面窗口已同步。待信任、超时、待实测都没有通过本轮活动验收。",
         "- **岛上操作**表示已有代码和回归用例。原客户端仍可能要求确认。仅观察包括只显示等待状态的入口。",
         "- **[快捷回复](quick-reply.md)** 列出当前源码支持的最高能力。直发需要当前会话的有效回执通道。缺少通道时只提供复制或精确跳转。本轮原生一栏仍指活动验收，续聊证据见快捷回复说明。",
         "- 「已接入」要求收到匹配当前接入定义的活动。安装、写文件、导出插件、信任命令各自只证明一个步骤。没有一项据此认定为全版本、全功能兼容。",
         "",
-        "[本轮验证记录](validation-2026-12-13.md) · [机器可读清单](client-capabilities.json) · [历史接入记录](README.md)",
+        "[12 月 26 日离线验证](offline-acceptance-2026-12-26.md) · [早期验证记录](validation-2026-12-13.md) · [机器可读清单](client-capabilities.json) · [历史接入记录](README.md)",
         "",
         "| 客户端与指南 | 接入方式 | 岛上操作 | 快捷回复 | 公开依据 | 本轮原生 |",
         "| --- | --- | --- | --- | --- | --- |",

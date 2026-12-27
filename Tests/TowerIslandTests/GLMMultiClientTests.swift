@@ -123,6 +123,7 @@ final class GLMMultiClientTests: XCTestCase {
         XCTAssertGreaterThan(bitmap.pixelsWide, 400)
         XCTAssertGreaterThan(bitmap.pixelsHigh, 200)
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-            .write(to: URL(fileURLWithPath: "/tmp/xisland-v2-glm-model-render.png"))
+            .write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["X_ISLAND_RENDER_AUX_DIR"] ?? "/tmp")
+                .appendingPathComponent("xisland-v2-glm-model-render.png"))
     }
 }

@@ -1,10 +1,19 @@
 import Foundation
 
 enum VSCodeHookInstallation {
-    /// 只为已有的 macOS Code / Insiders 用户目录和命名 profile 注册。
-    static func settingsURLs(homeDirectory: String) -> [URL] {
+    enum Edition: String, CaseIterable {
+        case stable = "Code"
+        case insiders = "Code - Insiders"
+
+        var extensionPath: String { self == .stable ? ".vscode/extensions" : ".vscode-insiders/extensions" }
+        var bundleID: String { self == .stable ? "com.microsoft.VSCode" : "com.microsoft.VSCodeInsiders" }
+    }
+
+    /// 两个版本不共用插件目录。写入时只选择有用户扩展的版本。
+    private static func settingsURLs(homeDirectory: String, editions: [Edition]) -> [URL] {
         let files = FileManager.default
-        return ["Code", "Code - Insiders"].flatMap { product -> [URL] in
+        return editions.flatMap { edition -> [URL] in
+            let product = edition.rawValue
             let user = URL(fileURLWithPath: homeDirectory)
                 .appendingPathComponent("Library/Application Support/\(product)/User", isDirectory: true)
             var isDirectory: ObjCBool = false
@@ -23,7 +32,8 @@ enum VSCodeHookInstallation {
     }
 
     static func install(homeDirectory: String, bridgePath: String) throws {
-        let settings = settingsURLs(homeDirectory: homeDirectory)
+        let editions = IntegrationSetupDiscovery.copilotEditions(home: URL(fileURLWithPath: homeDirectory))
+        let settings = settingsURLs(homeDirectory: homeDirectory, editions: editions)
         guard !settings.isEmpty else { return }
         let hookURL = URL(fileURLWithPath: homeDirectory).appendingPathComponent(VSCodeHookConfiguration.relativeConfigPath)
         // 先检查所有 profile，损坏 JSONC 或显式禁用时不留下部分配置。
@@ -42,7 +52,7 @@ enum VSCodeHookInstallation {
     }
 
     static func remove(homeDirectory: String) throws {
-        for url in settingsURLs(homeDirectory: homeDirectory) where FileManager.default.fileExists(atPath: url.path) {
+        for url in settingsURLs(homeDirectory: homeDirectory, editions: Edition.allCases) where FileManager.default.fileExists(atPath: url.path) {
             try HookConfigurationFile.updateText(at: url) {
                 try VSCodeHookSettings.removing(from: $0, hookPath: VSCodeHookConfiguration.registeredPath)
             }
@@ -51,8 +61,9 @@ enum VSCodeHookInstallation {
         try HookConfigurationFile.update(at: hookURL) { try VSCodeHookConfiguration.removing(from: $0) }
     }
 
-    static func isConfigured(homeDirectory: String, bridgePath: String) -> Bool {
-        let settings = settingsURLs(homeDirectory: homeDirectory)
+    static func isConfigured(homeDirectory: String, bridgePath: String, editions: [Edition]? = nil) -> Bool {
+        let targets = editions ?? IntegrationSetupDiscovery.copilotEditions(home: URL(fileURLWithPath: homeDirectory))
+        let settings = settingsURLs(homeDirectory: homeDirectory, editions: targets)
         guard !settings.isEmpty,
               let configuration = try? HookConfigurationFile.read(at: URL(fileURLWithPath: homeDirectory)
                 .appendingPathComponent(VSCodeHookConfiguration.relativeConfigPath)),
@@ -66,7 +77,8 @@ enum VSCodeHookInstallation {
     static func shouldRepair(homeDirectory: String, bridgePath: String) -> Bool {
         let url = URL(fileURLWithPath: homeDirectory).appendingPathComponent(VSCodeHookConfiguration.relativeConfigPath)
         guard FileManager.default.fileExists(atPath: url.path), !isConfigured(homeDirectory: homeDirectory, bridgePath: bridgePath) else { return false }
-        let settings = settingsURLs(homeDirectory: homeDirectory)
+        let editions = IntegrationSetupDiscovery.copilotEditions(home: URL(fileURLWithPath: homeDirectory))
+        let settings = settingsURLs(homeDirectory: homeDirectory, editions: editions)
         guard !settings.isEmpty else { return false }
         // 显式 false 或损坏文件留给用户处理，轮询不反复覆盖和报错。
         return settings.allSatisfy { url in

@@ -152,6 +152,8 @@ enum IntegrationSetupArtifacts {
                 try Task.checkCancellation()
                 let relative = prefix + item.lastPathComponent
                 let type = try kind(at: item)
+                // Finder 浏览目录会留下此文件。只豁免普通元数据文件，不跟随同名链接。
+                if item.lastPathComponent == ".DS_Store", type == S_IFREG { continue }
                 guard expected.contains(relative) else { throw PreparationError.modifiedArtifact }
                 actual.insert(relative)
                 if type == S_IFDIR {

@@ -143,6 +143,19 @@
 - 完成后报告：改动文件、备份路径、加载形态、真实事件结果和未覆盖的形态。
 ```
 
+## Grok Terminal UI
+
+[查看独立终端指南](grok-terminal-setup.md)
+
+~~~text
+请在 macOS 上检查 Grok Terminal UI 的 X Island 接入。
+1. 先确认是实际可运行的 grok 终端，且 X Island 当前版本提供这个入口。只有窗口版时改看 Cursor 指南。
+2. 检查本机桥接和 ~/.grok/hooks/xisland.json。记录备份位置，优先用 X Island 自带的准备功能，保留其他个人和项目 hooks。
+3. 检查 14 个观察事件使用 --agent grok_terminal 和原生名称。不要复制 Cursor 配置或重复注册继承的命令。
+4. 需要原生信任时由我确认。经我同意后发一条只读测试任务，核对会话、工具和最终结束，检查是否重复。
+5. 报告配置、原生授权、收到的最新活动和待验部分。没有活动就保留现场，不能据文件存在宣布已接入。
+~~~
+
 ## Cursor
 
 [查看 Cursor 的完整接入指南](cursor-setup.md)
@@ -154,7 +167,7 @@
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- Cursor 的目标配置是 $HOME/.cursor/hooks.json，命令使用 --agent cursor。
+- Cursor 和沿用 Cursor 注册标识的 Grok Build 智能体窗口使用 $HOME/.cursor/hooks.json，命令使用 --agent cursor。独立 grok 终端另按专用指南操作。保留用户对短时回复的选择。
 - Cursor 的 shell / MCP 权限 hook 只消费 deny 和 ask；岛上只提供「拒绝」和「交回 Cursor 确认」，不能伪造批准。
 
 执行：
@@ -487,14 +500,14 @@
 
 [查看 GitHub Copilot CLI 的独立接入指南](copilot-cli-setup.md)
 
-适用：GitHub Copilot CLI 原生 JSON hooks；与 VS Code Copilot Local 是两套协议。
+新版 VS Code Copilot 和独立 CLI 共用一份个人 hooks。旧 Local 单独处理。
 
 ```text
 你是我的 macOS 配置助手。请在本机为 X Island 配置「GitHub Copilot CLI」接入。
 
 已知：
 - X Island 已安装，桥接是 $HOME/.xisland/bin/di-bridge。
-- 目标配置文件是 $HOME/.copilot/hooks/xisland.json；如果设置了 COPILOT_HOME，使用 $COPILOT_HOME/hooks/xisland.json。
+- 两端共用 $HOME/.copilot/hooks/xisland.json。显式设置 COPILOT_HOME 时只使用一致的绝对路径，不能对错误目录静默回退。先区分 VS Code 新会话和旧 Local。
 - 命令使用 --agent copilot_cli；不要与 VS Code 的 vscode_local hooks 混在一起。
 
 执行：

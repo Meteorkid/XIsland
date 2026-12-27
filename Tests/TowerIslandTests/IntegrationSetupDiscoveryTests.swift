@@ -178,6 +178,119 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
         }
     }
 
+    func testBundledCopilotNeedsAGenuineManifestAndDoesNotInstallLegacyHooks() throws {
+        let home = try temporaryHome()
+        let stable = home.appendingPathComponent("Visual Studio Code.app")
+        let insiders = home.appendingPathComponent("Visual Studio Code - Insiders.app")
+        let manifest = insiders.appendingPathComponent("Contents/Resources/app/extensions/copilot/package.json")
+        try FileManager.default.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var scan = environment(home: home, applications: [
+            "com.microsoft.VSCode": stable, "com.microsoft.VSCodeInsiders": insiders
+        ], extensions: nil)
+        XCTAssertFalse(try find(.copilot, in: scan).installed)
+        try Data(#"{"publisher":"other","name":"copilot-chat"}"#.utf8).write(to: manifest)
+        XCTAssertFalse(try find(.copilot, in: scan).installed)
+        try Data(#"{"publisher":"GitHub","name":"copilot-chat"}"#.utf8).write(to: manifest)
+        let bundled = try find(.copilot, in: scan)
+        XCTAssertTrue(bundled.installed)
+        XCTAssertEqual(bundled.appURL, insiders)
+        XCTAssertFalse(bundled.canAutoConfigure)
+        XCTAssertFalse(bundled.configured)
+        XCTAssertFalse(IntegrationSetupDiscovery.automaticAgents(in: [bundled]).contains(.copilot))
+        scan.hasCopilotConfiguration = { $0 == [.insiders] }
+        XCTAssertTrue(try find(.copilot, in: scan).configured)
+        let modern = try find(.copilotCli, in: scan)
+        XCTAssertTrue(modern.installed)
+        XCTAssertTrue(modern.canAutoConfigure)
+        XCTAssertEqual(modern.appURL, insiders)
+        XCTAssertFalse(modern.configured)
+    }
+
+    func testVSCodeLauncherAloneDoesNotProveACopilotCLIInstallation() throws {
+        let home = try temporaryHome()
+        let shim = home.appendingPathComponent("Code.app/Contents/Resources/app/bin/copilot-shim/copilot")
+        let alias = home.appendingPathComponent(".local/bin/copilot")
+        for file in [shim, alias] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        try Data().write(to: shim)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: shim)
+        let alone = environment(home: home, path: shim.deletingLastPathComponent().path, executablePaths: [shim.path, alias.path])
+        XCTAssertFalse(try find(.copilotCli, in: alone).installed)
+        let other = environment(home: home, path: shim.deletingLastPathComponent().path + ":/fixture/bin",
+                                executablePaths: [shim.path, alias.path, "/fixture/bin/copilot"])
+        XCTAssertTrue(try find(.copilotCli, in: other).installed)
+    }
+
+    func testCopilotSharedRuntimeHasOneRegistrationWhenCLIAndBuiltInExtensionCoexist() throws {
+        let home = try temporaryHome()
+        let host = home.appendingPathComponent("VSCode.app")
+        let manifest = host.appendingPathComponent("Contents/Resources/app/extensions/copilot/package.json")
+        try FileManager.default.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"name":"copilot-chat","publisher":"GitHub"}"#.utf8).write(to: manifest)
+        var scan = environment(home: home, applications: ["com.microsoft.VSCode":host],
+            executablePaths: ["/fixture/bin/copilot"], extensions: nil, configured: { $0 == .copilotCli })
+        let snapshot = IntegrationSetupDiscovery.scan(environment: scan)
+        XCTAssertEqual(snapshot.filter { $0.installed && $0.canAutoConfigure }.map(\.agent), [.copilotCli])
+        let standard = try find(.copilotCli, in: scan)
+        scan.configDirectories["COPILOT_HOME"] = "/tmp/profile-a"
+        XCTAssertNotEqual(try find(.copilotCli, in: scan).fingerprint, standard.fingerprint)
+        scan.configDirectories["COPILOT_HOME"] = "relative"
+        XCTAssertFalse(try find(.copilotCli, in: scan).canAutoConfigure)
+        XCTAssertFalse(try find(.copilotCli, in: scan).configured)
+    }
+
+    func testChangingVSCodeEditionRequiresFreshCopilotActivity() throws {
+        let home = try temporaryHome()
+        let stable = home.appendingPathComponent("stable.app")
+        let insiders = home.appendingPathComponent("insiders.app")
+        let manifest = home.appendingPathComponent(".vscode/extensions/copilot/package.json")
+        try FileManager.default.createDirectory(at: manifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"publisher":"GitHub","name":"copilot-chat"}"#.utf8).write(to: manifest)
+        let scan = environment(home: home, applications: [
+            "com.microsoft.VSCode": stable, "com.microsoft.VSCodeInsiders": insiders
+        ], extensions: nil, configured: { $0 == .copilot })
+        let first = try find(.copilot, in: scan)
+        try FileManager.default.moveItem(at: home.appendingPathComponent(".vscode"),
+                                         to: home.appendingPathComponent(".vscode-insiders"))
+        let second = try find(.copilot, in: scan)
+        XCTAssertEqual(first.appURL, stable)
+        XCTAssertEqual(second.appURL, insiders)
+        XCTAssertNotEqual(first.fingerprint, second.fingerprint)
+    }
+
+    func testCursorCLIIsDiscoveredWithoutAnEditorAndDoesNotClaimAnUnrelatedAgent() throws {
+        let cli = try find(.cursor, in: environment(executablePaths: ["/fixture/bin/cursor-agent"]))
+        XCTAssertTrue(cli.installed)
+        XCTAssertTrue(cli.canAutoConfigure)
+        XCTAssertNil(cli.appURL)
+        let plain = environment(executablePaths: ["/fixture/bin/agent", "/fixture/bin/cursor"])
+        XCTAssertFalse(try find(.cursor, in: plain).installed)
+
+        let app = URL(fileURLWithPath: "/Applications/Grok Build.app")
+        let both = try find(.cursor, in: environment(
+            applications: ["com.todesktop.230313mzl4w4u92": app],
+            executablePaths: ["/fixture/bin/cursor-agent"], configured: { $0 == .cursor }))
+        XCTAssertTrue(both.configured)
+        XCTAssertEqual(both.appURL, app)
+    }
+
+    func testCursorAgentAliasRequiresASpecificExecutableTarget() throws {
+        let home = try temporaryHome()
+        let alias = home.appendingPathComponent(".local/bin/agent")
+        let cli = home.appendingPathComponent("versions/v1/cursor-agent")
+        try FileManager.default.createDirectory(at: alias.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: cli)
+        let aliasOnly = environment(home: home, executablePaths: [alias.path])
+        XCTAssertTrue(try find(.cursor, in: aliasOnly).installed)
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: home.appendingPathComponent("unrelated"))
+        XCTAssertFalse(try find(.cursor, in: aliasOnly).installed)
+    }
+
     func testKiloExtensionAndCLIShareThePluginRoute() throws {
         let app = URL(fileURLWithPath: "/Applications/Visual Studio Code.app")
         let extensionEntry = try find(.kiloCode, in: environment(
@@ -266,7 +379,7 @@ final class IntegrationSetupDiscoveryTests: XCTestCase {
     private func environment(home: URL = URL(fileURLWithPath: "/fixture/home"), path: String = "/fixture/bin",
                              applications: [String: URL] = [:], namedApplications: [String: URL] = [:],
                              executablePaths: Set<String> = [],
-                             extensions: Set<String> = [], configured: @escaping @Sendable (AgentType) -> Bool = { _ in false }) -> IntegrationSetupDiscovery.Environment {
+                             extensions: Set<String>? = [], configured: @escaping @Sendable (AgentType) -> Bool = { _ in false }) -> IntegrationSetupDiscovery.Environment {
         .init(homeDirectory: home, path: path, applicationURL: { applications[$0] },
               applicationNamedURL: { namedApplications[$0] },
               isExecutable: { executablePaths.contains($0.path) }, extensionIDs: extensions, hasConfiguration: configured)

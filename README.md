@@ -45,7 +45,7 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 - **Plan review** — Review and approve agent plans inline
 - **Smart notifications** — 8-bit sound effects for session events (configurable per event)
 - **Multi-session support** — Multiple conversations per agent, each tracked independently
-- **[Quick replies](docs/compatibility/quick-reply.md)** — Follow up from a completion alert or session card. Codex, Claude Code and OpenCode can send to a verified session. Other clients offer copy and open when an exact chat link is available, or copy only.
+- **[Quick replies](docs/compatibility/quick-reply.md)** — Follow up from a completion alert or session card. Codex, Claude Code and OpenCode support verified sessions. This unreleased build adds WorkBuddy and an opt-in Cursor reply window. Without a receipt, the draft stays available.
 - **Window jumping** — Click a session to focus its exact terminal tab, IDE window, or chat. Terminal tabs are exact for iTerm2/Terminal/WezTerm/Kitty when the session reports an ID, for Ghostty by TTY when its AppleScript exposes it (otherwise a unique CWD), and for tmux by switching the client to the pane’s session/window, selecting the pane, then the outer tab. Warp uses its local pane database plus `Cmd+1…9`; it refuses ambiguous panes, multiple windows, or a tab without a dedicated shortcut rather than guessing. Claude Desktop Code/Cowork uses its local `local_*` session index and `claude://` link; Claude Code VS Code uses the official session link only for completed sessions (upstream does not yet focus an already-open busy tab), and VS Code integrated terminals use the 1.1.0+ companion extension to reveal the exact TTY. Other IDE windows use project-level routing, then a strict unique AX row/tab match; duplicate titles fail closed.
 - **Horizontal dragging** — Drag the island left/right along the top edge
 - **Session titles** — Shows first user prompt as title, workspace folder as subtitle
@@ -68,15 +68,16 @@ X Island sits at the top of your screen as a compact pill. When your AI agents a
 
 **AI integration targets:**
 
-The [31-client capability matrix](docs/compatibility/client-capabilities.md) links each integration to its source, tests, and remaining checks. The list below also includes retired routes and GLM as a model source. Configuration, consent, and observed activity are tracked separately. See the [2.5.2 release notes](docs/releases/2.5.2.md) for changes since the [2.4.1 validation report](docs/compatibility/validation-2026-12-13.md).
+The [capability matrix for 32 client routes](docs/compatibility/client-capabilities.md) covers the working source. Grok Terminal UI, shared Copilot support and the additional reply paths are unreleased. See the [offline checks](docs/compatibility/offline-acceptance-2026-12-26.md) and [2.5.2 release notes](docs/releases/2.5.2.md). The table also includes retired routes and GLM as a model source.
 
 | Agent | Target integration route | Current status |
 |---|---|---|
-| Claude Code | User settings hooks | CLI 2.1.334 emitted session start and end in this run. Earlier 2.1.234 tests covered a read and a denial with a local mock model |
-| [Codex CLI / desktop core](docs/compatibility/codex-setup.md) | Native hooks.json | CLI activity verified previously. CLI 0.177.3 discovered 12 commands in this run. Isolated approval round trips passed. Native approval remains unverified |
+| Claude Code | User settings hooks | CLI 2.1.334 read a fixture, accepted a one-time approval and a denial with a reason, and resumed one of two sessions using fixed local responses |
+| [Codex CLI / desktop core](docs/compatibility/codex-setup.md) | Native hooks.json | Both discovered 12 commands and resumed the correct local test thread. Approval round trips used fixtures. Native approval remains unverified |
 | Gemini CLI (enterprise / paid API key) | Native settings hooks; ACP planned | Individual plans ended 2026-06-18; enterprise and paid-key contracts passed, client verification pending |
 | Antigravity (App / CLI / IDE) | Named global hooks in `~/.gemini/config/hooks.json` | Five official events contract-tested; PreToolUse returns neutral allow only; real-client loading pending |
-| Cursor | Native hooks | An earlier CLI delivered project-level Ask activity. Shell and MCP offer denial or handoff. Desktop and newer CLI versions need separate checks |
+| [Cursor / Grok Build Agents Window](docs/compatibility/cursor-setup.md) | Native hooks | Standalone CLI detection. The opt-in reply window has protocol tests only |
+| [Grok Terminal UI](docs/compatibility/grok-terminal-setup.md) | Separate terminal hooks | 14 events replayed. Native client checks pending |
 | TRAE CN / International | Hooks per IDE edition ([setup guide](docs/integrations/trae-hooks.md)) | Project tool calls verified in CN 3.4.28. Version 2.4.0 prepares international profiles. Native verification pending. Solo requires separate checks. |
 | [Muse for Mac](docs/compatibility/muse-setup.md) | Optional local task reports | Experimental in 2.4.3. Muse 16.1 detected and file monitor tested in isolation. Native report delivery still needs verification. Approve in Muse |
 | Doubao Work | STDIO custom connector → MCP activity reporting ([guide](docs/compatibility/doubao-work-setup.md)) | Observation only; no native hooks, no approvals; real-client loading pending |
@@ -84,15 +85,15 @@ The [31-client capability matrix](docs/compatibility/client-capabilities.md) lin
 | Factory Droid | Native hooks.json or settings fallback | Contract tests passed; real client verification pending |
 | [Qoder CLI / Qoder CN CLI](docs/compatibility/qoder-setup.md) | Per-edition settings hooks | Version 2.4.0 recognizes qodercn and its custom directory. Real clients pending. |
 | [Hermes Agent](docs/compatibility/hermes-setup.md) | Export a local observer plugin | Enable it in Hermes. Approvals and questions stay there. Available in 2.4.0. Native loading pending. |
-| VS Code Copilot | Local-specific hooks; Agent Host separately | Local contracts passed; clients and other harnesses pending |
+| [VS Code Copilot Local](docs/compatibility/vscode-copilot-setup.md) | Legacy Local hooks | Separate checks for Stable and Insiders. A bundled extension alone does not register legacy hooks |
 | CodeBuddy Code | CLI native settings hooks | Ten observation events under contract tests. IDE verification pending |
-| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | Manually imported observer plugin | Real task and restart checks on 5.12.2. No fresh 5.12.3 desktop acceptance |
+| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | Observer plugin | The 5.13.2 bundled CLI loaded the plugin, read a fixture and resumed the original conversation. Desktop tab sync remains unverified |
 | Qwen Code | Native settings hooks | CLI 0.29.6 read a fixture file using a local model stub. Tool events matched. Permissions and compaction still need client testing |
 | Kimi Code CLI | Separate TOML hooks for Node and Python | Node 2.1.1 was tested with a local mock model. Permission decisions stay in the client |
 | DeepSeek-TUI／Codewhale | Codewhale 0.10.0 hooks; legacy releases separately | Pinned contracts passed; client and interactions pending |
 | Kiro CLI / IDE | Explicit Kiro CLI 2.31.0 V3 observer export | Contracts passed; native client and IDE acceptance pending |
 | Amp | Plugin API | Contract tests passed; real client verification pending |
-| Pi | TypeScript extensions | CLI 1.3.0 loaded the current extension, read a fixture file, and delivered eight events with a local model stub |
+| [Pi](docs/compatibility/pi-setup.md) | TypeScript extension | CLI 1.3.0 and bundled 0.58.0 read a fixture with fixed local responses |
 | GLM models | Metadata via Claude Code, OpenCode, Cline and Pi | Model display, filtering and history contracts passed; provider acceptance pending |
 | Aider | Explicit xisland-aider launcher and native notifications | Offline/PTY contracts passed; real client and full interactions pending |
 | Windsurf (retired) | Former Cascade hooks | Renamed to Devin Desktop on 2026-06-02; sessions kept, use Devin Desktop for new setups |
@@ -102,7 +103,7 @@ The [31-client capability matrix](docs/compatibility/client-capabilities.md) lin
 | Cody (EOL 2027-01-31) | Explicit jsonrpc-stdio Agent observation | Enterprise-only until EOL; Amp is a separate company |
 | Cline VS Code／SDK CLI | VS Code event files; SDK plugins separately | Extension contracts passed; standalone CLI/SDK and clients pending |
 | Continue (retired) | Former time-limited cn serve observation | Acquired by Cursor in 2026-06; use Cursor, sessions kept |
-| GitHub Copilot CLI | Native JSON hooks | CLI contract tests passed; real clients and other surfaces pending |
+| [GitHub Copilot (VS Code / CLI)](docs/compatibility/copilot-cli-setup.md) | Shared personal hooks | Bundled extension detection and duplicate delivery tests passed. Signed-in sessions pending |
 | Roo Code (retired) | Former pinned 3.54.0 task API companion | Shut down 2026-05-15; use Cline or Kilo Code |
 | Kilo Code CLI / VS Code | Native global plugin on the OpenCode core | Plugin source and adapter contracts passed; real CLI/extension load, permission status and full interaction pending |
 | PearAI Agent／Continue fork | Experimental Roo-fork observer companion | Off by default; contracts passed, shipped host and other variants pending |

@@ -128,6 +128,13 @@ struct NativeHookProfile {
                     Binding(event: "PreCompact", bridgeHook: "compact", timeout: 5),
                 ]
             )
+        case .grokTerminal:
+            let events = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+                          "PostToolUseFailure", "PermissionDenied", "Stop", "StopFailure", "Notification",
+                          "SubagentStart", "SubagentStop", "PreCompact", "PostCompact"]
+            return NativeHookProfile(agent: agent, relativeConfigPath: ".grok/hooks/xisland.json",
+                hooksAreAtRoot: false, timeoutUnit: .seconds,
+                bindings: events.map { Binding(event: $0, bridgeHook: $0, timeout: $0 == "SessionEnd" ? 1 : 5) })
         case .geminiCli, .tabnine:
             return NativeHookProfile(
                 agent: agent,

@@ -63,7 +63,7 @@ enum SoundEvent: String, CaseIterable, Identifiable {
 // MARK: - 音频引擎
 
 @Observable
-final class AudioEngine {
+final class AudioEngine: Observable {
 
     // MARK: 静音状态
 

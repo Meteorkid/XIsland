@@ -50,6 +50,13 @@ extension AgentType {
             isDesktopApp: true, sendsSessionEnd: false,
             aliases: ["antigravity", "antigravity-cli", "antigravity cli", "agy"]
         ),
+        .grokTerminal: AgentMeta(
+            displayName: "Grok Terminal UI", shortName: "Grok",
+            color: Color(red: 0.20, green: 0.76, blue: 0.72),
+            iconSymbol: "terminal", bundleIds: [], processNames: ["grok"],
+            isDesktopApp: false, sendsSessionEnd: true,
+            aliases: ["grok terminal", "grok-cli", "grok tui"]
+        ),
         .cursor: AgentMeta(
             displayName: "Cursor", shortName: "Cursor",
             color: Color(red: 0.6, green: 0.4, blue: 0.9),
@@ -118,7 +125,7 @@ extension AgentType {
             aliases: ["qoder", "qodercli", "qodercn", "qoder cn", "qoder-cn", "lingma", "通义灵码"]
         ),
         .copilot: AgentMeta(
-            displayName: "Copilot", shortName: "Copilot",
+            displayName: "Copilot Local", shortName: "Copilot",
             color: Color(red: 0.4, green: 0.7, blue: 0.9),
             iconSymbol: "airplane",
             bundleIds: ["com.microsoft.VSCode"], processNames: ["Code"],
@@ -291,7 +298,7 @@ extension AgentType {
             aliases: []
         ),
         .copilotCli: AgentMeta(
-            displayName: "Copilot CLI", shortName: "Copilot",
+            displayName: "Copilot (VS Code / CLI)", shortName: "Copilot",
             color: Color(red: 0.3, green: 0.7, blue: 0.9),
             iconSymbol: "terminal.fill",
             bundleIds: [], processNames: ["copilot"],

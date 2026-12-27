@@ -4,7 +4,7 @@ import Foundation
 /// 将同品牌、不同配置目录的回执隔开。只传非默认目录的摘要，不把用户目录路径写入消息。
 public struct ClientHookScope: Sendable {
     public static let variables = ["codex": "CODEX_HOME", "claude_code": "CLAUDE_CONFIG_DIR",
-                                   "pi": "PI_CODING_AGENT_DIR"]
+                                   "pi": "PI_CODING_AGENT_DIR", "copilot_cli": "COPILOT_HOME"]
     public let directory: URL
     public let identifier: String?
     public let mcpFile: URL?
@@ -17,6 +17,7 @@ public struct ClientHookScope: Sendable {
         case "codex": relative = ".codex"
         case "claude_code": relative = ".claude"
         case "pi": relative = ".pi/agent"
+        case "copilot_cli": relative = ".copilot"
         default: return nil
         }
         let standard = Self.normalizedDirectory(home.appendingPathComponent(relative, isDirectory: true))

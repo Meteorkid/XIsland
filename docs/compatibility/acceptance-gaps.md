@@ -1,6 +1,28 @@
 # 接入验收与剩余工作
 
-更新日期 2026-12-15。以 [31 款客户端能力矩阵](client-capabilities.md) 为准。GLM 按模型来源单列，Windsurf、Continue、Roo Code 和 Amazon Q 只保留历史入口。[验证记录](validation-2026-12-13.md)区分本轮真机、编译桥接、模拟宿主和历史报告。
+更新日期 2026-12-26。以 [32 个客户端入口能力矩阵](client-capabilities.md) 为准。GLM 按模型来源单列，Windsurf、Continue、Roo Code 和 Amazon Q 只保留历史入口。[验证记录](validation-2026-12-13.md)区分本轮真机、编译桥接、模拟宿主和历史报告。
+
+## 2026-12-26 基于 2.5.2 的未发布修复
+
+| 范围 | 此次核对 | 仍需真实客户端验收 |
+| --- | --- | --- |
+| Codex | 独立 CLI 和随包核心各发现 12 条命令。真实线程读取测试图并续聊原会话，审批用本机桥接回放。 | 用户确认信任后的实际投递、审批消费与桌面同步 |
+| Claude Code | 2.1.334 用真实 hooks 读取测试文件，单次允许、带理由拒绝、撤销备用确认、原会话续聊和完成提醒均通过。 | 线上模型、计划和问答 |
+| Cursor / Grok Build 智能体窗口 | 独立 CLI、符号链接和窗口版识别，短时续聊通过真实桥接与模拟宿主往返。 | 两种客户端的实际加载、原生提交回执和审批 |
+| Grok Terminal UI | 个人目录合并、回退与 14 个观察事件通过，结束事件能关闭主会话。 | 终端加载、真实回合、继承去重 |
+| Copilot | 新版 VS Code 与 CLI 共用个人 hooks，重复投递合并。旧 Local 仅为对应宿主保留。 | 登录后的真实客户端活动，远程模式 |
+| WorkBuddy 和豆包工作 | WorkBuddy 随包 CLI 实测载入导出插件、工具结果、提醒次数和续聊。豆包只握手不再显示任务已接通。 | 日常桌面端导入、重启及实际标签同步 |
+| Pi、Qwen、Gemini 与 Kimi | Pi 随包 0.58.0 实读通过。其余按契约与历史证据单列。 | 当前机器缺少可运行的后三款 CLI，需要可用版本再验证 |
+
+启用审批地图 MCP 的客户端分别核对任务事件与握手。检查结果涵盖两个通道的到达顺序、首扫及重启、配置变化、取消核验和撤销后重新授权。界面渲染使用测试行。详细范围见[离线验收记录](offline-acceptance-2026-12-26.md)。
+
+复核时在独立工作目录使用新的 Swift scratch 路径，按锁文件为 Sources/XIslandVSCode 安装测试依赖并运行 npm test。运行 swift test 后，用下方命令确认矩阵中的每个测试类实际执行过通过用例。仅在独立测试目录执行，避开日常客户端的 HOME、配置和接收服务。
+
+~~~bash
+python3 -B Scripts/check-client-capabilities.py --swift-log "$LOG"
+python3 -B Scripts/test-vscode-transport.py --bridge-path "$SCRATCH/debug/DIBridge"
+python3 -B Scripts/test-workbuddy-plugin.py --binary "$SCRATCH/debug/DIBridge"
+~~~
 
 ## 2.4.3 快捷回复与 Muse 桌面版
 

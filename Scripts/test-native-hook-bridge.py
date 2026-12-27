@@ -20,6 +20,7 @@ def invoke(binary: Path, agent: str, hook: str, payload: dict[str, Any] | None, 
            decision: bool | None = None, connect: bool = True,
            environment: dict[str, str] | None = None,
             adapter: str | None = None, answer: str | None = None,
+            cursor_followup: str | None = None,
             permission_reply: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str, int]:
     with tempfile.TemporaryDirectory(prefix="xi-hook-", dir="/tmp") as directory:
         captured: list[dict[str, Any]] = []
@@ -40,7 +41,16 @@ def invoke(binary: Path, agent: str, hook: str, payload: dict[str, Any] | None, 
                         with stream:
                             message = json.loads(stream.readline(16 * 1024 * 1024))
                         captured.append(message)
-                        if decision is not None or permission_reply is not None:
+                        if cursor_followup is not None and message.get("quickReply"):
+                            route = message["quickReply"]
+                            assert route["kind"] == "offer"
+                            packet = {"type": "status_update", "sessionId": message["sessionId"],
+                                      "timestamp": "2026-09-18T00:00:00Z",
+                                      "quickReply": {**route, "kind": "submit", "text": cursor_followup}}
+                            if cursor_followup == "mismatched":
+                                packet["quickReply"]["requestID"] = "00000000-0000-0000-0000-000000000000"
+                            connection.sendall(json.dumps(packet).encode() + b"\n")
+                        elif decision is not None or permission_reply is not None:
                             response = {"type": "permission_response", "sessionId": message["sessionId"],
                                         "timestamp": "2026-09-18T00:00:00Z"}
                             if decision is not None:
@@ -66,6 +76,8 @@ def invoke(binary: Path, agent: str, hook: str, payload: dict[str, Any] | None, 
             arguments = [str(binary), "--agent", agent, "--hook", hook]
             if adapter:
                 arguments += ["--adapter", adapter]
+            if cursor_followup is not None:
+                arguments += ["--cursor-reply", "1"]
             result = subprocess.run(arguments,
                                     input="" if payload is None else json.dumps(payload), text=True, capture_output=True, env=env, timeout=7)
             if worker:
@@ -346,6 +358,49 @@ def verify(binary: Path) -> list[str]:
         assert code == 0 and message and message["type"] == expected_type
         assert message["sessionId"] == "cursor-fixture" and message.get("observedState") == state
         passed.append("cursor:" + event)
+
+    for label, text, loop in [("matched", "复测\nA", 0), ("wrong-nonce", "mismatched", 0),
+                              ("empty", "", 0), ("automatic", "ignore", 1)]:
+        payload = {"conversation_id": "ab52401d-b331-4947-a9a0-147214ddda11",
+                   "generation_id": "b347a908-cf51-4ba7-ae55-c7c2239e478e", "hook_event_name": "stop",
+                   "workspace_roots": ["/tmp/project"], "loop_count": loop, "status": "completed"}
+        message, output, code = invoke(binary, "cursor", "stop", payload, cursor_followup=text)
+        assert code == 0 and message and message["observedState"] == "idle"
+        assert json.loads(output) == ({"followup_message": text} if label == "matched" else {}), label
+        passed.append("cursor:followup:" + label)
+
+    for event in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
+                  "PermissionDenied", "Stop", "StopFailure", "Notification", "SubagentStart", "SubagentStop",
+                  "PreCompact", "PostCompact", "SessionEnd"):
+        payload = {"hookEventName": event, "sessionId": "fixture", "workspaceRoot": "/tmp/project",
+                   "toolName": "Read", "toolInput": {"path": "a.txt"}, "toolCallId": "first-call"}
+        message, output, code = invoke(binary, "grok_terminal", event, payload,
+                                       environment={"GROK_SESSION_ID": "fixture", "GROK_HOOK_EVENT": event})
+        assert code == 0 and not output and message and message["sessionId"] == "grok_terminal-fixture"
+        assert message["nativeEvent"] == event and message["type"] not in ("permission_request", "question", "plan_review")
+        if event == "SessionEnd":
+            assert message.get("observedState") == "completed"
+        if event == "Stop":
+            assert message.get("observedState") == "completionUnconfirmed"
+        passed.append("grok_terminal:" + event)
+
+    for agent in ("cursor", "claude_code"):
+        _, output, code = invoke(binary, agent, "Stop", {"hookEventName": "Stop", "sessionId": "fixture"},
+                                 environment={"GROK_SESSION_ID": "fixture", "GROK_HOOK_EVENT": "Stop"}, connect=False)
+        assert code == 0 and not output
+        passed.append("grok_terminal:imported:" + agent)
+
+    copilot = {"sessionId": "shared", "timestamp": 1798224567891, "cwd": "/tmp/project", "toolName": "Read",
+               "toolArgs": {"path": "note.txt"}, "toolResult": {"resultType": "success"}, "toolCallId": "call-1"}
+    for event in ("preToolUse", "postToolUse"):
+        native = {**copilot, "hookEventName": event}
+        digests = []
+        for delta in (0, 0, 1):
+            message, output, code = invoke(binary, "copilot_cli", event, {**native, "timestamp": native["timestamp"] + delta})
+            assert code == 0 and message and message["toolCallId"] == "call-1" and json.loads(output) == {}
+            digests.append(message["nativeDeliveryID"])
+        assert digests[0] == digests[1] and digests[1] != digests[2]
+        passed.append("copilot_cli:shared:" + event)
 
     for agent in ["codex", "claude_code", "qwen", "qoder"]:
         for event in ["SubagentStart", "SubagentStop"]:

@@ -162,6 +162,8 @@ public struct DIMessage: Codable, Sendable {
     public var timestamp: Date
     /// 原生 hook 名称，用于区分真正的会话开始与同样映射为 sessionStart 的消息提交。
     public var nativeEvent: String?
+    /// 同一原生事件可能被仓库级和个人级配置同时转发。仅用于短时间去重，不充当会话 ID。
+    public var nativeDeliveryID: String?
     /// 原生代理与轮次身份；不等同观察租约的 nativeTaskId。
     public var nativeAgentId: String?
     public var nativeTurnId: String?

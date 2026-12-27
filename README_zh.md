@@ -43,7 +43,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 - **计划审查** — 内联审查和批准 Agent 的执行计划
 - **音效通知** — 8-bit 风格的音效提醒（可按事件类型单独配置）
 - **多会话支持** — 同一 Agent 的多个对话窗口独立追踪
-- **[快捷回复](docs/compatibility/quick-reply.md)** — 在完成提醒或会话卡片里输入下一步。Codex、Claude Code 和 OpenCode 在具备原生会话通道时可直接发送。其他客户端按能力提供复制并打开原会话或仅复制。
+- **[快捷回复](docs/compatibility/quick-reply.md)** — 在完成提醒或会话卡片里输入下一步。Codex、Claude Code 和 OpenCode 可在已核实的原会话中续聊。未发布源码还支持 WorkBuddy，并提供默认关闭的 Cursor 短时回复。没有可靠回执时保留草稿，可复制或打开原会话。
 - **窗口跳转** — 点击会话卡片跳到终端标签页、IDE 窗口或聊天；终端标签在 iTerm2/Terminal/WezTerm/Kitty 且会话带 ID 时精确，Ghostty 在 AppleScript 暴露 TTY 时按 TTY，否则只用唯一 CWD，tmux 先切换 client 到 pane 所在 session/window、选中 pane，再聚焦外层标签页。Warp 读取本地 pane 数据库并用 `Cmd+1…9` 切标签；遇到歧义 pane、多窗口或没有对应快捷键的标签时直接拒绝，不做猜测。Claude Desktop 的 Code/Cowork 用应用自己的 `local_*` 会话索引换 `claude://` 链接；Claude Code VS Code 仅在已完成状态使用官方会话链接（上游尚不能聚焦已打开的忙碌标签），VS Code 集成终端由 1.1.0+ 伴生扩展按精确 TTY 显示。其他 IDE 先打开项目，再按标题做严格的唯一 AX 行/标签匹配；同名多个直接放弃。
 - **水平拖动** — 可沿屏幕顶部左右拖动灵动岛位置
 - **智能标题** — 显示首条用户提问作为标题，工作目录文件夹名作为副标题
@@ -66,15 +66,16 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 
 **AI 软件适配目标：**
 
-[31 款客户端能力矩阵](docs/compatibility/client-capabilities.md)逐项列出官方依据、已实现功能、实测范围与重试方法。下表也保留历史入口和 GLM 模型场景。配置、信任和收到活动分开核对，本版更新及验证范围见 [2.5.2 发行说明](docs/releases/2.5.2.md)，此前的接入测试见 [2.4.1 验证记录](docs/compatibility/validation-2026-12-13.md)。
+当前源码的 [32 个客户端入口](docs/compatibility/client-capabilities.md)分别标明已实现功能、实测范围与重试方法。新增的 Grok 终端、共享 Copilot 和快捷回复改进尚未发布。详见[离线验证记录](docs/compatibility/offline-acceptance-2026-12-26.md)与[2.5.2 发行说明](docs/releases/2.5.2.md)。GLM 按模型来源单列，历史入口保留供查询。
 
 | 软件 | 接入路线 | 当前状态 |
 |---|---|---|
-| Claude Code | 用户级 settings hooks | 本轮 2.1.334 实测会话开始和结束。2.1.234 曾在本地模拟模型下验证读取和岛上拒绝 |
-| [Codex CLI / 桌面核心](docs/compatibility/codex-setup.md) | 原生 hooks.json | CLI 真实活动有历史记录。本轮 0.177.3 已发现 12 条命令，审批回传已跑隔离往返，真实审批待验 |
+| Claude Code | 用户级 settings hooks | CLI 2.1.334 配合本机固定响应完成文件读取、允许、带理由拒绝及双会话续聊 |
+| [Codex CLI / 桌面核心](docs/compatibility/codex-setup.md) | 原生 hooks.json | 两种核心分别发现 12 条命令，固定响应下精确续聊通过。审批往返仅用回放，尚未验证原生授权 |
 | Gemini CLI（企业版/付费 API Key） | 原生 settings hooks；后续 ACP | 个人版已于 2026-06-18 停止服务；企业版与付费 Key 契约通过，待真实客户端联调 |
 | Antigravity（App / CLI / IDE） | `~/.gemini/config/hooks.json` 命名分组全局 hooks | 五类官方事件契约已测；PreToolUse 只回中性 allow；真实客户端加载待验 |
-| Cursor | 原生 hooks | 旧版 CLI 项目级 Ask 活动已实测。Shell 和 MCP 仅提供拒绝和交回，桌面端及新 CLI 另验 |
+| [Cursor / Grok Build 智能体窗口](docs/compatibility/cursor-setup.md) | 原生 hooks | 支持独立 CLI 发现。短时回复默认关闭，协议回放通过，真实客户端回执待验 |
+| [Grok Terminal UI](docs/compatibility/grok-terminal-setup.md) | 独立终端 hooks | 14 类观察事件已回放，实际终端待验 |
 | TRAE CN／国际版 | 按发行版准备 IDE hooks（[配置指南](docs/integrations/trae-hooks.md)） | CN 3.4.28 实测项目工具事件。2.4.0 新增国际版用户配置，待原生验收。Solo 单独核对 |
 | [Muse 桌面版](docs/compatibility/muse-setup.md) | 手动开启本机文件上报 | 2.4.3 实验功能。已识别 16.1，隔离文件上报通过，客户端写回待验。审批留在 Muse |
 | 豆包工作 | STDIO 自定义连接器 → MCP 活动上报（[指南](docs/compatibility/doubao-work-setup.md)） | 仅观察；无原生 hooks、不接管审批；真实客户端加载待验 |
@@ -82,15 +83,15 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 | Factory Droid | 原生 hooks.json 或 settings 回退 | 契约测试通过，待真实客户端联调 |
 | [Qoder CLI／Qoder CN CLI](docs/compatibility/qoder-setup.md) | 按命令区分用户设置 | 2.4.0 新增 qodercn 及自定义目录，待真实客户端联调 |
 | [Hermes Agent](docs/compatibility/hermes-setup.md) | 导出本地观察插件 | 2.4.0 新增。用户在 Hermes 启用，审批与问答留在原客户端。真实加载待验 |
-| VS Code Copilot | Local专用hooks；Agent Host另验 | Local契约测试通过，待实机与其他载体验收 |
+| [VS Code Copilot Local](docs/compatibility/vscode-copilot-setup.md) | 旧 Local 专用 hooks | 正式版与 Insiders 分开核对，仅有内置扩展时不自动写入旧配置 |
 | CodeBuddy Code | CLI 原生 settings hooks | CLI 十类观察事件已测，IDE 另验 |
-| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | 手动导入观察插件 | 5.12.2 已实测任务上报和重启恢复。5.12.3 未重做原生验收 |
+| [WorkBuddy](docs/compatibility/workbuddy-setup.md) | 手动导入观察插件 | 5.13.2 随包 CLI 实测插件加载、文件读取、按会话提醒和续聊，桌面标签同步待验 |
 | Qwen Code | 原生 settings hooks | 0.29.6 在本地固定响应下实际读取文件，前后事件匹配。审批和压缩待实测 |
 | Kimi Code CLI | Node 和 Python 独立 TOML hooks | Node 2.1.1 曾配合本地模拟模型验收，审批决定留在客户端 |
 | DeepSeek-TUI／Codewhale | Codewhale 0.10.0原生hooks；旧版另验 | 固定版契约测试通过，实机/交互仍待验收 |
 | Kiro CLI／IDE | CLI 2.31.0 V3 独立观察配置导出 | 基础契约通过；真实客户端、IDE及其他版本待验 |
 | Amp | 专用Plugin API | 契约测试通过，待真实客户端联调 |
-| Pi | TypeScript 扩展 | 1.3.0 加载当前扩展并真实读取临时文件，八类事件已核对。模型回复使用本地夹具 |
+| [Pi](docs/compatibility/pi-setup.md) | TypeScript 扩展 | 已用本地固定响应核对 1.3.0 与随包 0.58.0 的真实文件读取 |
 | GLM 模型 | Claude Code、OpenCode、Cline、Pi 模型元数据 | 显示、筛选和历史契约通过；真实服务商待验 |
 | Aider | 显式xisland-aider进程包装器＋原生通知 | 离线/PTY契约通过，实机及完整交互待验收 |
 | Windsurf（已停用） | 原 Cascade hooks | 2026-06-02 更名 Devin Desktop；旧会话保留，新接入请用 Devin Desktop |
@@ -100,7 +101,7 @@ X Island 以一个紧凑的药丸形状悬浮在屏幕顶部。当 AI Agent 工�
 | Cody（2027-01-31 停止支持） | 显式 jsonrpc-stdio Agent 观察 | 仅企业版可继续注册；Amp 已独立，不共享通道 |
 | Cline VS Code／SDK CLI | VS Code事件文件；SDK插件另验 | 扩展契约测试通过，独立CLI/SDK及实机待验收 |
 | Continue（已停用） | 原限时 cn serve 状态观察 | 2026-06 被 Cursor 收购；改接 Cursor，旧会话保留 |
-| GitHub Copilot CLI | 原生JSON hooks | CLI契约测试通过，待实机及其他形态适配 |
+| [GitHub Copilot（VS Code / CLI）](docs/compatibility/copilot-cli-setup.md) | 共享个人 hooks | 检测内置扩展和独立 CLI，合并重复投递。账号任务待验 |
 | Roo Code（已停运） | 原固定 3.54.0 任务 API 扩展 | 2026-05-15 停运；改接 Cline 或 Kilo Code |
 | Kilo Code CLI／VS Code | OpenCode 内核上的原生全局插件 | 插件源码与适配器契约通过；真实 CLI/扩展加载、权限状态及完整交互待验 |
 | PearAI Agent／Continue fork | Roo fork实验性观察扩展 | 默认关闭；契约通过，实际发行包与其他形态待验收 |

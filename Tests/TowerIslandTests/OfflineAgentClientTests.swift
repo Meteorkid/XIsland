@@ -75,6 +75,7 @@ final class OfflineAgentClientTests: XCTestCase {
             "HOME": runtime, "CFFIXED_USER_HOME": runtime, "TMPDIR": runtime,
             "X_ISLAND_TEST_MODE": "1", "X_ISLAND_TEST_RUNTIME_DIR": runtime, "DI_BRIDGE_DEBUG_LOG": "1",
             "PI_CODING_AGENT_DIR": runtime + "/Pi Profile", "PI_OFFLINE": "1", "PI_TELEMETRY": "0",
+            "X_ISLAND_TEST_PI_RPC": env["X_ISLAND_TEST_PI_RPC"] == "1" ? "1" : "0",
             "PATH": "/usr/bin:/bin", "NO_COLOR": "1", "TERM": "dumb",
             "XDG_CONFIG_HOME": runtime + "/xdg-config", "XDG_CACHE_HOME": runtime + "/xdg-cache",
             "XDG_DATA_HOME": runtime + "/xdg-data", "XDG_STATE_HOME": runtime + "/xdg-state",

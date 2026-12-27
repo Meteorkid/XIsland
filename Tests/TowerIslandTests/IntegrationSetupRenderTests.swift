@@ -51,6 +51,23 @@ final class IntegrationSetupRenderTests: XCTestCase {
             let connected = IntegrationSetupRow(agent: .claudeCode, phase: .connected,
                 detail: chinese ? "已收到当前配置的活动，接入已完成。" : "Activity received from the current configuration. Connection complete.",
                 canConfigure: true, lastSeen: Date(timeIntervalSince1970: 1_792_180_800))
+            let sample = Date(timeIntervalSince1970: 1_792_180_800)
+            let both = IntegrationChannels(task: sample, map: sample)
+            let mapOnly = IntegrationChannels(task: nil, map: sample)
+            let taskOnly = IntegrationChannels(task: sample, map: nil)
+            let partial = [
+                IntegrationSetupRow(agent: .codex, phase: .connected, detail: mapOnly.detail(language: language),
+                    canConfigure: true, lastSeen: sample, channels: mapOnly),
+                IntegrationSetupRow(agent: .cursor, phase: .waitingForActivity, detail: taskOnly.detail(language: language),
+                    canConfigure: true, lastSeen: nil, channels: taskOnly, displayNameOverride: "Grok Build (Cursor)")
+            ]
+            for (suffix, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+                try render(partial, language: language, scheme: scheme,
+                           to: output.appendingPathComponent("\(language)-channels-\(suffix).png"))
+                try render([IntegrationSetupRow(agent: .codex, phase: .connected, detail: both.detail(language: language),
+                    canConfigure: true, lastSeen: sample, channels: both)], language: language, scheme: scheme,
+                           to: output.appendingPathComponent("\(language)-channels-ready-\(suffix).png"))
+            }
             let manual = IntegrationSetupRow(agent: .zed, phase: .needsSetup,
                 detail: chinese ? "按说明连接外部 ACP Agent。可显示活动，权限仍在编辑器中处理。" : "Follow the guide to connect an external ACP agent. Activity is shown here; permissions stay in the editor.",
                 canConfigure: false, lastSeen: nil)
@@ -115,6 +132,19 @@ final class IntegrationSetupRenderTests: XCTestCase {
                        to: output.appendingPathComponent("\(language)-waiting.png"))
             try render([connected], language: language, scheme: .light,
                        to: output.appendingPathComponent("\(language)-connected.png"))
+            let health = IntegrationHealthView(scan: { [] }, openGuide: { _ in XCTFail() }, locate: { _ in XCTFail() }, preview: [
+                .init(agent: .workBuddy, title: "WorkBuddy", issue: .plugin(
+                    enabled: 2, stale: 11, redirected: 11, variant: "xisland-workbuddy-active")),
+                .init(agent: .trae, title: "TRAE Global", issue: .preview(before: 10, after: 6, retained: 2)),
+                .init(agent: .codex, title: "Codex · Hooks", issue: .awaitingAuthorization),
+                .init(agent: .claudeCode, title: "Claude Code", issue: .verified(12)),
+                .init(agent: .grokTerminal, title: "Grok Terminal UI", issue: .verified(14)),
+            ])
+            for scheme in [ColorScheme.light, .dark] {
+                try snapshot(health.background(Color(nsColor: .windowBackgroundColor))
+                                    .environment(\.colorScheme, scheme), scheme: scheme, size: NSSize(width: 580, height: 496),
+                             to: output.appendingPathComponent("\(language)-health-\(scheme).png"))
+            }
             try render([disabled], language: language, scheme: .light,
                        to: output.appendingPathComponent("\(language)-disabled.png"))
         }
@@ -130,7 +160,7 @@ final class IntegrationSetupRenderTests: XCTestCase {
             onLater: { XCTFail("渲染不应写入提醒状态") },
             onPrepareFiles: { _ in XCTFail("渲染不应生成真实接入文件或打开 Finder") },
             onPrepareAll: { XCTFail("渲染不应批量配置真实软件") },
-            clientLaunchFailure: failure)
+            clientLaunchFailure: failure, onInspect: { [] })
             .environment(\.locale, Locale(identifier: language))
             .preferredColorScheme(scheme)
             .defaultAppStorage(AppPreferences.defaults)

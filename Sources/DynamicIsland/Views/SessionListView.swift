@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// 收起后会复位的局部状态，不能作为下次展开的高度依据。
+struct TemporarySessionLayoutKey: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct SessionListView: View {
     @Environment(SessionManager.self) private var manager
     @Environment(ThemeManager.self) private var themeManager
@@ -37,6 +46,7 @@ struct SessionListView: View {
             // 过滤栏
             if showFilterBar {
                 SessionFilterBar()
+                    .preference(key: TemporarySessionLayoutKey.self, value: true)
                     .padding(.bottom, 6)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -64,13 +74,13 @@ struct SessionListView: View {
                         .padding(.vertical, 28)
                     }
 
-                    // 待处理任务置顶区域
-                    ForEach(Array(manager.pendingInteractionSessions.enumerated()), id: \.element.id) { _, session in
+                    // 待处理任务置顶。按实例区分同 ID 的重建会话，防止切换分组后复用旧卡片。
+                    ForEach(manager.pendingInteractionSessions, id: \.replyIdentity) { session in
                         PendingTaskCardView(session: session)
                     }
 
                     if manager.grouping == .none {
-                        ForEach(Array(Self.regularSessions(in: manager.filteredSessions).enumerated()), id: \.element.id) { _, session in
+                        ForEach(Self.regularSessions(in: manager.filteredSessions), id: \.replyIdentity) { session in
                             SessionCardView(session: session, onJump: onJump)
                         }
                     } else {
@@ -85,7 +95,7 @@ struct SessionListView: View {
                                         .padding(.horizontal, 14)
                                         .padding(.top, 8)
                                 ) {
-                                    ForEach(sessions, id: \.id) { session in
+                                    ForEach(sessions, id: \.replyIdentity) { session in
                                         SessionCardView(session: session, onJump: onJump)
                                     }
                                 }
@@ -169,6 +179,7 @@ struct SessionCardView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 0) {
                     cardHeader
+                        .preference(key: TemporarySessionLayoutKey.self, value: recapExpanded || childrenExpanded)
                         .padding(.horizontal, 14)
                         .padding(.top, 12)
                         .padding(.bottom, 6)
