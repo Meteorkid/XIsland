@@ -137,6 +137,53 @@ for tool in di-bridge xisland-update-verify; do
     codesign --force --sign "$CODE_SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/$tool"
 done
 
+# 构建并内嵌手机查看端（Mac Host + 纯净信令 + 纯净 PWA），使「设置 → 手机查看端（扫码连接）」开箱即用。
+COMPANION_SRC="$PROJECT_DIR/companion-48h"
+if [[ -f "$COMPANION_SRC/mac-host/Package.swift" && -f "$COMPANION_SRC/signaling/server.mjs" && -f "$COMPANION_SRC/pwa/index.html" ]]; then
+    echo "==> Building embedded XIslandMacHost companion helper..."
+    swift build -c release \
+        --package-path "$COMPANION_SRC/mac-host" \
+        --scratch-path "$BUILD_DIR/companion-mac-host" \
+        $SWIFT_BUILD_FLAGS
+
+    HELPER_APP="$APP_BUNDLE/Contents/Helpers/XIslandMacHost.app"
+    mkdir -p "$HELPER_APP/Contents/MacOS" "$HELPER_APP/Contents/Resources"
+    install -m 755 "$BUILD_DIR/companion-mac-host/release/XIslandMacHost" "$HELPER_APP/Contents/MacOS/XIslandMacHost"
+    install -m 644 "$COMPANION_SRC/mac-host/Packaging/Info.plist" "$HELPER_APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$HELPER_APP/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$HELPER_APP/Contents/Info.plist"
+    printf 'APPL????' > "$HELPER_APP/Contents/PkgInfo"
+    chmod 644 "$HELPER_APP/Contents/PkgInfo"
+
+    APP_COMPANION_DIR="$APP_BUNDLE/Contents/Resources/companion-48h"
+    mkdir -p "$APP_COMPANION_DIR/signaling" "$APP_COMPANION_DIR/pwa/icons"
+    install -m 644 "$COMPANION_SRC/signaling/server.mjs" "$APP_COMPANION_DIR/signaling/server.mjs"
+    if [[ -f "$COMPANION_SRC/signaling/package.json" ]]; then
+        install -m 644 "$COMPANION_SRC/signaling/package.json" "$APP_COMPANION_DIR/signaling/package.json"
+    fi
+    for f in index.html app.js glass.js sw.js tokens.css styles.css manifest.webmanifest; do
+        if [[ -f "$COMPANION_SRC/pwa/$f" ]]; then
+            install -m 644 "$COMPANION_SRC/pwa/$f" "$APP_COMPANION_DIR/pwa/$f"
+        fi
+    done
+    for f in "$COMPANION_SRC/pwa"/*.mjs; do
+        base="$(basename "$f")"
+        case "$base" in
+            test-*) continue ;;
+            *) install -m 644 "$f" "$APP_COMPANION_DIR/pwa/$base" ;;
+        esac
+    done
+    for f in "$COMPANION_SRC/pwa/icons"/*; do
+        if [[ -f "$f" ]]; then
+            install -m 644 "$f" "$APP_COMPANION_DIR/pwa/icons/$(basename "$f")"
+        fi
+    done
+
+    # 由内向外签名嵌套 helper，避免使用 --deep 签名。
+    codesign --force --sign "$CODE_SIGN_IDENTITY" "$HELPER_APP/Contents/MacOS/XIslandMacHost"
+    codesign --force --sign "$CODE_SIGN_IDENTITY" "$HELPER_APP"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -92,7 +92,7 @@ assert.ok(hc['--glass-regular'].includes('.96'), 'contrast 须近实色');
 assert.ok(Glass.tokens(0, { dark: true, reducedTransparency: true })['--glass-thick'] === '#1b2947');
 // 首屏 boot + 持久化 + 跨标签同步接线
 assert.ok(html.indexOf('glass.js') < html.indexOf('tokens.css'), 'glass.js 须在样式表前首屏应用');
-assert.ok(sw.includes("'./glass.js'") && sw.includes('xisland-pwa-v8'), 'SW 须含 glass.js 并升版');
+assert.ok(sw.includes("'./glass.js'") && sw.includes("'./shell-bridge.mjs'") && sw.includes("const VERSION = 'xisland-pwa-v11'"), 'SW 须含 glass.js 并升版');
 assert.ok(app.includes("addEventListener('storage'") && app.includes('Glass.save'), '须持久化+跨标签同步');
 assert.ok(html.includes('step="any"') && html.includes('aria-valuetext'), '滑杆连续+aria 读数');
 assert.ok(styles.includes('.glass-slider') && styles.includes('var(--env-opacity'), '滑杆/环境层样式须在');
@@ -131,7 +131,7 @@ for (const rule of [
   '.btn { min-height: var(--btn-h-lg); padding: 14px 20px',          // 14+20+14+2=50
   '.btn-small, .stage-toolbar .btn {\n  min-height: var(--btn-h-md); padding: 6px 12px', // 6+20+6+2=34
   'min-height: var(--btn-h-sm); padding: 4px 10px',                   // 4+18+4+2=28
-  '.btn-sm::after { content: ""; position: absolute; inset: -8px 0; }', // 命中 28+16=44
+  '.btn-sm::after { content: ""; position: absolute; inset: -9px 0; }', // 内边距盒 26 + 18 = 44
   '.search-field input, .field input { min-height: var(--hit-min); padding: 11px 14px', // 11+20+11+2=44
   '.segmented { padding: 1px;',                                       // 轨 1+1+44+1+1=48
   'min-height: var(--hit-min); padding: 11px 16px',                   // 段 11+20+11+2=44
@@ -182,7 +182,7 @@ assert.ok(Glass.tokens(50, { dark: true, reducedTransparency: true })['--glass-h
 assert.ok(Glass.tokens(50, { contrastMore: true })['--glass-hud'].includes('.97'));
 // 1+4 对比度三点。口径：按钮渐变顶/底色 at 滑杆 0/50/100，composite over
 // 最差环境底 = {4 个 aurora env 色 over env-base、审批卡 thin 底 over env、
-// 浅色另加纯白}；批准白字、拒绝 --red-strong 字，均须 ≥4.5。
+// 浅色另加纯白}；批准、拒绝均为白字，均须 ≥4.5。
 const cardL = envL.map((e) => mix([255,255,255], 0.34, e));
 const cardD = envD.map((e) => mix([160,190,255], 0.08, mix([6,12,26], 0.10, e)));
 for (const v of [0, 50, 100]) {
@@ -207,7 +207,8 @@ assert.deepEqual(Glass.mapping(50, false).tintGreen, { top: 0.96, bot: 0.94 });
 assert.deepEqual(Glass.mapping(0, false).tintRed, { top: 0.90, bot: 0.88 });
 assert.deepEqual(Glass.mapping(100, false).tintRed, { top: 0.99, bot: 0.98 });
 assert.ok(tokens.includes('rgba(18,110,48,.96)') && tokens.includes('rgba(186,32,44,.96)'));
-assert.ok(tokens.includes('--red-strong: #560004') && tokens.includes('--red-strong: #ffc8be'));
+assert.ok(tokens.includes('--badge-bg: #b2182d'));
+assert.ok(cratio([255,255,255], [178,24,45]) >= 4.5, '深浅主题的数字徽章均须可读');
 // risk 徽章文字对比（同口径 card composite）
 for (const [txt, tint, a] of [[[10,84,32],[48,199,89],.22],[[130,42,0],[255,159,10],.24],[[140,0,10],[255,105,97],.22]]) {
   const r = Math.min(...cardL.map((bg) => cratio(txt, mix(tint, a, bg))));
@@ -233,7 +234,12 @@ for (const v of [0, 50, 100]) {
   console.log(`v3.7 tint-blue ${v}: ${blue.toFixed(2)}:1`);
 }
 assert.ok(tokens.includes('rgba(0,82,190,.96)'), 'tokens tint-blue 兜底须同步');
-assert.ok(v37.includes('linear-gradient(160deg, #16264a, #0d1830)'), '深色预览底须跟主题');
+assert.match(styles, /\.glass-preview\s*\{[^}]*var\(--env-base\)/, '预览底须跟随选定主题');
+for (const theme of ['sky', 'kraft', 'mint', 'slate']) {
+  assert.equal(Glass.palette(theme), theme);
+  assert.ok(html.includes('data-palette-choice="' + theme + '"'));
+}
+assert.equal(Glass.palette('unknown'), 'sky');
 assert.ok(html.includes('name="mobile-web-app-capable"'), '须补 mobile-web-app-capable');
 assert.ok(html.includes('连续调节，不分档；双击恢复默认。') && app.includes('连续调节，不分档；双击恢复默认。'), 'fine-print 须缩短防孤字（HTML+app.js 同步）');
 assert.ok(v37.includes('text-wrap: balance'), 'fine-print 须 balance 断行');
@@ -241,7 +247,13 @@ assert.ok(v37.includes('text-wrap: balance'), 'fine-print 须 balance 断行');
 assert.ok(v37.includes('background: rgba(12,76,36,.92)'), '深色风险徽章须固定深底');
 assert.ok(/\.chip-window \{[^}]*text-overflow: ellipsis;/.test(v37), 'chipWindow 须省略号');
 assert.ok(v37.includes('rgba(40,52,78,.60)'), '深色修饰键须暗于字母键');
-assert.ok(v37.includes('.btn-deny { color: #fff; }'), '拒绝须白字实色');
+assert.match(styles, /\.btn-danger-ghost, \.btn-deny \{ background: var\(--tint-red\); color: #fff; \}/, '拒绝和断开均须白字实色');
+assert.doesNotMatch(styles, /--(?:btn-h-\w+|r-stage|label-[23]|card-gap|hit-min)\s*:/,
+  '页面样式不得覆盖统一的尺寸和主题变量');
+assert.ok(html.includes('<dialog class="scan-overlay"') && html.includes('id="btnScanStop"'),
+  '扫码必须有独立可取消的弹窗');
+assert.equal(JSON.parse(readFileSync(new URL('./manifest.webmanifest', import.meta.url))).orientation, 'any');
+assert.ok(styles.includes('var(--card-gap)') && styles.includes('var(--r-stage)'));
 for (const d of ['--r-card:','--slider-thumb:','--slider-track:','--dur-fade:']) assert.ok(!tokens.includes(d) && !styles.includes(d), '冗余 token 残留 ' + d);
 for (const alias of ['--text:','--muted:','--faint:','--accent:','--stroke:','--glass-strong:','--yellow:'])
   assert.ok(!styles.includes(alias), 'v2 别名死 token 残留 ' + alias);

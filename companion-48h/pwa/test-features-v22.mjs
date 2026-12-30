@@ -69,6 +69,28 @@ assert.match(dictationErrorHint('network'), /联网/);
   assert.equal(d.listening, false);
   ok('口述定稿只进草稿（审后发送，无自动发送路径）');
 }
+{
+  const states = [], drafts = [];
+  const d = new DictationDraft({
+    createRecognition: () => ({ start() {} }),
+    onState: (state, hint) => states.push([state, hint]),
+    onDraft: text => drafts.push(text),
+  });
+  d.start();
+  const denied = d.recognition;
+  denied.onerror({ error: 'not-allowed' });
+  denied.onend();
+  assert.match(states.at(-1)[1], /麦克风权限/);
+  assert.equal(d.listening, false);
+  d.start();
+  denied.onresult({ results: [Object.assign([{ transcript: '旧内容' }], { isFinal: true })] });
+  denied.onend();
+  assert.equal(d.listening, true);
+  assert.deepEqual(drafts, []);
+  d.recognition.onend();
+  assert.equal(states.at(-1)[0], 'idle');
+  ok('拒绝麦克风时保留说明，重试不受旧回调干扰');
+}
 assert.equal(appendDictationDraft('', '你好'), '你好');
 assert.equal(appendDictationDraft('你好', '世界'), '你好世界');
 assert.equal(appendDictationDraft('hello', 'world'), 'hello world');

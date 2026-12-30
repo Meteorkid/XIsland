@@ -10,6 +10,9 @@ struct HostConfig {
     var bindAddress: String = "127.0.0.1"
     var token: String? = nil
     var maxWidth: Int = 1440
+    /// 只在本次 Mac Host 进程内有效。手机不能决定共享哪块屏幕。
+    var sharedDisplayID: UInt32?
+    var chooseDisplay = false
     var initialFPS: Double = 15
     var jpegQuality: Double = 0.62
     /// Signaling bridge (bridge-protocol-v2 §四). All three must be set
@@ -56,6 +59,9 @@ struct HostConfig {
       --bind <addr>     bind address (default 127.0.0.1)
       --lan             bind 0.0.0.0 so a phone PWA on the same Wi-Fi can connect
       --token <value>   shared secret required by clients (auto-generated when non-loopback)
+      --share-display <ask|id>
+                        opt in to one display for this process (default: windows only)
+                        ask opens a Mac picker. Sharing includes other windows and notifications.
       --max-width <px>  cap captured frame width (default 1440)
       --fps <n>         initial capture frame rate, 2...30 (default 15)
       --quality <0..1>  initial JPEG quality (default 0.62)
@@ -115,6 +121,17 @@ struct HostConfig {
                 return .windows
             case "--lan":
                 config.bindAddress = "0.0.0.0"
+            case "--share-display":
+                guard config.sharedDisplayID == nil, !config.chooseDisplay, let value = nextValue() else {
+                    return .error("--share-display needs a single display ID or ask")
+                }
+                if value == "ask" {
+                    config.chooseDisplay = true
+                } else if let id = UInt32(value), id > 0 {
+                    config.sharedDisplayID = id
+                } else {
+                    return .error("--share-display needs a positive display ID or ask")
+                }
             case "--port":
                 guard let v = nextValue(), let n = UInt16(v), n > 0 else {
                     return .error("--port needs a number in 1...65535")
@@ -181,7 +198,7 @@ struct HostConfig {
                 return .error("--signaling must be a ws/wss/http/https URL with a host")
             }
         }
-        if !config.isLoopback && config.token == nil {
+        if (!config.isLoopback || config.sharedDisplayID != nil || config.chooseDisplay) && config.token == nil {
             config.token = HostConfig.generateToken()
         }
         return .run(config)
@@ -204,6 +221,32 @@ struct HostConfig {
 }
 
 // MARK: - Wire protocol DTOs (contract with the PWA; see README "Protocol")
+
+enum CaptureSource: Equatable {
+    case window(UInt32)
+    case display(UInt32)
+
+    var windowID: UInt32 {
+        if case .window(let id) = self { return id }
+        return 0  // 仅供帧头兼容，不能作为 startCapture 的窗口编号
+    }
+    var displayID: UInt32? {
+        if case .display(let id) = self { return id }
+        return nil
+    }
+}
+
+extension HostConfig {
+    func captureSource(for message: ClientMessage) -> CaptureSource? {
+        if let id = message.displayID {
+            guard id > 0, id == sharedDisplayID, message.confirmDisplay == true,
+                  message.windowID == nil else { return nil }
+            return .display(id)
+        }
+        guard let id = message.windowID, id > 0, message.confirmDisplay != true else { return nil }
+        return .window(id)
+    }
+}
 
 struct WindowInfo: Codable, Equatable {
     var id: UInt32
@@ -234,6 +277,8 @@ struct ClientMessage: Decodable {
     var id: String?
     var sessionId: String?
     var windowID: UInt32?
+    var displayID: UInt32?
+    var confirmDisplay: Bool?
     var maxWidth: Int?
     var fps: Double?
     var text: String?

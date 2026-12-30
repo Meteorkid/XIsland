@@ -324,6 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         ASuiteEventRouter.shared.stop()
+        CompanionHostManager.shared.stop()
         softwareLicense?.stop()
         quotaTracker.suspendPolling()
         taskAttentionPresenter.cancel()

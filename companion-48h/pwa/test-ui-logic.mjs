@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   defaultSettings, normalizeSettings, qualityPreset, shouldNotify,
-  normalizeWindows, filterWindows, appInitials,
+  normalizeWindows, filterWindows, filterTasks, appInitials,
   clampView, zoomAt, panBy, doubleTapView, identityView,
   buildKeyEvent, interpretPadGesture, formatRtt, rttQuality,
 } from './ui-logic.mjs';
@@ -80,3 +80,13 @@ assert.equal(rttQuality(400), 'poor');
 assert.equal(rttQuality(null), 'unknown');
 
 console.log('test-ui-logic: all assertions passed');
+
+const tasks = [
+  { title: '构建', project: 'X Island', source: 'Codex', state: 'running' },
+  { title: '注册回调', project: 'X Nook', state: 'approval', sessionId: 'private-keyword' },
+  { title: '等待回复', source: 'WorkBuddy', state: 'waiting' },
+];
+assert.deepEqual(filterTasks(tasks, '  CODEX  island ', 'all'), [tasks[0]]);
+assert.deepEqual(filterTasks(tasks, '', 'pending'), tasks.slice(1));
+assert.deepEqual(filterTasks(tasks, '注册', 'running'), []);
+assert.deepEqual(filterTasks(tasks, 'private-keyword', 'all'), []);

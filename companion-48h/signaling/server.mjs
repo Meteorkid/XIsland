@@ -1140,6 +1140,7 @@ export function createSignalingServer(options = {}) {
   }
 
   function handleWsMessage(room, role, conn, text) {
+    if (room.peers[role] !== conn) return;
     let msg;
     try {
       msg = JSON.parse(text);
@@ -1302,6 +1303,11 @@ export function createSignalingServer(options = {}) {
     };
     const peer = room.peers[peerRole];
     if (peer && !peer.closed) {
+      // 客人替换连接后，网络中迟到的整屏分片只能丢弃。标记只在主机和服务端之间传递。
+      if (role === "host" && isFrameChunk && msg.payload?.displayID != null &&
+          (!peer.guestConnection || msg.guestConnection !== peer.guestConnection)) {
+        return fail("stale_display", "display frame belongs to another connection");
+      }
       peer.sendJson(envelope);
       conn.sendJson({ type: "ack", delivered: true, queued: false, ...(id ? { id } : {}) });
       return;
@@ -1383,6 +1389,7 @@ export function createSignalingServer(options = {}) {
     });
     conn.room = room;
     conn.role = role;
+    if (role === "guest") conn.guestConnection = randomId(12);
     conn.ip = ip;
     connections.add(conn);
     if (role === "guest") {
@@ -1403,6 +1410,7 @@ export function createSignalingServer(options = {}) {
       roomId: room.id,
       role,
       peerPresent: Boolean(peer && !peer.closed),
+      ...(role === "host" && peer?.guestConnection ? { guestConnection: peer.guestConnection } : {}),
       // Both sides learn the guest grant here: the PWA gates its UI on
       // it, the mac-host enforces it on paths that bypass this relay
       // (DataChannel). Absent on pre-v2.1 servers = legacy-minimal.
@@ -1425,7 +1433,7 @@ export function createSignalingServer(options = {}) {
     peer?.sendJson({
       type: "peer-joined",
       role,
-      ...(role === "guest" ? { guestScopes: guestScopesForRoom(room) } : {}),
+      ...(role === "guest" ? { guestScopes: guestScopesForRoom(room), guestConnection: conn.guestConnection } : {}),
       ts: iso(now()),
     });
 

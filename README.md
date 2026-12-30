@@ -6,7 +6,7 @@ English · [简体中文](README_zh.md)
 
 See which coding agents need you, review their proposed changes, and continue the right conversation from the top of your Mac screen. One compact panel follows tasks across terminals and editors. It can collapse when you move the pointer away.
 
-**[Download 3.0.1](https://github.com/Meteorkid/XIsland/releases/download/v3.0.1/XIsland-3.0.1.dmg)** · [Release notes and SHA-256](docs/releases/3.0.1.md) · [User manual](docs/guide/en.md) · [Find your client](#client-directory) · [Website](https://www.imagentx.top/en/products/xisland) · [Community & remixes](https://www.imagentx.top/en/products/xisland/community)
+**[Download 3.1.0](https://github.com/Meteorkid/XIsland/releases/download/v3.1.0/XIsland-3.1.0.dmg)** · [Release notes and SHA-256](docs/releases/3.1.0.md) · [User manual](docs/guide/en.md) · [Find your client](#client-directory) · [Website](https://www.imagentx.top/en/products/xisland) · [Community & remixes](https://www.imagentx.top/en/products/xisland/community)
 
 **Apple Silicon · macOS 14 or later · 7-day trial**
 
@@ -38,11 +38,17 @@ brew install --cask meteorkid/tap/x-island
 
 [Official cask](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) · [Install, update, permissions and rollback](docs/guide/en.md#install)
 
-## Updating to 3.0.1
+## Updating to 3.1.0
 
-Choose **Check for Updates** in the menu bar or open **Settings → About**. If you are still on 3.0.0, follow its existing confirmation prompt. If the old checker cannot connect, [download the signed DMG](https://github.com/Meteorkid/XIsland/releases/download/v3.0.1/XIsland-3.0.1.dmg) and verify the [checksum](docs/releases/3.0.1.md#checksums).
+Choose **Check for Updates** in the menu bar or open **Settings → About**, then click **Update to 3.1.0 & Restart**. Automatic checks only look for updates. If your current copy cannot connect, [download the signed DMG](https://github.com/Meteorkid/XIsland/releases/download/v3.1.0/XIsland-3.1.0.dmg) and verify the [checksum](docs/releases/3.1.0.md#checksums). Finish or copy unsent drafts before restarting. [Full changes](docs/releases/3.1.0.md) · [Update guide](docs/guide/en.md#install)
 
-Starting with 3.0.1, **Update to … & Restart** starts the update in one click when a newer release is available. Automatic checks only look for updates. The app tries another official download route after a network failure and verifies the original signed manifest before installing. Finish or copy unsent drafts before restarting. [Full changes](docs/releases/3.0.1.md) · [Update guide](docs/guide/en.md#install)
+## What changed in 3.1.0
+
+- **Built-in QR pairing**: **Settings → About → Phone Companion (QR Pairing)** now embeds `XIslandMacHost.app`, the LAN signaling script, and the staged PWA (off by default, Node.js 18+ required). Approval and text input stay off until enabled.
+- **4-page Liquid Glass mobile UI**: Real `Stage` / `Windows` / `Approval` / `Settings` tab switching aligned with Apple iOS 26 HIG metrics, pure-CSS sliding lens, responsive layout fixes across phone/foldable/landscape/split viewports, and WCAG AA contrast.
+- **Native shell theme sync**: Android (`values-night*`) and iOS shells now sync system bars and background colors with the page theme via `setTheme`.
+
+[Full release notes and limits](docs/releases/3.1.0.md) · [Changelog](CHANGELOG.md) · [Companion guide](companion-48h/README.md)
 
 ## What changed in 3.0.0
 
@@ -83,7 +89,7 @@ At the bottom of the connections window, select **Health check** to open **Conne
 
 ## Client directory
 
-There are **32 macOS routes** in 3.0.1. The table describes implemented capabilities. For observation-only routes, handle decisions in the original client. You can draft a reply for any route. Direct delivery depends on a current session, turn and transport. Each client name links to setup, trust, verification and recovery steps, mostly in Chinese.
+There are **32 macOS routes** in 3.1.0. The table describes implemented capabilities. For observation-only routes, handle decisions in the original client. You can draft a reply for any route. Direct delivery depends on a current session, turn and transport. Each client name links to setup, trust, verification and recovery steps, mostly in Chinese.
 
 [Capabilities and evidence](docs/compatibility/client-capabilities.md) · [Agent-assisted setup prompts](docs/compatibility/llm-setup-prompts.md) · [Reply requirements](docs/compatibility/quick-reply.md) · [Troubleshooting](docs/guide/en.md#trouble)
 

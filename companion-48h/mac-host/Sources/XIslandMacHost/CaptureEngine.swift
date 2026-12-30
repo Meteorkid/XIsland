@@ -8,24 +8,6 @@ import ScreenCaptureKit
 import UniformTypeIdentifiers
 import VideoToolbox
 
-/// One encoded frame ready for the wire.
-struct CapturedFrame {
-    var windowID: UInt32
-    var seq: UInt64
-    var width: Int
-    var height: Int
-    var jpeg: Data
-    var quality: Double
-    var fps: Double
-    /// JPEG encode duration on the Mac (heartbeat re-sends keep the
-    /// original frame's value). Feeds stats.avgEncodeMs.
-    var encodeMs: Double = 0
-    var timestampMs: Double
-    /// True when this is a re-sent last frame (static window heartbeat),
-    /// not fresh capture. Clients show "static" instead of "frozen".
-    var isHeartbeat: Bool = false
-}
-
 /// ScreenCaptureKit single-window capture -> JPEG, latest-frame-wins.
 ///
 /// Pipeline: SCStream (BGRA) -> sample handler queue -> if the encoder is
@@ -36,7 +18,7 @@ struct CapturedFrame {
 /// fps/scale changes.
 final class CaptureEngine: NSObject {
     var onFrame: ((CapturedFrame) -> Void)?
-    var onStopped: ((String) -> Void)?
+    var onStopped: ((String, UUID) -> Void)?
     /// Raw frame tap for the optional WebRTC video track. Set only
     /// when WebRTC is enabled; nil in the default build/run, in
     /// which case the capture path is byte-for-byte the old one.
@@ -44,14 +26,26 @@ final class CaptureEngine: NSObject {
     /// duplicates are filtered by the content digest), plus once per
     /// heartbeat with the last frame so a static window does not
     /// look like a frozen video track to the receiver.
-    var onPixelBuffer: ((CVPixelBuffer, CMTime) -> Void)?
+    private var pixelTap: ((CVPixelBuffer, CMTime, String) -> Void)?
+    var onPixelBuffer: ((CVPixelBuffer, CMTime, String) -> Void)? {
+        get { stateLock.withLock { pixelTap } }
+        set {
+            stateLock.withLock {
+                pixelTap = newValue
+                lastContentDigest = nil
+                if newValue == nil { lastPixelBuffer = nil }
+            }
+        }
+    }
 
     private let encodeQueue = DispatchQueue(label: "xisland.machost.encode", qos: .userInitiated)
     private let stateLock = NSLock()
     private var stream: SCStream?
     private var controller: AdaptiveController
     private var maxWidth: Int
-    private var windowID: UInt32 = 0
+    private var source = CaptureSource.window(0)
+    private var sessionId = ""
+    private var captureRevision = UUID()
     private var windowPointSize = CGSize.zero
     private var seq: UInt64 = 0
     private var encoding = false
@@ -85,33 +79,41 @@ final class CaptureEngine: NSObject {
 
     // MARK: Lifecycle
 
-    func start(window: SCWindow, maxWidth requestedMaxWidth: Int?, fps: Double?) async throws {
+    func start(input: WindowCatalog.CaptureInput, session: String, revision: UUID, maxWidth requestedMaxWidth: Int?, fps: Double?) async throws {
         await stop()
         stateLock.withLock {
             if let requestedMaxWidth = requestedMaxWidth {
                 maxWidth = min(3840, max(320, requestedMaxWidth))
             }
             controller.override(fps: fps, quality: nil)
-            windowID = window.windowID
-            windowPointSize = window.frame.size
+            source = input.source
+            sessionId = session
+            captureRevision = revision
+            windowPointSize = input.frame.size
             seq = 0
         }
 
-        let filter = SCContentFilter(desktopIndependentWindow: window)
-        let configuration = makeConfiguration()
-        let newStream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        let newStream = SCStream(filter: input.filter, configuration: makeConfiguration(), delegate: self)
         try newStream.addStreamOutput(self, type: .screen, sampleHandlerQueue: encodeQueue)
-        try await newStream.startCapture()
-
+        // 第一帧可能早于 startCapture() 返回，必须先安装新流，不能事后清空静帧。
         stateLock.withLock {
             stream = newStream
-            isRunning = true
-            appliedFPS = controller.settings.fps
-            appliedScale = controller.settings.scale
             lastFrame = nil
             lastFrameAt = nil
             lastPixelBuffer = nil
             lastContentDigest = nil
+        }
+        do {
+            try await newStream.startCapture()
+        } catch {
+            stateLock.withLock { if stream === newStream { stream = nil } }
+            throw error
+        }
+        try stateLock.withLock {
+            guard stream === newStream else { throw CancellationError() }
+            isRunning = true
+            appliedFPS = controller.settings.fps
+            appliedScale = controller.settings.scale
         }
         startHeartbeat()
     }
@@ -156,11 +158,12 @@ final class CaptureEngine: NSObject {
         frame.timestampMs = Date().timeIntervalSince1970 * 1000
         lastFrameAt = Date()
         let heartbeatPixelBuffer = lastPixelBuffer
+        let tap = pixelTap
         stateLock.unlock()
         if let heartbeatPixelBuffer = heartbeatPixelBuffer {
-            onPixelBuffer?(heartbeatPixelBuffer,
+            tap?(heartbeatPixelBuffer,
                            CMTime(seconds: Date().timeIntervalSince1970,
-                                  preferredTimescale: 1_000_000))
+                                  preferredTimescale: 1_000_000), frame.sessionId)
         }
         onFrame?(frame)
     }
@@ -257,6 +260,7 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
         let digest = Self.contentDigest(pixelBuffer)
 
         stateLock.lock()
+        guard self.stream === stream else { stateLock.unlock(); return }
         capturedSinceReport += 1
         // Unchanged content: drop the duplicate and let the heartbeat timer
         // re-send the last frame (marked heartbeat:true) once it goes stale.
@@ -267,12 +271,14 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
         // WebRTC tap before the JPEG-busy drop: the video encoder has
         // its own pacing/congestion control and must not inherit the
         // JPEG path's drops. No-op when WebRTC is off.
-        let pixelBufferTap = onPixelBuffer
+        let pixelBufferTap = pixelTap
+        let session = sessionId
         if pixelBufferTap != nil { lastPixelBuffer = pixelBuffer }
         stateLock.unlock()
         pixelBufferTap?(pixelBuffer,
-                        CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                        CMSampleBufferGetPresentationTimeStamp(sampleBuffer), session)
         stateLock.lock()
+        guard self.stream === stream else { stateLock.unlock(); return }
         if encoding {
             droppedSinceReport += 1
             stateLock.unlock()
@@ -283,7 +289,9 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
         let frameSeq = seq
         let quality = controller.settings.quality
         let fps = controller.settings.fps
-        let currentWindowID = windowID
+        let currentSource = source
+        let currentSession = sessionId
+        let revision = captureRevision
         stateLock.unlock()
 
         let started = DispatchTime.now()
@@ -292,6 +300,7 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
 
         stateLock.lock()
         encoding = false
+        guard self.stream === stream else { stateLock.unlock(); return }
         let droppedRatio = capturedSinceReport > 0
             ? Double(droppedSinceReport) / Double(capturedSinceReport) : 0
         if capturedSinceReport >= 30 {
@@ -305,7 +314,7 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
 
         if let jpeg = jpeg {
             let frame = CapturedFrame(
-                windowID: currentWindowID,
+                windowID: currentSource.windowID,
                 seq: frameSeq,
                 width: CVPixelBufferGetWidth(pixelBuffer),
                 height: CVPixelBufferGetHeight(pixelBuffer),
@@ -313,9 +322,11 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
                 quality: quality,
                 fps: fps,
                 encodeMs: encodeMs,
-                timestampMs: Date().timeIntervalSince1970 * 1000
+                timestampMs: Date().timeIntervalSince1970 * 1000,
+                sessionId: currentSession, revision: revision, displayID: currentSource.displayID
             )
             stateLock.lock()
+            guard self.stream === stream else { stateLock.unlock(); return }
             lastFrame = frame
             lastFrameAt = Date()
             lastContentDigest = digest
@@ -341,10 +352,12 @@ extension CaptureEngine: SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         stateLock.lock()
+        guard self.stream === stream else { stateLock.unlock(); return }
         isRunning = false
         self.stream = nil
+        let revision = captureRevision
         stateLock.unlock()
-        onStopped?(String(describing: error))
+        onStopped?(String(describing: error), revision)
     }
 }
 

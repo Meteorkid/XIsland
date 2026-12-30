@@ -20,8 +20,10 @@ final class CompanionApprovalAdapter {
     /// mac-host + guest decision without any network.
     typealias Transport = @Sendable (String, String, [String: Any]?) async -> [String: Any]?
 
-    private let baseURL: URL?
-    private let token: String?
+    private let environmentURL: URL?
+    private let environmentToken: String?
+    private var baseURL: URL?
+    private var token: String?
     private let transport: Transport?
     private let pollIntervalNanoseconds: UInt64
     private var inFlight: Set<UUID> = []
@@ -33,11 +35,29 @@ final class CompanionApprovalAdapter {
          pollIntervalNanoseconds: UInt64 = 1_000_000_000) {
         let rawURL = environment["XISLAND_COMPANION_APPROVAL_URL"]
             ?? "http://127.0.0.1:48765"
-        baseURL = URL(string: rawURL)
+        environmentURL = URL(string: rawURL)
         let rawToken = environment["XISLAND_COMPANION_APPROVAL_TOKEN"]
-        token = (rawToken?.isEmpty == false) ? rawToken : nil
+        environmentToken = (rawToken?.isEmpty == false) ? rawToken : nil
+        baseURL = environmentURL
+        token = environmentToken
         self.transport = transport
         self.pollIntervalNanoseconds = pollIntervalNanoseconds
+    }
+
+    /// 由桌面端「手机查看端」设置页在内存里注入当前会话的地址与令牌，免配环境变量。
+    func configure(url: URL, token: String) {
+        guard !token.isEmpty else {
+            clearConfiguration()
+            return
+        }
+        baseURL = url
+        self.token = token
+    }
+
+    /// 停止桌面端配对服务时回退到启动环境变量（通常为空，保持默认关闭）。
+    func clearConfiguration() {
+        baseURL = environmentURL
+        token = environmentToken
     }
 
     /// Forward one enqueued permission. `onDecision(kind, text)` runs on

@@ -351,7 +351,7 @@ export class FrameChunkReassembler {
     if (data.length > 96 * 1024) return null; // 单片协议 ≤48KB，留一倍余量
 
     const sessionId = chunk.sessionId != null ? String(chunk.sessionId) : '';
-    const key = sessionId + '|' + seq;
+    const key = JSON.stringify([sessionId, seq, chunk.windowID ?? null, chunk.displayID ?? null]);
     let entry = this.pending.get(key);
     if (entry && entry.count !== count) { this.pending.delete(key); entry = null; } // 同 seq 规格变了，旧的作废
     if (!entry) {
@@ -361,7 +361,7 @@ export class FrameChunkReassembler {
       }
       entry = {
         count, parts: new Map(), bytes: 0, firstAt: nowMs,
-        meta: { id: chunk.id, sessionId: chunk.sessionId, seq, windowID: chunk.windowID },
+        meta: { id: chunk.id, sessionId: chunk.sessionId, seq, windowID: chunk.windowID, displayID: chunk.displayID },
       };
       this.pending.set(key, entry);
     }

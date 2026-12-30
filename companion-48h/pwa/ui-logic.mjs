@@ -113,6 +113,17 @@ export function filterWindows(windows, query) {
     w.title.toLowerCase().includes(q) || w.appName.toLowerCase().includes(q));
 }
 
+// 只索引界面可见字段，切换筛选条件不改变消息路由或关注对象。
+export function filterTasks(tasks, query, state) {
+  const words = String(query || '').trim().toLowerCase().split(/\s+/);
+  return tasks.filter(task => {
+    const matches = state === 'pending' ? ['approval', 'waiting'].includes(task.state)
+      : !state || state === 'all' || task.state === state;
+    const label = [task.title, task.detail, task.project, task.source].join(' ').toLowerCase();
+    return matches && words.every(word => label.includes(word));
+  });
+}
+
 /* ---------- 画面手势变换（中心原点：translate 后 scale） ---------- */
 
 export const VIEW_MIN_SCALE = 1;

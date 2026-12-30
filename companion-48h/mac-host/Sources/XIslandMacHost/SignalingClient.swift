@@ -107,13 +107,16 @@ final class SignalingClient: NSObject {
     private var lastLoggedPacerInterval: Double?
     private var lastPacerLogAt: Double = 0
     private var pendingChunkSends = 0
+    private var pacedSession: String?
     private var recentOutbound: [String: [String: Any]] = [:]
     private var recentOutboundOrder: [String] = []
     /// Optional WebRTC media session. Non-nil only when WebRTC was
     /// compiled in (XISLAND_WEBRTC=1 build) *and* enabled at runtime
     /// (same variable at launch); otherwise SDP/ICE keep getting the
     /// webrtc-unsupported notice and frames ride frame-chunk.
-    private let webrtc: WebRTCSession?
+    private var webrtc: WebRTCSession?
+    private var guestConnection: String?
+    private var peerRevision = 0
     private var lastDataChannelFrameAt: Date?
 
     init(config: HostConfig, core: HostCore,
@@ -123,13 +126,7 @@ final class SignalingClient: NSObject {
         self.core = core
         self.approvalVerifier = approvalVerifier
         self.pairingKeyProvider = pairingKeyProvider
-        self.webrtc = WebRTCGate.isEnabled
-            ? WebRTCSession(iceServerURLs: WebRTCGate.iceServerURLs(),
-                            maxWidth: config.maxWidth,
-                            fps: config.initialFPS)
-            : nil
         super.init()
-        wireWebRTC()
         // Device registry (v2.2): signaling owns pairings, this host
         // authenticates with its host token. Installed even before
         // the room connects; fetches fail honestly when unreachable.
@@ -144,31 +141,64 @@ final class SignalingClient: NSObject {
         }
     }
 
-    private func wireWebRTC() {
-        guard let webrtc = webrtc else {
-            if WebRTCGate.runtimeEnabled() && !WebRTCGate.compiledIn {
-                Self.log("XISLAND_WEBRTC=1 at runtime but this binary was "
-                         + "built without WebRTC; rebuild with "
-                         + "XISLAND_WEBRTC=1 swift build. Frame-chunk only.")
-            } else if WebRTCGate.compiledIn {
-                Self.log("WebRTC compiled in but disabled at runtime "
-                         + "(set XISLAND_WEBRTC=1 to enable). Frame-chunk only.")
+    // 配对的同一设备也可以打开第二个页面。新页面必须重新选择整屏。
+    private func detachGuest() {
+        peerPresent = false
+        peerRevision &+= 1
+        guestConnection = nil
+        core.endDisplay(for: self)
+        core.onCapturedPixelBuffer = nil
+        ackPacer.reset()
+        pacedSession = nil
+        pendingChunkSends = 0
+        lastDataChannelFrameAt = nil
+        recentOutbound.removeAll()
+        recentOutboundOrder.removeAll()
+        webrtc?.close()
+        webrtc = nil
+    }
+
+    private func attachGuest(_ info: [String: Any]) {
+        detachGuest()
+        peerPresent = true
+        guestConnection = info["guestConnection"] as? String
+        guard WebRTCGate.isEnabled, effectiveGuestScopes.contains(.view) else { return }
+        // 开启整屏的进程使用带会话的帧，不能在无标识的视频轨上残留上一屏。
+        let rtc = WebRTCSession(iceServerURLs: WebRTCGate.iceServerURLs(), maxWidth: config.maxWidth,
+                                fps: config.initialFPS, videoEnabled: config.sharedDisplayID == nil)
+        webrtc = rtc
+        wireWebRTC(rtc)
+        if config.sharedDisplayID == nil {
+            core.onCapturedPixelBuffer = { [weak self, weak rtc] buffer, pts, session in
+                guard let self, self.core.allowsFrame(session: session, for: self) else { return }
+                rtc?.push(pixelBuffer: buffer, presentationTime: pts)
             }
-            return
         }
+        rtc.startAsOfferer()
+    }
+
+    private func wireWebRTC(_ webrtc: WebRTCSession) {
+        let revision = peerRevision
         Self.log("WebRTC media enabled (direct only, no relay provisioned; "
                  + "frame-chunk remains the fallback)")
         webrtc.onSignal = { [weak self] kind, payload in
             guard let self = self else { return }
-            self.queue.async { self.sendRoomSignal(kind: kind, payload: payload) }
+            self.queue.async {
+                guard self.peerPresent, self.peerRevision == revision else { return }
+                self.sendRoomSignal(kind: kind, payload: payload)
+            }
         }
         webrtc.onDataChannelText = { [weak self] text in
             guard let self = self else { return }
-            self.queue.async { self.handleDataChannelText(text) }
+            self.queue.async {
+                guard self.peerPresent, self.connected, self.peerRevision == revision else { return }
+                self.handleDataChannelText(text)
+            }
         }
         webrtc.onDataChannelOpen = { [weak self] in
             guard let self = self else { return }
             self.queue.async {
+                guard self.peerPresent, self.connected, self.peerRevision == revision else { return }
                 // Hello over the DataChannel itself so the PWA sees
                 // the direct path carry app traffic, not just media.
                 if let data = JSONWire.encodeObject(
@@ -243,11 +273,6 @@ final class SignalingClient: NSObject {
                          + "downgrades to \(GuestScopes.legacyMinimal.description)")
             }
             self.core.register(self)
-            if let webrtc = self.webrtc {
-                self.core.onCapturedPixelBuffer = { [weak webrtc] buffer, pts in
-                    webrtc?.push(pixelBuffer: buffer, presentationTime: pts)
-                }
-            }
             self.connect()
         }
     }
@@ -308,7 +333,8 @@ final class SignalingClient: NSObject {
         task.receive { [weak self] result in
             guard let self = self else { return }
             self.queue.async {
-                guard gen == self.generation, !self.stopped else { return }
+                guard self.task === task, gen == self.generation,
+                      self.disconnectHandledGeneration != gen, !self.stopped else { return }
                 switch result {
                 case .success(let message):
                     switch message {
@@ -349,12 +375,7 @@ final class SignalingClient: NSObject {
         guard gen == generation, disconnectHandledGeneration != gen else { return }
         disconnectHandledGeneration = gen
         connected = false
-        peerPresent = false
-        pendingChunkSends = 0
-        // In-flight frames will never ack across a reconnect, and the
-        // RTT estimate may belong to a different path entirely.
-        ackPacer.reset()
-        webrtc?.close()
+        detachGuest()
         task = nil
         session?.invalidateAndCancel()
         session = nil
@@ -524,33 +545,20 @@ extension SignalingClient {
             registerDevice(from: object)
             fetchPairingStatus()
             if peerPresent {
+                attachGuest(object)
                 core.sendHello(to: self)
                 core.replayPendingApprovals(to: self)
-                // No view scope, no media offer: an approve-only guest
-                // gets approval cards over the room, never the screen.
-                if effectiveGuestScopes.contains(.view) {
-                    webrtc?.startAsOfferer()
-                }
             }
             return
         case "peer-joined":
-            peerPresent = true
-            Self.log("guest joined the room")
             registerDevice(from: object)
             fetchPairingStatus()
+            attachGuest(object)
             core.sendHello(to: self)
             core.replayPendingApprovals(to: self)
-            if effectiveGuestScopes.contains(.view) {
-                webrtc?.startAsOfferer()
-            }
             return
         case "peer-left":
-            peerPresent = false
-            Self.log("guest left the room")
-            // Next guest may be a different device/path: pacing
-            // restarts from the 5 fps startup interval.
-            ackPacer.reset()
-            webrtc?.close()
+            detachGuest()
             return
         case "pong":
             return
@@ -562,6 +570,7 @@ extension SignalingClient {
             // service's delivery ack {delivered,queued,id} has no seq
             // and is not a frame ack.
             if let seq = Self.ackSeq(from: object),
+               (object["sessionId"] as? String).map({ core.allowsFrame(session: $0, for: self) }) ?? true,
                scopeAllowed(.view, action: "ack/frame",
                             sessionId: object["sessionId"] as? String) {
                 // Feed the pacer first (unknown seqs — DataChannel
@@ -571,7 +580,7 @@ extension SignalingClient {
                 if ackPacer.recordAck(seq: seq, now: now) {
                     logPacerIntervalIfNeeded(now: now)
                 }
-                core.handle(ClientMessage(type: "ack", seq: seq), from: self)
+                core.handle(ClientMessage(type: "ack", sessionId: object["sessionId"] as? String, seq: seq), from: self)
             }
             return
         case "signal":
@@ -666,7 +675,7 @@ extension SignalingClient {
                 sendEnvelope(envelope, alreadyWrappedRetry: true)
             }
         case "peer_offline":
-            peerPresent = false
+            detachGuest()
             Self.log("guest offline; dropping outbound until peer-joined")
         case "rate_limited":
             // Explicit bucket signal: jump pacing to its slowest
@@ -1098,6 +1107,17 @@ extension SignalingClient: ClientSink {
     func sendBinary(_ data: Data) {
         queue.async { [weak self] in
             guard let self = self else { return }
+            // 在信令队列上再次确认这一帧没有在排队期间被撤回或切到其他窗口。
+            guard self.connected, self.peerPresent, let (header, jpeg) = FrameEnvelope.unpack(data),
+                  let session = header["sessionId"] as? String, !jpeg.isEmpty,
+                  self.core.allowsFrame(session: session, for: self) else { return }
+            // 新窗口的序号从头开始。前一个窗口的限速时间和发送回调不能吞掉它的首帧。
+            if self.pacedSession != session {
+                self.pacedSession = session
+                self.pendingChunkSends = 0
+                self.lastDataChannelFrameAt = nil
+                self.ackPacer.reset()
+            }
             // Frames are view-scope traffic on every transport
             // (video track, DataChannel binary, frame-chunk relay).
             guard self.effectiveGuestScopes.contains(.view) else {
@@ -1113,7 +1133,10 @@ extension SignalingClient: ClientSink {
                 // chunks as well would double the bandwidth for a
                 // fallback nobody is watching. Chunks resume the
                 // moment ICE drops (see onMediaStateChange).
-                if webrtc.isMediaConnected { return }
+                // ICE 连接并不能证明采集端送出了有效视频。第一帧和静帧心跳仍可走 JPEG。
+                let initial = ((header["seq"] as? NSNumber)?.intValue ?? 0) <= 1
+                let heartbeat = header["heartbeat"] as? Bool == true
+                if self.config.sharedDisplayID == nil && webrtc.isMediaConnected && !initial && !heartbeat { return }
                 // DataChannel up but media not (yet): the XI binary
                 // envelope rides SCTP directly — no base64, no room
                 // rate limit — paced to 10 fps, latest-frame-wins.
@@ -1127,15 +1150,7 @@ extension SignalingClient: ClientSink {
                     }
                 }
             }
-            guard self.connected, self.peerPresent,
-                  self.pendingChunkSends == 0 else { return }
-            // Unpack before the pacing decision: the pacer needs the
-            // frame seq (ack matching) and chunk count (budget floor).
-            // Header parse per captured frame is cheap next to the
-            // JPEG encode that produced it; base64 chunking below
-            // still only runs for frames the pacer admits.
-            guard let (header, jpeg) = FrameEnvelope.unpack(data),
-                  !jpeg.isEmpty else { return }
+            guard self.pendingChunkSends == 0 else { return }
             let seq = (header["seq"] as? NSNumber)?.uint64Value ?? 0
             let chunkCount = (jpeg.count + Self.chunkRawBytes - 1)
                 / Self.chunkRawBytes
@@ -1150,10 +1165,18 @@ extension SignalingClient: ClientSink {
             guard admitted else { return }
             let chunks = Self.frameChunkEnvelopes(header: header, jpeg: jpeg)
             guard !chunks.isEmpty else { return }
-            for chunk in chunks {
+            let revision = self.peerRevision
+            for var chunk in chunks {
+                if header["displayID"] != nil {
+                    guard let guest = self.guestConnection else { return }
+                    chunk["guestConnection"] = guest
+                }
                 self.pendingChunkSends += 1
                 self.sendEnvelope(chunk) { [weak self] in
-                    self?.queue.async { self?.pendingChunkSends -= 1 }
+                    self?.queue.async {
+                        guard let self, self.peerRevision == revision, self.pacedSession == session else { return }
+                        self.pendingChunkSends = max(0, self.pendingChunkSends - 1)
+                    }
                 }
             }
         }
@@ -1184,7 +1207,7 @@ extension SignalingClient: ClientSink {
                 "data": slice.base64EncodedString(),
                 "mime": "image/jpeg",
             ]
-            for key in ["windowID", "width", "height", "quality", "fps"] {
+            for key in ["windowID", "displayID", "width", "height", "quality", "fps"] {
                 if let value = header[key] { payload[key] = value }
             }
             if let sessionId = sessionId { payload["sessionId"] = sessionId }
@@ -1266,13 +1289,13 @@ extension SignalingClient: ClientSink {
             completion?()
             return
         }
+        let sentGeneration = generation
         task.send(.string(text)) { [weak self] error in
             if let error = error {
                 Self.log("signaling send failed: \(error.localizedDescription)")
                 self?.queue.async {
-                    guard let self = self else { return }
-                    self.handleDisconnect(generation: self.generation,
-                                          reason: "send failed")
+                    guard let self, self.task === task else { return }
+                    self.handleDisconnect(generation: sentGeneration, reason: "send failed")
                 }
             }
             completion?()

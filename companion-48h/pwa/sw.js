@@ -2,7 +2,8 @@
 /* XIsland PWA 离线壳：只缓存应用外壳。
    不缓存带令牌的 URL、不拦截 WebSocket（SW 本来也拦不了）、
    不缓存任何配对/审批数据。升级时改 VERSION 即可清旧壳。 */
-const VERSION = 'xisland-pwa-v8';
+const VERSION = 'xisland-pwa-v11';
+const indexURL = new URL('./index.html', self.registration.scope).href;
 const SHELL = [
   './',
   './index.html',
@@ -10,6 +11,8 @@ const SHELL = [
   './tokens.css',
   './styles.css',
   './app.js',
+  './shell-bridge.mjs',
+  './viewer.mjs',
   './bridge-v2.mjs',
   './path-probe.mjs',
   './ui-logic.mjs',
@@ -30,10 +33,12 @@ self.addEventListener('install', (event) => {
   );
 });
 
+// 同源下可能还有别的应用。只更新本应用的旧壳，不接管其他请求。
+const assets = new Set(SHELL.map(file => new URL(file, self.registration.scope).href));
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^xisland-pwa-v(?:[1-9]|10)$/.test(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -47,30 +52,14 @@ self.addEventListener('fetch', (event) => {
   if (/[?#&](token|code|guestToken|pairingId)=/.test(url.search + url.hash)) return;
 
   if (req.mode === 'navigate') {
+    if (![self.registration.scope, indexURL].includes(url.origin + url.pathname)) return;
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(VERSION).then((cache) => cache.put('./index.html', copy));
-          return res;
-        })
-        .catch(() => caches.match('./index.html'))
+        .catch(async () => (await caches.open(VERSION)).match('./index.html'))
     );
     return;
   }
-  // stale-while-revalidate：先给缓存壳（离线/秒开），后台拉新版
-  // 更新缓存，下次打开即新 UI——不再被旧壳长期挡住。
-  const isShell = SHELL.some((p) => url.pathname.endsWith(p.replace('./', '/')));
-  event.respondWith(
-    caches.match(req).then((hit) => {
-      const refresh = fetch(req).then((res) => {
-        if (res.ok && isShell) {
-          const copy = res.clone();
-          caches.open(VERSION).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      }).catch(() => hit);
-      return hit || refresh;
-    })
-  );
+  // 只响应无参数的清单资源。版本内用同一批文件，避免离线时脚本与样式版本混用。
+  if (!assets.has(url.href)) return;
+  event.respondWith(caches.open(VERSION).then(async cache => (await cache.match(req)) || fetch(req)));
 });

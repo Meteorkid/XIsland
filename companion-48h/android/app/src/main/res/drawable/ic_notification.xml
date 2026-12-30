@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：线条岛屿，纯白单色，符合系统 tint 规则 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M4,9.5h16a1,1 0 0 1 1,1v5a3.5,3.5 0 0 1 -3.5,3.5h-11A3.5,3.5 0 0 1 3,15.5v-5a1,1 0 0 1 1,-1zM8,5h8a1,1 0 0 1 0,2H8a1,1 0 0 1 0,-2z"/>
+</vector>

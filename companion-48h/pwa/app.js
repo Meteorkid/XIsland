@@ -20,10 +20,15 @@ import {
 import { PathSelector, classifyCandidate, DEFAULT_STUN_SERVERS, PATH_LABELS as PROBE_LABELS } from './path-probe.mjs';
 import {
   SETTINGS_KEY, QUALITY_PRESETS, PUSH_CATEGORIES, normalizeSettings, qualityPreset,
-  shouldNotify, normalizeWindows, filterWindows, identityView, clampView, zoomAt,
+  shouldNotify, normalizeWindows, filterWindows, filterTasks, identityView, clampView, zoomAt,
   panBy, doubleTapView, KEY_ROWS, MODIFIER_KEYS, buildKeyEvent, interpretPadGesture,
 } from './ui-logic.mjs';
+import { initViewer } from './viewer.mjs';
 import { initCompanionFeatures } from './features-ui.mjs';
+import {
+  installShell, describeShell, speechInsert, shouldReconnectOnVisible,
+  reconnectBackoffMs, MAX_WS_RETRIES, formatShellDiagnostics,
+} from './shell-bridge.mjs';
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -34,6 +39,7 @@ const els = {
   degraded: $('degradedBanner'), degradedText: $('degradedText'),
   progress: $('progress'),
   approvalList: $('approvalList'), approvalCount: $('approvalCount'),
+  statusSearch: $('statusSearch'), statusFilter: $('statusFilter'),
   statusList: $('statusList'), statusUpdated: $('statusUpdated'),
   msgLog: $('msgLog'), composer: $('composer'), textInput: $('textInput'), sendHint: $('sendHint'),
   pairForm: $('pairForm'), inRoom: $('inRoom'), inToken: $('inToken'), inSignal: $('inSignal'),
@@ -57,6 +63,12 @@ const els = {
   glassTint: $('glassTint'), glassTintValue: $('glassTintValue'),
   glassTintNote: $('glassTintNote'), btnGlassReset: $('btnGlassReset'),
   tabApprovalBadge: $('tabApprovalBadge'),
+  btnMic: $('btnMic'),
+  activeWindowBar: $('activeWindowBar'), activeWindowName: $('activeWindowName'),
+  btnGoStage: $('btnGoStage'), goStageText: $('goStageText'),
+  windowsPageCount: $('windowsPageCount'),
+  kpiApproval: $('kpiApproval'), kpiRunning: $('kpiRunning'), kpiCompleted: $('kpiCompleted'),
+  btnManualPair: $('btnManualPair'),
 };
 
 const LS_KEY = 'xisland-pwa-pairing-v1';
@@ -65,19 +77,20 @@ const LS_KEY = 'xisland-pwa-pairing-v1';
 // 标注，且仅在确需降级时写）。旧版明文 PKCS8 在启动时迁移并清除。
 const LS_SIGNING = 'xisland-pwa-signing-v1';
 const PATH_LABELS = PROBE_LABELS; // lan/ipv6/stun/relay-chunk/state，只露类型+RTT
-const pathSelector = new PathSelector(); // 首帧优先：state 起步，分片先出帧，直连通了再切
+let pathSelector = new PathSelector(); // 首帧优先：state 起步，分片先出帧，直连通了再切
 const STATE_META = {
-  approval: { label: '待审批', icon: '✋', order: 0 },
-  running: { label: '进行中', icon: '●', order: 1 },
-  waiting: { label: '等待中', icon: '◐', order: 2 },
-  failed: { label: '失败', icon: '✕', order: 3 },
-  completed: { label: '已完成', icon: '✓', order: 4 },
-  idle: { label: '空闲', icon: '○', order: 5 },
+  approval: { label: '待审批', order: 0, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 6.2v4.3M10 13.6h.01"/></svg>' },
+  running: { label: '进行中', order: 1, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5" opacity=".32"/><path d="M10 2.5A7.5 7.5 0 0 1 17.5 10"/></svg>' },
+  waiting: { label: '等待中', order: 2, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.8v4.4l2.8 1.6"/></svg>' },
+  failed: { label: '失败', order: 3, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m7.5 7.5 5 5m0-5-5 5"/></svg>' },
+  completed: { label: '已完成', order: 4, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="m6.8 10.3 2.2 2.2 4.2-4.6"/></svg>' },
+  idle: { label: '空闲', order: 5, svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="6.5" opacity=".7"/></svg>' },
 };
 
 const S = {
   mode: 'idle', // idle | connecting | live | degraded | demo | error
   room: '', token: '', signal: '', iceServers: null,
+  directToken: '', manualClose: false, pendingFocus: null,
   // companion-48h/signaling 约定：一次性令牌兑换 guestToken 后进 WS 房间
   pairingId: '', server: '', redeemPath: '', guestToken: '', wsPath: '',
   // guest token scope（v2.1）：null=本地直连不限；数组=房间配对授权
@@ -96,14 +109,15 @@ const S = {
   // offer（查看端等它、别抢），false=host 未开启（别 offer，直接帧流降级）
   hostWebRTC: null,
   frameMode: false, lastFrameAt: 0, lastFrameUrl: '', frameSeq: -1,
+  decoding: null, queuedFrame: null, videoTrack: null,
   lastVideoTime: -1, lastVideoAdvanceAt: 0, videoLive: false,
   approvals: new Map(), statuses: new Map(),
-  timers: {}, wsRetries: 0, manualClose: false, pathType: '',
-  confirmArm: new Map(),
-  // v2：最近活跃的代理会话（状态/审批/hello 上报），注入消息默认带它；
+  timers: {}, wsRetries: 0, pathType: '', connection: null,
+  // 仅跟踪捕获会话，其他任务更新不能改变输入目标。
   // 审批决定永远用审批项自己的 sessionId，不用这个兜底值。
   activeSessionId: '',
   chunkReassembler: new FrameChunkReassembler({ timeoutMs: 3000 }),
+  display: null, activeDisplay: null,
   windows: [], selectedCaptureId: null, windowsLoading: false, lastWindowReqAt: 0,
   view: identityView(), stickyMods: new Set(),
   unsupported: { key: false, pointer: false },
@@ -135,21 +149,331 @@ function uid(prefix) {
   return prefix + '-' + Math.random().toString(36).slice(2, 9);
 }
 
+/* ---------- 原生壳（Android / iOS 原生 App 里跑同一个 PWA） ----------
+   壳负责系统通知、语音识别、触觉、后台保活；页面只调一套统一 API，
+   浏览器里自动降级回网页能力，不出现平台分支散落各处。 */
+let shell = null;
+let adjustKeyboard;
+/* ---------- 多页路由（iOS 26 独立分区页，保留全部实时节点与草稿） ---------- */
+const VALID_TABS = ['stage', 'windows', 'approval', 'settings'];
+const tabHistory = [];
+const tabScroll = new Map();
+let activeTab = 'stage';
+
+function isSplitNavMode() {
+  if (document.documentElement.getAttribute('data-fold-hinge') === 'vertical') return true;
+  return Boolean(window.matchMedia && window.matchMedia('(min-width: 744px) and (min-height: 501px)').matches);
+}
+function syncNavMode() {
+  const mode = isSplitNavMode() ? 'split' : 'tabs';
+  document.documentElement.dataset.navMode = mode;
+  return mode;
+}
+function setTabVisual(tab) {
+  const links = document.querySelectorAll('.tabbar a[data-tab]');
+  for (const a of links) {
+    const on = a.dataset.tab === tab;
+    a.classList.toggle('is-active', on);
+    if (on) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+}
+function switchTab(nextTab, opts = {}) {
+  if (!VALID_TABS.includes(nextTab)) return false;
+  const { pushHistory = true, updateHash = true, scrollTo = '', instant = true, haptic = false } = opts;
+  const prev = activeTab;
+  const mode = syncNavMode();
+  if (prev !== nextTab) {
+    if (mode === 'tabs') tabScroll.set(prev, window.scrollY || 0);
+    if (pushHistory && mode === 'tabs') {
+      const idx = tabHistory.lastIndexOf(prev);
+      if (idx >= 0) tabHistory.splice(idx, 1);
+      tabHistory.push(prev);
+      if (tabHistory.length > 6) tabHistory.shift();
+    }
+  }
+  activeTab = nextTab;
+  document.documentElement.dataset.activeTab = nextTab;
+  setTabVisual(nextTab);
+  if (updateHash && mode === 'tabs') {
+    const targetHash = '#page-' + nextTab;
+    if (location.hash !== targetHash) {
+      try { history.replaceState(null, '', location.pathname + location.search + targetHash); } catch { /* noop */ }
+    }
+  }
+  if (haptic) buzz(10);
+  if (scrollTo) {
+    const target = document.getElementById(scrollTo);
+    if (target) {
+      requestAnimationFrame(() => target.scrollIntoView({ behavior: instant ? 'instant' : 'smooth', block: 'start' }));
+      return true;
+    }
+  }
+  if (mode === 'tabs' && prev !== nextTab) {
+    const savedY = opts.resetScroll ? 0 : (tabScroll.get(nextTab) || 0);
+    window.scrollTo({ top: savedY, behavior: 'instant' });
+  }
+  return true;
+}
+function syncKpiStrip() {
+  if (els.kpiApproval) els.kpiApproval.textContent = String(S.approvals.size);
+  if (els.kpiRunning) {
+    let n = 0;
+    for (const s of S.statuses.values()) if (s.state === 'running' || s.state === 'waiting') n += 1;
+    els.kpiRunning.textContent = String(n);
+  }
+  if (els.kpiCompleted) {
+    let n = 0;
+    for (const s of S.statuses.values()) if (s.state === 'completed') n += 1;
+    els.kpiCompleted.textContent = String(n);
+  }
+}
+
+function focusApproval(requestId, sessionId) {
+  const cardSection = document.getElementById('approvalCard');
+  let target = null;
+  if (requestId) {
+    const cards = els.approvalList.querySelectorAll('.approval[data-request-id]');
+    for (const c of cards) {
+      if (c.dataset.requestId !== requestId || (sessionId && c.dataset.sessionId !== sessionId)) continue;
+      target = c;
+      break;
+    }
+  }
+  if (document.documentElement.classList.contains('viewing') && target) {
+    viewer.revealApproval();
+  } else {
+    switchTab('approval', { resetScroll: !target });
+  }
+  const scrollTarget = target || cardSection;
+  if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') {
+    scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  if (target) {
+    target.classList.remove('is-focused');
+    void target.offsetWidth;
+    target.classList.add('is-focused');
+    setTimeout(() => target.classList.remove('is-focused'), 2600);
+    toast('已定位到待审批', 2200);
+    return true;
+  }
+  toast(requestId ? '这条审批可能已处理或过期' : '已切到审批列表', 2600);
+  return false;
+}
+function insertSpeechText(text) {
+  const input = els.textInput;
+  const caret = typeof input.selectionStart === 'number' ? input.selectionStart : input.value.length;
+  const next = speechInsert(input.value, text, caret);
+  input.value = next.value;
+  try { input.setSelectionRange(next.caret, next.caret); } catch { /* noop */ }
+  input.focus();
+  els.btnMic.classList.remove('is-listening');
+  updateSendHint();
+}
+/* 壳收到返回手势：先关弹窗/全屏/扫码/自检，再回上一分区页，最后才退到后台。 */
+function shellBack() {
+  els.btnMic.classList.remove('is-listening');
+  if (displayDialog.open) { displayDialog.close(); return true; }
+  if (viewer.back()) return true;
+  if (!els.scanOverlay.hidden) { stopScan(); return true; }
+  const diag = document.getElementById('shellDiag');
+  if (diag && diag.open) { diag.open = false; return true; }
+  if (syncNavMode() === 'tabs' && activeTab !== 'stage') {
+    const prev = tabHistory.pop() || 'stage';
+    switchTab(prev, { pushHistory: false });
+    return true;
+  }
+  return false;
+}
+function syncNotifyState() {
+  if (!els.notifyState || !els.btnNotifyPerm) return;
+  if (shell?.available) {
+    const info = shell.info;
+    const allowed = info?.supports.notify;
+    const action = info?.notificationAction;
+    const waiting = !info || action === 'pending';
+    els.notifyState.textContent = waiting ? '正在检查通知权限' : allowed ? '系统通知已开启'
+      : action === 'request' ? '仅在本页提醒' : '系统通知未开启，可在设置里打开';
+    els.btnNotifyPerm.hidden = waiting || Boolean(allowed);
+    els.btnNotifyPerm.disabled = waiting;
+    els.btnNotifyPerm.textContent = action === 'settings' ? '打开通知设置' : action ? '开启系统通知' : '如何开启';
+    return;
+  }
+  if (!('Notification' in window)) {
+    els.notifyState.textContent = '此浏览器不支持系统通知';
+    els.btnNotifyPerm.disabled = true;
+    return;
+  }
+  const map = { granted: '系统通知已开启', denied: '系统通知被浏览器拒绝', default: '系统通知未开启' };
+  els.notifyState.textContent = map[Notification.permission] || '';
+  els.btnNotifyPerm.hidden = Notification.permission === 'granted';
+}
+let speechId = '';
+let recognition = null;
+function discardSpeech() {
+  speechId = '';
+  const previous = recognition;
+  recognition = null;
+  previous?.abort?.();
+  if (shell?.available) shell.cancelSpeech();
+  els.btnMic.classList.remove('is-listening');
+}
+function startSpeechInput() {
+  if (speechId || recognition) return;
+  if (shell?.info?.supports.speak) {
+    els.btnMic.classList.add('is-listening');
+    speechId = uid('speech');
+    if (!shell.speak(speechId)) discardSpeech();
+    return;
+  }
+  const WebSpeech = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!WebSpeech) { toast('这个浏览器不支持语音输入，可用系统键盘听写'); return; }
+  const rec = new WebSpeech();
+  recognition = rec;
+  rec.lang = 'zh-CN';
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  els.btnMic.classList.add('is-listening');
+  rec.onresult = (ev) => {
+    if (recognition !== rec) return;
+    const text = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : '';
+    if (text) insertSpeechText(text);
+  };
+  rec.onerror = () => { if (recognition === rec) toast('没听清，再说一次'); };
+  rec.onend = () => { if (recognition === rec) { recognition = null; els.btnMic.classList.remove('is-listening'); } };
+  try { rec.start(); } catch { discardSpeech(); }
+}
+shell = installShell({
+  handlers: {
+    onSpeech: (text, id, error) => {
+      if (!speechId || id !== speechId) return;
+      speechId = '';
+      els.btnMic.classList.remove('is-listening');
+      if (error) return toast(error);
+      insertSpeechText(text);
+    },
+    onBack: () => shellBack(),
+    onToast: (text) => { els.btnMic.classList.remove('is-listening'); toast(text); },
+    onReady: () => {
+      // 已在原生壳里就别再劝用户「添加到主屏幕」，直接显示当前壳与真实权限状态
+      const hint = document.getElementById('installHint');
+      if (hint) hint.textContent = describeShell(shell);
+      els.btnInstall.hidden = true;
+      if (window.XIslandGlass?.chromeInfo) shell.setTheme(window.XIslandGlass.chromeInfo());
+      syncNotifyState();
+      renderShellDiag();
+    },
+    onInsets: () => {
+      renderShellDiag();
+      adjustKeyboard?.();
+    },
+    onFold: () => { syncNavMode(); renderShellDiag(); },
+    onNotifyTap: (detail) => {
+      if (shell?.available) {
+        shell.log('info', 'notifyTap', detail.category || 'system');
+      }
+      renderShellDiag();
+      if (detail.category === 'approval' || detail.requestId) {
+        if (detail.requestId && detail.sessionId && !S.approvals.has(detail.requestId) &&
+            S.guestToken && S.mode !== 'demo') {
+          S.pendingFocus = { requestId: detail.requestId, sessionId: detail.sessionId,
+            pairingId: S.pairingId, expires: Date.now() + 60000 };
+          toast('连接原设备后将定位待审批。');
+          return;
+        }
+        focusApproval(detail.requestId, detail.sessionId);
+        return;
+      }
+      toast(detail.body || detail.title || '来自 Mac 的提醒', 3000);
+    },
+    // 原生扫码回来的原始串，和网页扫码走同一条配对解析与连接路径
+    onScan: (text) => {
+      const p = parsePairingText(text);
+      if (p && applyPairing(p)) {
+        if (shell?.available) shell.log('info', 'scan', 'accepted');
+        toast('配对信息已填好，正在连接');
+        renderShellDiag();
+        connect();
+      } else {
+        if (shell?.available) shell.log('warn', 'scan', 'invalid-qr');
+        renderShellDiag();
+        toast('这个二维码不是配对码', 4000);
+      }
+    },
+  },
+});
+if (shell?.available) document.documentElement.classList.add('in-shell');
+function renderShellDiag() {
+  const sumEl = document.getElementById('shellDiagSummary');
+  const evEl = document.getElementById('shellDiagEvents');
+  if (!sumEl || !evEl) return;
+  const diag = formatShellDiagnostics(shell, {
+    width: window.innerWidth, height: window.innerHeight,
+    mode: S.mode, wsOpen: S.wsOpen, wsRetries: S.wsRetries, pathType: S.pathType,
+  });
+  sumEl.textContent = diag.summary;
+  evEl.textContent = diag.events.length ? diag.events.join('\n') : '暂无事件';
+}
+const shellDiagEl = document.getElementById('shellDiag');
+function refreshOpenDiagnostics() {
+  if (shellDiagEl?.open) renderShellDiag();
+}
+shellDiagEl?.addEventListener('toggle', refreshOpenDiagnostics);
+window.addEventListener('resize', refreshOpenDiagnostics);
+const btnDiagRefresh = document.getElementById('btnDiagRefresh');
+if (btnDiagRefresh) btnDiagRefresh.addEventListener('click', () => {
+  if (shell?.available) shell.refreshInfo();
+  renderShellDiag();
+  toast('已刷新壳状态', 1800);
+});
+const btnDiagClear = document.getElementById('btnDiagClear');
+if (btnDiagClear) btnDiagClear.addEventListener('click', () => {
+  if (shell && typeof shell.clearEvents === 'function') shell.clearEvents();
+  renderShellDiag();
+  toast('已清空日志', 1800);
+});
+renderShellDiag();
+els.btnMic.addEventListener('click', () => startSpeechInput());
+/* 连接状态同步给壳：活着的时候壳才开前台保活，断开就收，别留僵尸通知。 */
+function shellSession(mode) {
+  try { if (shell?.available) shell.setSessionState(mode); } catch { /* 壳不在就什么都不做 */ }
+}
+
 /* ---------- 设置（本机持久化；触控板默认关） ---------- */
 const settings = (() => {
   try { return normalizeSettings(JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null')); }
   catch { return normalizeSettings(null); }
 })();
+const viewer = initViewer({
+  stage: els.stage, input: $('inputCard'), pad: els.touchpadCard, approvals: $('approvalCard'), toast: els.toast,
+  capabilities: () => ({
+    canType: S.mode === 'demo' || (S.wsOpen && hasGuestScope(S.guestScopes, 'inject')),
+    enablePad: settings.touchpad,
+    count: S.approvals.size,
+  }),
+  onClosePanel: releaseModifiers,
+});
 function saveSettings() {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* 私密模式忽略 */ }
 }
 function buzz(ms = 40) {
-  if (settings.haptics && navigator.vibrate) navigator.vibrate(ms);
+  if (!settings.haptics) return;
+  // 原生壳里 iOS 没有 navigator.vibrate，走壳的 Taptic；Android 用系统 Vibrator
+  if (shell?.available) { shell.vibrate(ms); return; }
+  if (navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) {
+    navigator.vibrate(ms);
+  }
 }
 /* 分类静音只关提醒（震动/系统通知），内容永远照常渲染。 */
-function notify(category, title, body) {
+function notify(category, title, body, meta = {}) {
   if (!shouldNotify(settings, category)) return;
   buzz(category === 'approval' ? 70 : 35);
+  // 原生壳：系统通知交壳发（后台也能弹），不再叠网页通知；
+  // 用户没给通知权限时别把提醒吞掉，退回到页面内提示
+  if (shell?.available) {
+    if (shell.info && shell.info.supports && shell.info.supports.notify === false) { toast(title, 3000); return; }
+    shell.notify(title, body, category, meta); return;
+  }
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try { new Notification(title, { body, tag: 'xisland-' + category }); } catch { /* iOS 需主屏 App */ }
   }
@@ -172,29 +496,27 @@ const STEP_DETAIL = {
 function setProgressDetail(text) { els.progressDetail.textContent = text; }
 function resetProgress() {
   ['pair', 'signal', 'negotiate', 'media', 'path'].forEach((s) => setStep(s, ''));
-  els.chipPath.textContent = '路径 · 未知';
+  els.chipPath.textContent = '路径未知';
   setProgressDetail('尚未连接。进度只显示阶段、路径类型与延迟，不显示地址或编号。');
   S.pathType = '';
 }
 function setPill(kind, text) {
   els.dot.className = 'dot dot-' + kind;
   els.pillText.textContent = text;
+  els.pillText.title = text;
+}
+function renderPath(current) {
+  S.pathType = current.kind;
+  const { text } = pathSelector.uiState();
+  els.chipPath.textContent = text;
+  setProgressDetail('当前路径：' + text);
+  setStep('path', current.kind === 'state' ? 'is-active' : 'is-done');
 }
 function setPathType(type, rttMs = null) {
-  if (!type) return;
-  const cur = pathSelector.report(type, rttMs);
-  S.pathType = cur.kind;
-  const ui = pathSelector.uiState(); // 只有类型与 RTT，绝无 IP/编号
-  els.chipPath.textContent = '路径 · ' + ui.text;
-  setProgressDetail('当前路径：' + ui.text + '（只显示类型与延迟）');
-  setStep('path', cur.kind === 'state' ? 'is-active' : 'is-done');
+  if (type) renderPath(pathSelector.report(type, rttMs));
 }
 function failPathType(type) {
-  const cur = pathSelector.fail(type);
-  S.pathType = cur.kind;
-  const ui = pathSelector.uiState();
-  els.chipPath.textContent = '路径 · ' + ui.text;
-  setProgressDetail('当前路径：' + ui.text + '（只显示类型与延迟）');
+  renderPath(pathSelector.fail(type));
 }
 
 /* ---------- 配对解析：URL / xisland:// / JSON / 查询串 ---------- */
@@ -254,13 +576,23 @@ function normalizePairing(j) {
   if (Array.isArray(j.iceServers)) out.iceServers = j.iceServers;
   return out;
 }
+function clearPairing() {
+  Object.assign(S, { room: '', token: '', directToken: '', pendingFocus: null, pairingId: '', server: '', redeemPath: '', guestToken: '',
+    wsPath: '', guestScopes: null, deviceFingerprint: '', hostFingerprint: '', signingAlg: '',
+    hs256KeyB64url: '', iceServers: null });
+}
+
 function applyPairing(p) {
-  if (!p) return false;
-  if (p.pairingId) { S.pairingId = p.pairingId; els.inRoom.value = p.pairingId; }
-  else if (p.room) els.inRoom.value = p.room;
-  if (p.token) els.inToken.value = p.token;
-  if (p.server) { S.server = p.server; els.inSignal.value = p.server; }
-  else if (p.signal) els.inSignal.value = p.signal;
+  if (!p || !(p.room || p.pairingId) || !(p.token || p.guestToken)) return false;
+  // 完整新码与一次性兑换凭据绑定。不要把旧房间地址、权限或令牌带入新连接。
+  if (S.connection || S.mode === 'demo') disconnect();
+  clearPairing();
+  S.pairingId = p.pairingId || '';
+  S.server = p.server || '';
+  S.room = p.room || '';
+  els.inRoom.value = S.pairingId || S.room;
+  els.inToken.value = p.token || '';
+  els.inSignal.value = S.server || p.signal || '';
   if (p.redeemPath) S.redeemPath = p.redeemPath;
   if (p.guestToken) S.guestToken = p.guestToken;
   if (p.wsPath) S.wsPath = p.wsPath;
@@ -271,11 +603,11 @@ function applyPairing(p) {
     S.guestScopes = normalizeGuestScopes(p.guestScopes) || [...LEGACY_GUEST_SCOPES];
   }
   if (p.iceServers) S.iceServers = p.iceServers;
-  return Boolean(p.room || p.token || p.pairingId);
+  return true;
 }
 function savePairing() {
-  if (!els.inRemember.checked) { localStorage.removeItem(LS_KEY); return; }
   try {
+    if (!els.inRemember.checked) { localStorage.removeItem(LS_KEY); return; }
     localStorage.setItem(LS_KEY, JSON.stringify({
       room: S.room || els.inRoom.value.trim(),
       // 一次性令牌兑换后即失效，只存 guestToken 以便 24h 内重连
@@ -300,7 +632,6 @@ function loadSavedPairing() {
     // 旧版把 HS256 派生密钥明文存在配对记录里：搬到带降级标注的
     // 签名记录，并把配对记录重写干净（私钥字段同理，一并剔除）。
     if (p.hs256KeyB64url || p.edPrivatePkcs8) {
-      if (p.hs256KeyB64url && !S.hs256KeyB64url) S.hs256KeyB64url = p.hs256KeyB64url;
       try {
         const saved = readSigningRecord() || {};
         if (p.hs256KeyB64url && !readHs256KeyB64url(saved)) {
@@ -420,7 +751,8 @@ function sendV2(msg, roomKind = 'notice', roomPayload = null) {
 function sendControlLarge(kind, payload) {
   const msg = {
     v: 2, type: 'control', kind, id: uid(kind),
-    sessionId: (payload && payload.sessionId) || S.activeSessionId || undefined,
+    // 只关注窗口时不能把另一个活跃会话附带给 Host。
+    sessionId: payload?.sessionId || (kind.startsWith('attachment-') ? S.activeSessionId : '') || undefined,
     ts: Date.now(), payload,
   };
   if (S.dc && S.dc.readyState === 'open') {
@@ -482,6 +814,8 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
     hs256KeyBytes,
     pairingToken: S.token || undefined,
   });
+  // 签名是异步的，期间可能已撤销、超时或换到另一台设备。
+  if (!isCurrentApproval(approval)) return '';
   const msg = {
     v: 2, type: 'approval', kind: 'decision', id: uid('decision'),
     sessionId: approval.sessionId || undefined, ts: Date.now(),
@@ -495,14 +829,17 @@ async function sendApprovalDecision(approval, kind, extra = {}) {
     decision: kind === 'approve' ? 'approved' : kind === 'deny' ? 'denied' : kind,
     envelope,
   };
-  return sendV2(msg, 'approval-result', roomPayload);
+  const via = sendV2(msg, 'approval-result', roomPayload);
+  // 只有信令拒绝投递才可重试。中转层的 ack 不等于 Mac 接受了审批。
+  approval.deliveryId = via === 'signaling' ? msg.id : null;
+  return via;
 }
 /* 窗口/画质/按键/指针等 control：v2 信封，房间降级整包进
    status/control，signaling 按 nested kind 做 scope 门禁。 */
-function sendControl(kind, fields = {}) {
+function sendControl(kind, fields = {}, captureSession = S.activeSessionId) {
   const msg = {
     v: 2, type: 'control', kind, id: uid(kind),
-    sessionId: S.activeSessionId || undefined, ts: Date.now(),
+    sessionId: captureSession || undefined, ts: Date.now(),
     payload: { ...fields },
   };
   return sendV2(msg, 'control', msg);
@@ -549,23 +886,101 @@ function applyQuality(send = true) {
     sendControl('setQuality', { fps: q.fps });
   }
 }
+const displayDialog = $('confirmDisplayDialog');
+let displayPrompt = null;
+function renderDisplay() {
+  const active = S.activeDisplay != null;
+  $('displayChoice').hidden = !S.display && !active;
+  $('btnShareDisplay').hidden = active;
+  $('btnStopDisplay').hidden = !active;
+  $('displayDescription').textContent = active ? '正在查看整屏'
+    : S.display ? 'Mac 允许整屏 · ' + S.display.width + ' × ' + S.display.height : '';
+}
+function clearDisplayChoice() {
+  if (displayDialog.open) displayDialog.close();
+  displayPrompt = S.display = S.activeDisplay = null;
+  renderDisplay();
+}
+$('btnShareDisplay').addEventListener('click', () => {
+  if (!S.display || !S.wsOpen || !hasGuestScope(S.guestScopes, 'view')) return;
+  displayPrompt = { id: S.display.displayID, connection: S.connection };
+  displayDialog.showModal();
+});
+$('cancelDisplay').addEventListener('click', () => displayDialog.close());
+$('confirmDisplay').addEventListener('click', () => {
+  const prompt = displayPrompt;
+  displayDialog.close();
+  displayPrompt = null;
+  if (!prompt || prompt.id !== S.display?.displayID || prompt.connection !== S.connection) return;
+  selectWindow({ displayID: prompt.id, title: '整块屏幕', appName: 'Mac' });
+});
+$('btnStopDisplay').addEventListener('click', () => {
+  if (S.activeDisplay == null) return;
+  if (!sendControl('stopCapture')) return disconnect();
+  clearTimeout(S.timers.stopDisplay);
+  const session = S.activeSessionId;
+  S.timers.stopDisplay = setTimeout(() => {
+    if (session === S.activeSessionId && S.activeDisplay != null) disconnect();
+  }, 3000);
+});
 function selectWindow(win) {
-  S.selectedCaptureId = win.captureId;
-  renderWindows();
-  updateWindowChip();
-  buzz(25);
-  if (S.mode === 'demo') { drawDemoFrame(win); toast('演示：已切到「' + win.title + '」'); return; }
-  if (!hasGuestScope(S.guestScopes, 'view')) { toast('这次配对没有「查看」权限'); return; }
+  if (S.mode === 'demo') {
+    S.selectedCaptureId = win.captureId;
+    renderWindows(); updateWindowChip(); drawDemoFrame(win);
+    toast('演示：已切到「' + win.title + '」');
+    return;
+  }
+  if (!hasGuestScope(S.guestScopes, 'view')) return toast('这次配对没有「查看」权限');
+  if (!S.wsOpen) return toast('还没连上，先配对连接');
   const q = qualityPreset(settings);
-  const via = sendControl('startCapture', {
-    windowID: win.captureId, maxWidth: q.maxWidth, fps: q.fps,
-  });
-  toast(via ? '正在切到「' + win.title + '」…' : '还没连上，先配对连接');
+  const source = win.displayID != null ? { displayID: win.displayID, confirmDisplay: true } : { windowID: win.captureId };
+  const session = uid('capture');
+  if (!sendControl('startCapture', { ...source, maxWidth: q.maxWidth, fps: q.fps }, session)) {
+    toast('没有切换成功，请重新连接');
+    return;
+  }
+  S.activeSessionId = session;
+  S.videoTrack = null;
+  S.videoLive = false;
+  els.video.srcObject = null;
+  S.activeDisplay = win.displayID ?? null;
+  S.selectedCaptureId = win.captureId ?? null;
+  renderWindows(); updateWindowChip(); renderDisplay();
+  resetFrames();
+  resetView();
+  buzz(25);
+  if (!S.videoLive) {
+    setStep('media', 'is-active');
+    els.stageEmpty.hidden = false;
+    els.stageTitle.textContent = '等待首帧';
+    els.stageHint.textContent = win.appName + ' · ' + win.title;
+    clearTimeout(S.timers.media);
+    S.timers.media = setTimeout(() => {
+      if (S.activeSessionId !== session || S.videoLive || S.lastFrameAt) return;
+      enterDegraded('没有收到画面，请检查 Mac 上的屏幕录制权限后重试');
+    }, 10000);
+  }
+  if (syncNavMode() === 'tabs') switchTab('stage', { resetScroll: true });
+  else els.stage.scrollIntoView({ block: 'start', behavior: 'instant' });
 }
 function updateWindowChip() {
+  const showActive = S.mode === 'live' || S.mode === 'degraded' || S.mode === 'demo';
+  if (S.activeDisplay != null) {
+    els.chipWindow.hidden = false;
+    els.chipWindow.textContent = 'Mac 整屏';
+    if (els.activeWindowBar) els.activeWindowBar.hidden = !showActive;
+    if (els.activeWindowName) els.activeWindowName.textContent = 'Mac 整块屏幕';
+    if (els.btnGoStage) els.btnGoStage.hidden = !showActive;
+    if (els.goStageText) els.goStageText.textContent = '查看当前整屏';
+    return;
+  }
   const win = S.windows.find((w) => String(w.captureId) === String(S.selectedCaptureId));
   els.chipWindow.hidden = !win;
   if (win) els.chipWindow.textContent = win.appName + ' · ' + win.title;
+  if (els.activeWindowBar) els.activeWindowBar.hidden = !showActive || !S.windows.length;
+  if (els.activeWindowName) els.activeWindowName.textContent = win ? (win.appName + ' · ' + win.title) : '选择要查看的窗口';
+  if (els.btnGoStage) els.btnGoStage.hidden = !showActive || !win;
+  if (els.goStageText) els.goStageText.textContent = win ? ('返回画面 · ' + win.title) : '返回画面';
 }
 /* 缩略图占位 tone：按 appName+title 确定性 hash 分 6 种（v3.7），
    同一窗口每次同色、四卡不雷同；真实截图覆盖后无影响 */
@@ -577,8 +992,10 @@ function thumbToneClass(win) {
 }
 function renderWindows() {
   const list = filterWindows(S.windows, els.windowSearch.value);
-  els.windowsNote.textContent = S.windows.length
+  const countText = S.windows.length
     ? S.windows.length + ' 个窗口' + (S.mode === 'demo' ? '（演示）' : '') : '';
+  els.windowsNote.textContent = countText;
+  if (els.windowsPageCount) els.windowsPageCount.textContent = countText;
   els.windowGrid.innerHTML = '';
   if (S.windowsLoading && !S.windows.length) {
     for (let i = 0; i < 4; i += 1) {
@@ -617,25 +1034,34 @@ function renderWindows() {
     ini.className = 'window-initials';
     ini.textContent = win.initials;
     thumb.append(dots, ini);
-    if (String(win.captureId) === String(S.selectedCaptureId)) {
-      const live = document.createElement('span');
-      live.className = 'window-live';
-      live.textContent = '正在看';
-      thumb.appendChild(live);
-    }
     const title = document.createElement('div');
     title.className = 'window-title';
     title.textContent = win.title;
+    const foot = document.createElement('div');
+    foot.className = 'window-foot';
     const meta = document.createElement('div');
     meta.className = 'window-meta';
     meta.textContent = win.appName + ' · ' + win.width + '×' + win.height
       + (win.onScreen ? '' : ' · 不在当前屏');
-    card.append(thumb, title, meta);
+    foot.appendChild(meta);
+    if (selected) {
+      const live = document.createElement('span');
+      live.className = 'window-live';
+      live.textContent = '正在看';
+      foot.appendChild(live);
+    }
+    card.append(thumb, title, foot);
     card.addEventListener('click', () => selectWindow(win));
     els.windowGrid.appendChild(card);
   }
 }
-function handleWindows(list) {
+function handleWindows(list, displays) {
+  const candidate = Array.isArray(displays) ? displays[0] : null;
+  S.display = candidate && Number.isInteger(candidate.displayID) && candidate.displayID > 0 &&
+    Number.isFinite(candidate.width) && Number.isFinite(candidate.height) &&
+    hasGuestScope(S.guestScopes, 'view') ? candidate : null;
+  if (displayDialog.open && displayPrompt?.id !== S.display?.displayID) displayDialog.close();
+  renderDisplay();
   S.windowsLoading = false;
   S.windows = normalizeWindows(list);
   if (S.selectedCaptureId != null
@@ -772,13 +1198,14 @@ async function generateDevicePublicKey(identity) {
     return b64Encode(randomBytes(32));
   }
 }
-async function redeemPairing() {
+async function redeemPairing(signal) {
   const base = (S.server || location.origin).replace(/\/+$/, '');
   const path = S.redeemPath || ('/v1/pairings/' + encodeURIComponent(S.pairingId) + '/redeem');
   // 先探测签名能力、预派生 HS256 密钥，再兑换一次性令牌：
   // 局域网 HTTP 非安全上下文无 WebCrypto 时走纯 JS HS256；
   // 探测不过直接中止，令牌不烧，用户换入口还能再扫同一码。
   const probe = await probeSigningCapability();
+  if (signal.aborted) return;
   if (!probe.ok) {
     throw new Error('这台手机当前浏览器签不了名（配对码还没用，不用换新码）：换系统浏览器打开本页，或改走 HTTPS 入口再扫');
   }
@@ -786,10 +1213,11 @@ async function redeemPairing() {
   // Ed25519 只在探测确认可用时才注册公钥；否则注册了也签不了
   const identity = probe.ed25519 ? await loadSigningIdentity() : null;
   const devicePublicKey = await generateDevicePublicKey(identity);
+  if (signal.aborted) return;
   let res;
   try {
     res = await fetch(base + path, {
-      method: 'POST',
+      signal, method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token, deviceName: 'XIsland PWA', devicePublicKey }),
     });
@@ -797,6 +1225,7 @@ async function redeemPairing() {
     throw new Error('配对服务连不上：确认信令服务地址可达');
   }
   const data = await res.json().catch(() => ({}));
+  if (signal.aborted) return;
   if (!res.ok) {
     const code = data && data.error && data.error.code;
     const friendly = {
@@ -814,6 +1243,8 @@ async function redeemPairing() {
   S.deviceFingerprint = (data.device && data.device.fingerprint) || '';
   S.hostFingerprint = (data.host && data.host.fingerprint) || '';
   if (!S.room || !S.guestToken) throw new Error('配对响应不完整，重新扫码试试');
+  els.inToken.value = '';
+  S.token = ''; // 兑换前已派生签名材料，重连只使用当前房间的授权。
   // scope 以 redeem 下发为准（host 建配对时授权）；旧服务端不下发
   // 时降级最小权限 view，不默认全权。
   S.guestScopes = normalizeGuestScopes(data.guestScopes) || [...LEGACY_GUEST_SCOPES];
@@ -845,21 +1276,53 @@ function roomWsUrl() {
   const sep = path.includes('?') ? '&' : '?';
   return base + path + sep + 'token=' + encodeURIComponent(S.guestToken);
 }
-async function connect() {
+async function connect(retrying = false) {
   const roomInput = els.inRoom.value.trim();
   const token = els.inToken.value.trim();
   const signalInput = els.inSignal.value.trim();
+  // Mac 打印的 ?token= 仅在当前页面内存中用于同源 WebSocket 升级。
+  // 不回填表单、不持久化，也不作为可转发给编辑中地址的房间令牌。
+  const direct = !!S.directToken && !roomInput && !token && !signalInput;
+  if (retrying && S.signalingMode === 'local' && !direct) {
+    failConnect('连接信息已更改，请重新打开 Mac 提供的地址');
+    return;
+  }
+  if (!direct) S.directToken = '';
   const looksLikeServer = /^https?:\/\//i.test(signalInput) && !/\/ws(\?|$)/.test(signalInput);
+  // 修改了已记住的目标时，要求新码。自动重连也不能把旧配对发给编辑中的地址。
+  if (S.guestToken && (roomInput !== (S.pairingId || S.room) ||
+      (signalInput || location.origin) !== S.server || token)) {
+    if (retrying || !token) { failConnect('配对信息已更改，请重新扫码'); return; }
+    clearPairing();
+  }
+  if (retrying && S.signalingMode === 'generic' && (roomInput !== S.room ||
+      token !== S.token || normalizeSignalUrl(signalInput) !== S.signal)) {
+    failConnect('连接信息已更改，请确认目标后再点连接');
+    return;
+  }
   const useRoom = Boolean(S.guestToken || S.pairingId || looksLikeServer);
-  if (!roomInput || (!token && !S.guestToken)) { toast('先扫码，或填配对 ID 和令牌'); return; }
+  if (!direct && (!roomInput || (!token && !S.guestToken))) { toast('先扫码，或填配对 ID 和令牌'); return; }
   disconnect(false);
-  S.manualClose = false;
+  if (retrying) {
+    pathSelector = new PathSelector();
+    for (const item of S.approvals.values()) pathSelector.trackApproval(item.id);
+  } else {
+    clearRemoteView();
+    S.wsRetries = 0;
+    els.stage.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  S.connection = new AbortController();
+  const { signal } = S.connection;
   S.token = token;
-  S.signalingMode = useRoom ? 'room' : 'generic';
+  S.manualClose = false;
+  S.signalingMode = direct ? 'local' : useRoom ? 'room' : 'generic';
   if (useRoom) {
     if (looksLikeServer) S.server = signalInput;
     if (!S.server) S.server = location.origin;
-    if (!S.guestToken && !S.pairingId) S.pairingId = roomInput;
+    if (!S.guestToken && S.pairingId !== roomInput) {
+      S.pairingId = roomInput;
+      S.redeemPath = '';
+    }
     if (S.guestToken && !S.room) S.room = roomInput;
     // 已存 guestToken 重连且本地没存 scope（旧版配对）：先按最小
     // 权限 view 门禁 UI，welcome 下发真实授权后再更新。
@@ -871,13 +1334,16 @@ async function connect() {
     S.guestScopes = null; // 本地直连 / 通用房间：非 guest token，不限
   }
   S.mode = 'connecting';
+  shellSession('connecting');
+  els.toast.hidden = true;
+  $('stageActions').hidden = true;
   resetProgress();
   setStep('pair', 'is-active');
   setPill('connecting', useRoom && !S.guestToken ? '兑换配对中…' : '连接信令中…');
   els.btnDisconnect.hidden = false;
   els.stageEmpty.hidden = false;
   els.stageTitle.textContent = '正在连接 Mac…';
-  els.stageHint.textContent = '先配对进信令房间，再协商画面。进度只显示路径类型，不显示地址。';
+  els.stageHint.textContent = '正在建立连接，画面就绪后会自动显示。';
 
   // Mixed Content：HTTPS 页面先拦 http:// 配对服务 / ws:// 局域网信令，不发请求
   if (useRoom && S.server && !guardTargetUrl(S.server)) return;
@@ -885,34 +1351,43 @@ async function connect() {
 
   if (useRoom && !S.guestToken) {
     try {
-      await redeemPairing();
+      await redeemPairing(signal);
     } catch (err) {
-      failConnect(err.message || '配对失败');
+      if (!signal.aborted) failConnect(err.message || '配对失败');
       return;
     }
-    if (S.manualClose) return;
+    if (signal.aborted) return;
   }
   setStep('pair', 'is-done');
   setStep('signal', 'is-active');
   setPill('connecting', '连接信令中…');
   S.signal = useRoom ? roomWsUrl() : normalizeSignalUrl(signalInput);
+  if (direct) {
+    const url = new URL(defaultSignalUrl());
+    url.searchParams.set('token', S.directToken);
+    S.signal = url.href;
+  }
   if (!guardTargetUrl(S.signal)) return; // 兑换回来的 ws 地址同样过 Mixed Content 闸
-  savePairing();
+  if (!direct) savePairing();
 
   let ws;
   try { ws = new WebSocket(S.signal); } catch {
     return failConnect('信令地址不对，检查一下 signal 那一栏');
   }
   S.ws = ws;
-  clearTimeout(S.timers.wsOpen);
   S.timers.wsOpen = setTimeout(() => {
-    if (!S.wsOpen) { try { ws.close(); } catch { /* noop */ } failConnect('信令连不上：确认 Mac 端在运行、地址可达'); }
+    if (!S.wsOpen && !signal.aborted) {
+      // 超时和普通断线共用 onclose 退避，不能在这里提前取消剩余重试。
+      ws.close();
+    }
   }, 10000);
 
   ws.onopen = () => {
-    S.wsOpen = true; S.wsRetries = 0;
+    if (signal.aborted) return;
+    S.wsOpen = true;
+    S.timers.stable = setTimeout(() => { S.wsRetries = 0; }, 15000);
     clearTimeout(S.timers.wsOpen);
-    if (S.signalingMode !== 'room') {
+    if (S.signalingMode === 'generic') {
       wsSend({
         type: 'join', room: S.room, roomId: S.room, token: S.token,
         role: 'viewer', client: 'xisland-pwa', v: 1, peerId: uid('viewer'),
@@ -920,7 +1395,16 @@ async function connect() {
     }
     clearInterval(S.timers.ping);
     S.timers.ping = setInterval(() => wsSend({ type: 'ping', id: uid('p') }), 25000);
-    setPill('connecting', '已进信令房间，等 Mac…');
+    setPill('connecting', '等 Mac 上线');
+    renderShellDiag();
+    if (direct) {
+      S.joined = S.peerPresent = true;
+      setStep('signal', 'is-done');
+      requestWindows(true);
+      applyQuality();
+      updateSendHint();
+      return;
+    }
     armMediaTimeout();
     // host 是 offerer（它有画面轨 + DataChannel）。hello 若已明确 host
     // 未开 WebRTC，就不 offer、直接帧流；未知时等 6 秒给 host 先 offer，
@@ -934,6 +1418,7 @@ async function connect() {
   };
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (ev) => {
+    if (signal.aborted) return;
     if (typeof ev.data !== 'string') {
       // 本地 WS 二进制帧：XI 头 + JPEG（旧裸 JPEG 兼容），显示后统一 ack
       handleBinaryFrame(ev.data);
@@ -945,37 +1430,65 @@ async function connect() {
   };
   ws.onerror = () => { /* onclose 统一处理 */ };
   ws.onclose = (ev) => {
+    if (signal.aborted) return;
+    clearTimeout(S.timers.stable);
+    clearTimeout(S.timers.wsOpen);
     const wasOpen = S.wsOpen;
     S.wsOpen = false; S.joined = false;
     clearInterval(S.timers.ping);
-    if (S.manualClose || S.mode === 'demo') return;
+    if (ev.code === 4001) {
+      S.manualClose = true;
+      failConnect('这台设备已在另一个页面连接');
+      return;
+    }
     if (ev && (ev.code === 4002 || ev.code === 4003 || ev.code === 4004)) {
       // signaling 约定：4002 会话过期，4003 配对取消，4004 设备被撤销
-      S.guestToken = ''; S.wsPath = ''; S.pairingId = '';
+      try {
+        // 只清理这个房间的失效记录，保留其他标签页刚保存的配对。
+        const saved = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
+        if (S.guestToken && saved?.guestToken === S.guestToken) localStorage.removeItem(LS_KEY);
+      } catch { /* 私密模式 */ }
+      clearPairing();
+      els.inRoom.value = els.inToken.value = '';
+      els.inRemember.checked = false;
       failConnect(ev.code === 4002 ? '会话已过期，在 Mac 上重新生成配对码再扫'
         : ev.code === 4004 ? '这台设备的配对已被撤销，在 Mac 上重新生成配对码再扫'
           : '这次配对已被取消，重新扫码');
       return;
     }
-    if (wasOpen && S.wsRetries < 3) {
+    if ((wasOpen || retrying) && S.wsRetries < MAX_WS_RETRIES) {
+      closePeer();
+      S.mode = 'connecting';
+      els.stageTitle.textContent = '连接已中断';
+      els.stageHint.textContent = '正在重新连接 Mac，请稍候。';
+      markPendingForReview();
+      updateSendHint();
       S.wsRetries += 1;
-      const wait = [2000, 4000, 8000][S.wsRetries - 1];
-      setPill('connecting', '信令断开，自动重连中…');
-      toast('信令断开，' + Math.round(wait / 1000) + ' 秒后重连');
+      const wait = reconnectBackoffMs(S.wsRetries);
+      const sec = Math.round(wait / 1000);
+      setPill('connecting', `重连中（${S.wsRetries}/${MAX_WS_RETRIES}，${sec}s后）`);
+      if (shell?.available) shell.log('warn', 'reconnect', `attempt ${S.wsRetries}/${MAX_WS_RETRIES} in ${sec}s`);
+      toast(`信令断开，${sec} 秒后第 ${S.wsRetries} 次重连`);
+      renderShellDiag();
       clearTimeout(S.timers.reconnect);
-      S.timers.reconnect = setTimeout(() => { if (!S.manualClose) connect(); }, wait);
+      S.timers.reconnect = setTimeout(() => { if (!signal.aborted) connect(true); }, wait);
     } else if (S.mode !== 'idle') {
       failConnect('信令连接已断开');
+      renderShellDiag();
     }
   };
 }
 function failConnect(text) {
+  disconnect();
   S.mode = 'error';
+  shellSession('error');
   setPill('error', '连接失败');
   setStep('signal', 'is-failed');
-  els.stageTitle.textContent = '没连上';
-  els.stageHint.textContent = text + '。可以改好配对信息再点连接，或先预览界面。';
+  els.stageTitle.textContent = '连接已结束';
+  els.stageHint.textContent = text;
+  setProgressDetail('检查配对信息后重试。');
   els.stageEmpty.hidden = false;
+  renderShellDiag();
   toast(text, 4500);
 }
 function armMediaTimeout() {
@@ -984,71 +1497,136 @@ function armMediaTimeout() {
     if (S.wsOpen && S.mode === 'connecting') enterDegraded('画面通道超时没打通');
   }, 16000);
 }
+// 真正断开或切换设备时清理上个房间的展示。传输路径重试时保留待审项。
+function clearRemoteView() {
+  els.statusSearch.value = '';
+  els.statusFilter.value = 'all';
+  S.approvals.clear();
+  S.statuses.clear();
+  S.prevStatusStates.clear();
+  S.unsupported = { key: false, pointer: false };
+  els.vkNote.hidden = els.touchpadNote.hidden = true;
+  releaseModifiers();
+  pathSelector = new PathSelector();
+  els.degraded.hidden = true;
+  document.body.classList.remove('is-degraded');
+  resetView();
+  S.windows = []; S.windowsLoading = false;
+  S.lastWindowReqAt = 0;
+  els.windowSearch.value = '';
+  discardSpeech();
+  els.textInput.value = '';
+  els.msgLog.replaceChildren();
+  companionFeatures.onDisconnected();
+  renderWindows(); updateWindowChip(); renderApprovals(); renderStatuses();
+  els.statusUpdated.textContent = '';
+}
+
+// 不保留掉线之前的屏幕像素、窗口编号或迟到的视频回调。重连只恢复配对，整屏需再次确认。
+function clearMedia() {
+  clearTimeout(S.timers.media);
+  clearTimeout(S.timers.stopDisplay);
+  viewer.close();
+  S.activeSessionId = '';
+  S.selectedCaptureId = null;
+  S.videoLive = false;
+  S.videoTrack = null;
+  els.video.srcObject = null;
+  els.stageEmpty.hidden = false;
+  els.hud.hidden = els.hudBottom.hidden = els.padCursor.hidden = els.gestureHint.hidden = true;
+  delete els.btnToggleFrame.dataset.manual;
+  clearDisplayChoice();
+  resetFrames();
+  updateWindowChip();
+  renderWindows();
+}
+
+function closePeer() {
+  const { dc, pc } = S;
+  S.dc = S.pc = null;
+  clearTimeout(S.timers.offerFallback);
+  clearTimeout(S.timers.iceGrace);
+  S.hasRemote = false; S.gotOffer = false; S.pendingIce = [];
+  S.makingOffer = false; S.ignoreOffer = false;
+  S.hostWebRTC = null;
+  dc?.close();
+  pc?.close();
+  clearMedia();
+}
+
 function disconnect(notify = true) {
-  S.manualClose = true;
+  S.connection?.abort();
+  S.connection = null;
+  if (notify) S.pendingFocus = null;
   Object.values(S.timers).forEach(clearTimeout);
   S.timers = {};
-  if (S.dc) { try { S.dc.close(); } catch { /* noop */ } S.dc = null; }
-  if (S.pc) { try { S.pc.close(); } catch { /* noop */ } S.pc = null; }
+  closePeer();
   if (S.ws) { try { S.ws.close(); } catch { /* noop */ } S.ws = null; }
   S.wsOpen = false; S.joined = false; S.peerPresent = false;
-  S.hasRemote = false; S.gotOffer = false; S.pendingIce = [];
-  S.hostWebRTC = null;
-  S.videoLive = false;
-  els.video.srcObject = null;
   if (notify) {
     S.mode = 'idle';
-    setPill('idle', '未配对');
+    shellSession('idle');
+    setPill('idle', S.guestToken ? '已断开' : '未配对');
     resetProgress();
-    els.degraded.hidden = true;
-    document.body.classList.remove('is-degraded');
-    els.hud.hidden = true;
-    els.hudBottom.hidden = true;
-    els.gestureHint.hidden = true;
-    resetView();
-    S.windows = []; S.selectedCaptureId = null; S.windowsLoading = false;
-    renderWindows(); updateWindowChip();
+    clearRemoteView();
     els.btnDisconnect.hidden = true;
-    els.frameImg.hidden = true;
+    $('stageActions').hidden = false;
     els.stageEmpty.hidden = false;
-    els.stageTitle.textContent = '扫码配对，手机上看住 Mac';
-    els.stageHint.textContent = '画面、审批、状态与文字输入都在这一页。连不上画面时会自动切到状态模式，审批照样能点。';
+    renderShellDiag();
+    els.stageTitle.textContent = '连接你的 Mac';
+    els.stageHint.textContent = '扫描配对码，查看任务进度。可用操作取决于 Mac 授予的权限。';
     updateSendHint();
   }
 }
 
 /* ---------- WebRTC ---------- */
-function ensurePeer() {
-  if (S.pc) return S.pc;
-  const iceServers = S.iceServers && S.iceServers.length
-    ? S.iceServers
-    : DEFAULT_STUN_SERVERS; // 公共 STUN 只回显映射地址，可由配对 iceServers 覆盖/关闭
-  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
-  S.pc = pc;
-  pc.ontrack = (ev) => {
-    const [stream] = ev.streams;
-    if (stream && els.video.srcObject !== stream) els.video.srcObject = stream;
-    if (ev.track.kind === 'video') {
+function bindVideo(pc, track, stream) {
+  if (els.video.srcObject !== stream) els.video.srcObject = stream;
+  if (track.kind === 'video') {
+    S.videoTrack = track;
+    // track、ICE 和 DataChannel 只表示协商进度。首个可显示的视频帧才算有画面。
+    const ready = () => {
+      if (S.pc !== pc || S.videoTrack !== track || els.video.srcObject !== stream || track.readyState === 'ended' ||
+          !els.video.videoWidth || !els.video.videoHeight) return;
       S.videoLive = true;
       S.lastVideoAdvanceAt = Date.now();
-      ev.track.onended = () => { S.videoLive = false; };
-      ev.track.onmute = () => { /* 帧流/状态模式兜底 */ };
-    }
-    els.video.play().catch(() => { /* 静音自动播放一般可过 */ });
-    onMediaLive();
+      if (els.btnToggleFrame.dataset.manual !== '1') showFrameMode(false);
+      onMediaLive();
+    };
+    if (els.video.requestVideoFrameCallback) els.video.requestVideoFrameCallback(ready);
+    else els.video.addEventListener('playing', ready, { once: true, signal: S.connection.signal });
+    track.onended = () => {
+      if (S.videoTrack !== track) return;
+      S.videoLive = false;
+      if (S.lastFrameAt) showFrameMode(true);
+      else enterDegraded('视频已结束');
+    };
+  }
+  els.video.play().catch(() => { /* 保留等待状态，等待媒体超时回退 */ });
+}
+
+function ensurePeer() {
+  if (S.pc) return S.pc;
+  const iceServers = S.iceServers ?? DEFAULT_STUN_SERVERS; // 公共 STUN 只回显映射地址，可由配对 iceServers 覆盖/关闭
+  const pc = new RTCPeerConnection({ iceServers, bundlePolicy: 'max-bundle' });
+  S.pc = pc;
+  pc.ontrack = ev => {
+    if (S.pc !== pc || S.activeDisplay != null) return;
+    bindVideo(pc, ev.track, ev.streams[0] || new MediaStream([ev.track]));
   };
-  pc.ondatachannel = (ev) => bindDataChannel(ev.channel);
+  pc.ondatachannel = (ev) => { if (S.pc === pc) bindDataChannel(ev.channel); };
   pc.onicecandidate = (ev) => {
+    if (S.pc !== pc) return;
     if (ev.candidate) {
       sendSignal('ice', { candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate });
     }
   };
   pc.oniceconnectionstatechange = () => {
+    if (S.pc !== pc) return;
     const st = pc.iceConnectionState;
     if (st === 'connected' || st === 'completed') {
       setStep('negotiate', 'is-done');
       refreshPathType();
-      if (S.mode === 'degraded' && (S.videoLive || (S.dc && S.dc.readyState === 'open'))) exitDegraded();
     } else if (st === 'disconnected') {
       clearTimeout(S.timers.iceGrace);
       S.timers.iceGrace = setTimeout(() => {
@@ -1062,6 +1640,7 @@ function ensurePeer() {
     }
   };
   pc.onconnectionstatechange = () => {
+    if (S.pc !== pc) return;
     if (pc.connectionState === 'connected') { setStep('negotiate', 'is-done'); refreshPathType(); }
     if (pc.connectionState === 'failed') { ['lan', 'ipv6', 'stun'].forEach(failPathType); enterDegraded('直连没打通，已降级（零中转）'); }
   };
@@ -1071,14 +1650,15 @@ function bindDataChannel(dc) {
   S.dc = dc;
   dc.binaryType = 'arraybuffer';
   dc.onopen = () => {
-    setStep('media', 'is-done');
+    if (S.dc !== dc) return;
+    setStep('negotiate', 'is-done');
+    if (!S.lastFrameAt && !S.videoLive) setStep('media', 'is-active');
     sendHelloAndStatus();
     requestWindows();
     applyQuality();
-    if (S.mode === 'connecting') onMediaLive();
-    else if (S.mode === 'degraded') exitDegraded();
   };
   dc.onmessage = (ev) => {
+    if (S.dc !== dc) return;
     if (typeof ev.data === 'string') {
       try { handleAppMessage(JSON.parse(ev.data)); } catch { /* ignore */ }
     } else {
@@ -1114,13 +1694,14 @@ async function makeOffer(iceRestart) {
     if (!S.dc) bindDataChannel(pc.createDataChannel('companion'));
     setStep('negotiate', 'is-active');
     const offer = await pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
-    if (pc.signalingState !== 'stable') return;
+    if (S.pc !== pc || pc.signalingState !== 'stable') return;
     await pc.setLocalDescription(offer);
+    if (S.pc !== pc) return;
     sendSignal('offer', { sdp: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription });
   } catch {
-    enterDegraded('协商没走通');
+    if (S.pc === pc) enterDegraded('协商没走通');
   } finally {
-    S.makingOffer = false;
+    if (S.pc === pc) S.makingOffer = false;
   }
 }
 async function handleOffer(sdp) {
@@ -1132,21 +1713,19 @@ async function handleOffer(sdp) {
   const collision = S.makingOffer || pc.signalingState !== 'stable';
   S.ignoreOffer = false;
   if (collision) {
-    try { await pc.setLocalDescription({ type: 'rollback' }); } catch { S.ignoreOffer = true; return; }
+    try { await pc.setLocalDescription({ type: 'rollback' }); }
+    catch { if (S.pc === pc) S.ignoreOffer = true; return; }
   }
-  await pc.setRemoteDescription(sdp);
-  S.hasRemote = true;
-  await flushPendingIce();
+  if (!await setRemoteDescription(pc, sdp)) return;
   const answer = await pc.createAnswer();
   await pc.setLocalDescription(answer);
+  if (S.pc !== pc) return;
   sendSignal('answer', { sdp: pc.localDescription.toJSON ? pc.localDescription.toJSON() : pc.localDescription });
 }
 async function handleAnswer(sdp) {
   const pc = ensurePeer();
   if (pc.signalingState !== 'have-local-offer') return;
-  await pc.setRemoteDescription(sdp);
-  S.hasRemote = true;
-  await flushPendingIce();
+  await setRemoteDescription(pc, sdp);
 }
 async function handleIce(candidate) {
   if (!candidate) return;
@@ -1157,16 +1736,22 @@ async function handleIce(candidate) {
   if (!S.hasRemote) { S.pendingIce.push(init); return; }
   try { await pc.addIceCandidate(init); } catch { if (!S.ignoreOffer) { /* 单条失败忽略 */ } }
 }
-async function flushPendingIce() {
-  const queued = S.pendingIce.splice(0);
-  for (const c of queued) {
-    try { await S.pc.addIceCandidate(c); } catch { /* ignore */ }
+async function setRemoteDescription(pc, sdp) {
+  await pc.setRemoteDescription(sdp);
+  if (S.pc !== pc) return false;
+  S.hasRemote = true;
+  // 异步握手期间可能断开并换设备，候选地址只交给原连接。
+  for (const candidate of S.pendingIce.splice(0)) {
+    try { await pc.addIceCandidate(candidate); } catch { /* 单个候选失败不阻塞其余候选 */ }
   }
+  return S.pc === pc;
 }
 async function refreshPathType() {
-  if (!S.pc) return;
+  const pc = S.pc;
+  if (!pc) return;
   try {
-    const stats = await S.pc.getStats();
+    const stats = await pc.getStats();
+    if (S.pc !== pc) return;
     let pair = null;
     stats.forEach((r) => {
       if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
@@ -1188,14 +1773,14 @@ async function refreshPathType() {
   } catch { /* stats 不可用时路径保持未知 */ }
 }
 function onMediaLive() {
+  if (!S.videoLive && !S.lastFrameAt) return;
   clearTimeout(S.timers.media);
   setStep('signal', 'is-done');
   setStep('negotiate', 'is-done');
   setStep('media', 'is-done');
-  if (S.mode !== 'demo') {
-    S.mode = 'live';
-    setPill('live', '已连接');
-  }
+  S.mode = 'live';
+  shellSession('live');
+  setPill('live', S.frameMode ? '已连接 · 帧流' : '已连接 · 视频');
   els.degraded.hidden = true;
   document.body.classList.remove('is-degraded');
   els.stageEmpty.hidden = true;
@@ -1204,7 +1789,10 @@ function onMediaLive() {
   els.gestureHint.hidden = false;
   els.chipMode.textContent = S.frameMode ? '帧流显示' : '实时画面';
   updateSendHint();
-  refreshPathType();
+  renderShellDiag();
+  const modeLabel = S.frameMode ? '帧流已显示' : '视频已显示';
+  setProgressDetail(S.pathType ? modeLabel + ' · ' + pathSelector.uiState().text : modeLabel);
+  if (!S.frameMode) refreshPathType();
 }
 
 /* ---------- 降级：状态模式 ---------- */
@@ -1212,27 +1800,27 @@ function enterDegraded(reason) {
   if (S.mode === 'demo' || S.mode === 'idle' || !S.wsOpen) return;
   const first = S.mode !== 'degraded';
   S.mode = 'degraded';
+  shellSession('degraded');
   document.body.classList.add('is-degraded');
-  if (first) notify('system', 'XIsland · 状态模式', reason);
+  if (first && document.hidden) notify('system', 'XIsland · 状态模式', reason);
   setPill('degraded', '状态模式');
   setStep('signal', 'is-done');
   setStep('media', 'is-failed');
   els.degraded.hidden = false;
-  els.degradedText.textContent = reason + '。状态、审批和文字仍走信令通道，可以继续用；有快照帧时会在上方显示。';
-  els.hud.hidden = false;
-  els.hudBottom.hidden = false;
-  els.gestureHint.hidden = false;
+  els.degradedText.textContent = reason + '。可用权限：' + describeGuestScopes(S.guestScopes) + '。';
+  $('btnRetryMedia').hidden = !hasGuestScope(S.guestScopes, 'view');
+  setStep('negotiate', '');
+  els.hud.hidden = els.hudBottom.hidden = els.gestureHint.hidden = !S.lastFrameAt;
   els.chipMode.textContent = '状态模式';
   if (!S.lastFrameAt) {
     els.stageEmpty.hidden = false;
     els.stageTitle.textContent = '状态模式';
-    els.stageHint.textContent = '画面暂时过不来，但下面的审批、状态和文字都能用。点「重试画面」再协商一次。';
+    els.stageHint.textContent = '暂时没有画面，仍可查看已授权的任务和请求。';
   } else {
     els.stageEmpty.hidden = true;
     showFrameMode(true);
   }
   if (first) {
-    toast('已切到状态模式：审批和文字仍可用', 4200);
     if (hasGuestScope(S.guestScopes, 'view')) {
       sendApp({ kind: 'request-status' });
       sendApp({ kind: 'request-snapshot' });
@@ -1240,12 +1828,6 @@ function enterDegraded(reason) {
   }
   updateSendHint();
 }
-function exitDegraded() {
-  if (S.mode !== 'degraded') return;
-  onMediaLive();
-  toast('画面通道恢复');
-}
-
 /* ---------- 信令消息路由（容错解析多种信封） ---------- */
 /* hello/request-status 是 view scope 流量：approve-only 配对不发，
    免得吃 forbidden_scope；审批卡由 host 主动推送/重放。 */
@@ -1266,7 +1848,7 @@ async function handleSignalMessage(msg) {
     renderApprovals();
     setStep('signal', 'is-done');
     setStep('negotiate', 'is-active');
-    setPill('connecting', S.peerPresent ? 'Mac 在房间里，协商中…' : '已进房间，等 Mac…');
+    setPill('connecting', S.peerPresent ? '正在协商' : '等 Mac 上线');
     sendHelloAndStatus();
     // 首帧优先：不等直连探测，先要一张分片帧/状态，永不黑屏
     setPathType('state');
@@ -1288,9 +1870,20 @@ async function handleSignalMessage(msg) {
     if (msg.type === 'frame' && msg.kind === 'frame-chunk') { handleFrameChunk(p); return; }
     if (msg.type === 'frame') { showFrameData(p); return; }
     if (msg.type === 'control') { handleAppMessage(Object.assign({ kind: msg.kind }, p)); return; }
-    if (msg.type === 'approval') { upsertApproval(p); return; }
-    if (msg.type === 'status') { handleAppMessage(Object.assign({ kind: 'status' }, p)); return; }
-    if (msg.type === 'error') { toast('Mac 提示：' + String(p.message || msg.kind || '出错了'), 4000); return; }
+    if (msg.type === 'approval') {
+      if (['approval-resolved', 'approval-cancel', 'approval-expired'].includes(msg.kind)) {
+        handleAppMessage({ ...p, kind: msg.kind });
+      } else upsertApproval(p);
+      return;
+    }
+    // 信令房间允许只在外层标记类型。带镜像字段的旧 Host 也走同一套路由。
+    if (msg.type === 'status') {
+      msg = { ...msg, payload: p };
+    }
+    if (msg.type === 'error') {
+      handleAppMessage({ ...p, kind: 'error', requestId: msg.requestId ?? p.requestId });
+      return;
+    }
   }
   if (msg && msg.type === 'frame' && msg.kind === 'frame-chunk' && msg.payload) {
     handleFrameChunk(Object.assign({}, msg.payload, {
@@ -1325,6 +1918,10 @@ async function handleSignalMessage(msg) {
       return;
     }
     if (msg.kind === 'approval-request') { upsertApproval(p); return; }
+    if (msg.kind === 'approval-resolved' || msg.kind === 'task-event') {
+      handleAppMessage({ ...p, kind: msg.kind });
+      return;
+    }
     if (msg.kind === 'progress') {
       const pct = typeof p.percent === 'number' ? Math.round(p.percent) : null;
       upsertStatus({
@@ -1337,6 +1934,7 @@ async function handleSignalMessage(msg) {
       return;
     }
     if (msg.kind === 'state') {
+      if (p.kind && p.kind !== 'state') { handleAppMessage(p); return; }
       if (Array.isArray(p.items) || Array.isArray(p.statuses)) {
         handleAppMessage(Object.assign({ kind: 'status' }, p));
       } else {
@@ -1351,10 +1949,20 @@ async function handleSignalMessage(msg) {
   }
   if (msg && msg.type === 'error') {
     const code = String(msg.code || '');
+    const failed = msg.id && [...S.approvals.values()].find(a => a.deliveryId === msg.id);
+    if (failed && isCurrentApproval(failed)) {
+      failed.deliveryId = null;
+      failed.sent = '';
+      failed.failure = code === 'peer_offline' ? 'Mac 已离线，决定未送达。连接恢复后请重新确认。'
+        : '信令服务未投递决定，请确认连接和权限后重试。';
+      renderApprovals();
+      if (code !== 'peer_offline') return;
+    }
     if (code === 'peer_offline') {
       // host 还没进房间：不是失败，等它上线（peer-joined 后再协商）
       S.peerPresent = false;
-      setPill('degraded', '等 Mac 进房间…');
+      closePeer();
+      setPill('degraded', '等 Mac 上线');
       if (S.mode === 'live') enterDegraded('Mac 端暂时不在房间');
       return;
     }
@@ -1382,14 +1990,20 @@ async function handleSignalMessage(msg) {
     S.joined = true;
     setStep('signal', 'is-done');
     setStep('negotiate', 'is-active');
-    if (Array.isArray(body.iceServers) && body.iceServers.length) S.iceServers = body.iceServers;
+    if (Array.isArray(body.iceServers)) S.iceServers = body.iceServers;
     sendHelloAndStatus();
     return;
   }
   if (type === 'peer-joined' || type === 'peer' || type === 'host-joined') {
     if (body.role && body.role !== 'host') return;
+    if (S.peerPresent || S.pc || S.dc) {
+      closePeer();
+      clearRemoteView();
+      S.mode = 'connecting';
+      armMediaTimeout();
+    }
     S.peerPresent = true;
-    setPill('connecting', 'Mac 已进房间，协商中…');
+    setPill('connecting', '正在协商');
     sendHelloAndStatus();
     if (!S.gotOffer && S.mode !== 'live') {
       clearTimeout(S.timers.offerFallback);
@@ -1400,7 +2014,9 @@ async function handleSignalMessage(msg) {
     return;
   }
   if (type === 'peer-left' || type === 'host-left') {
+    markPendingForReview();
     S.peerPresent = false;
+    closePeer();
     if (S.mode === 'live') enterDegraded('Mac 端暂时离开了房间');
     setPill('degraded', '等 Mac 回来…');
     return;
@@ -1426,13 +2042,19 @@ async function handleSignalMessage(msg) {
 }
 
 /* ---------- 应用消息：状态 / 审批 / 文字 / 帧 ---------- */
+const terminalApprovalMessages = new Map([
+  ['approval_already_decided', '这项审批已处理'],
+  ['approval_expired', '这项审批已到期'],
+  ['approval_unknown_request', '这项审批已不存在'],
+  ['approval_session_mismatch', '审批会话已变化，请回到 Mac 核对'],
+]);
 function handleAppMessage(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (companionFeatures.handleMessage(msg)) return; // v2.2 kinds
   const kind = String(msg.kind || msg.type || '').toLowerCase();
   if (kind === 'status' || kind === 'status-list' || kind === 'tasks' || kind === 'state') {
     const items = msg.items || msg.statuses || msg.tasks || (msg.item ? [msg.item] : []);
-    if (msg.replace !== false && Array.isArray(items) && items.length) S.statuses.clear();
+    if (msg.replace !== false && Array.isArray(items) && (items.length || msg.replace === true)) S.statuses.clear();
     (Array.isArray(items) ? items : []).forEach(upsertStatus);
     renderStatuses();
   } else if (kind === 'status-item' || kind === 'task') {
@@ -1441,25 +2063,45 @@ function handleAppMessage(msg) {
   } else if (kind === 'approval' || kind === 'approval-request' || kind === 'approve-request') {
     upsertApproval(msg.approval || msg);
   } else if (kind === 'approval-resolved' || kind === 'approval-cancel' || kind === 'approval-expired') {
-    if (msg.ok === false) { addMessage('host', '审批未生效：' + (msg.code || msg.message || '被拒绝')); return; }
-    const rid = String(msg.requestId || (msg.approval && msg.approval.requestId) || msg.id || '');
-    let removed = rid && S.approvals.delete(rid);
-    if (!removed && rid) {
-      for (const [key, a] of S.approvals) {
-        if (a.requestId === rid || a.id === rid) { S.approvals.delete(key); removed = true; break; }
-      }
+    const item = matchingApproval(msg);
+    if (!item) return;
+    const rid = item.id;
+    const terminal = terminalApprovalMessages.get(msg.code);
+    if (kind !== 'approval-resolved' || terminal || msg.ok === true) {
+      removeApproval(rid);
+      const notice = terminal || (kind === 'approval-expired' ? '这项审批已到期'
+        : kind === 'approval-cancel' ? 'Mac 已取消审批' : 'Mac 已确认审批决定');
+      const feedback = msg.injected === false ? 'Mac 已记录决定，文字未输入。请在 Mac 上确认。' : notice;
+      addMessage('host', feedback);
+      toast(feedback);
+    } else if (msg.ok === false) {
+      item.deliveryId = null;
+      item.sent = '';
+      item.failure = '审批未生效：' + (msg.code || msg.message || '请重新确认');
+      addMessage('host', item.failure);
+    } else {
+      // 旧版回执没有 ok，不在手机上推断执行结果。
+      removeApproval(rid);
+      addMessage('host', '审批已结束，请在 Mac 核对结果。');
     }
-    if (removed) renderApprovals();
+    renderApprovals();
   } else if (kind === 'windows' || kind === 'window-list') {
-    handleWindows(msg.windows || msg.items || []);
+    handleWindows(msg.windows || msg.items || [], msg.displays);
   } else if (kind === 'capturestarted' || kind === 'capture-started') {
+    if (msg.sessionId && S.activeSessionId && String(msg.sessionId) !== S.activeSessionId) return;
+    if (msg.displayID != null && msg.displayID !== S.activeDisplay) return;
     if (msg.windowID != null) S.selectedCaptureId = msg.windowID;
+    const track = S.pc?.getReceivers?.().find(r => r.track?.kind === 'video')?.track;
+    if (track && track.readyState !== 'ended' && !S.videoTrack && S.activeDisplay == null) {
+      bindVideo(S.pc, track, new MediaStream([track]));
+    }
     if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
     renderWindows(); updateWindowChip();
-    setProgressDetail('画面已切到所选窗口');
+    if (!S.lastFrameAt && !S.videoLive) setStep('media', 'is-active');
   } else if (kind === 'capturestopped' || kind === 'capture-stopped') {
-    S.selectedCaptureId = null;
-    renderWindows(); updateWindowChip();
+    if ((msg.sessionId || S.activeDisplay != null) && msg.sessionId !== S.activeSessionId) return;
+    clearMedia();
+    enterDegraded('窗口已停止共享');
   } else if (kind === 'quality') {
     if (typeof msg.fps === 'number') {
       els.chipQuality.textContent = Math.round(msg.fps) + ' fps · ' + qualityPreset(settings).label;
@@ -1467,9 +2109,31 @@ function handleAppMessage(msg) {
   } else if (kind === 'error') {
     const code = String(msg.code || '');
     const message = String(msg.message || '');
+    if (msg.requestId && code.startsWith('approval_')) {
+      // Host 拒签与审批到期使用不同的消息类型。仅处理本次请求，绝不自动重发。
+      const item = matchingApproval(msg);
+      if (!item?.sent || !isCurrentApproval(item)) return;
+      item.deliveryId = null;
+      item.sent = '';
+      item.failure = code === 'approval_expired'
+        ? '决定签名已过期。请核对设备时间后重新确认。'
+        : 'Mac 未接受本次签名，请核对配对和原请求后再试。';
+      renderApprovals();
+      return;
+    }
+    if (code === 'windowNotFound' || code === 'captureFailed' || code === 'displayUnavailable') {
+      // 旧窗口的失败不能清空当前整屏的停止入口，未标注会话的旧主机仅支持单窗口。
+      if ((msg.sessionId || S.activeDisplay != null) && msg.sessionId !== S.activeSessionId) return;
+      clearMedia();
+      enterDegraded(code === 'windowNotFound' ? '该窗口已关闭，请重新选择窗口'
+        : code === 'displayUnavailable' ? 'Mac 已关闭整屏共享，请选择单个窗口'
+        : 'Mac 无法共享此窗口，请检查屏幕录制权限');
+      requestWindows(true);
+      return;
+    }
     if (code === 'unknown_control' && /injectKey/.test(message)) markUnsupported('key');
     else if (code === 'unknown_control' && /pointer/.test(message)) markUnsupported('pointer');
-    else if (code === 'listwindowsfailed' || /listWindows/i.test(message)) {
+    else if (code.toLowerCase() === 'listwindowsfailed' || /listWindows/i.test(message)) {
       S.windowsLoading = false; renderWindows();
       toast('窗口列表没拿到：确认 Mac 屏幕录制权限', 4200);
     } else if (message) toast('Mac 提示：' + message, 4000);
@@ -1499,9 +2163,9 @@ function handleAppMessage(msg) {
       bits.push('首帧 ' + Math.round(msg.firstFrameLatencyMs) + 'ms');
     }
     if (msg.heartbeat) bits.push('静帧心跳');
-    if (bits.length) setPill('live', '已连接 · ' + bits.join(' · '));
+    if (bits.length && S.mode === 'live') els.chipQuality.textContent = bits.join(' · ');
   } else if (kind === 'hello' || kind === 'host-info') {
-    if (msg.sessionId) S.activeSessionId = String(msg.sessionId);
+    if (!S.activeSessionId && msg.sessionId) S.activeSessionId = String(msg.sessionId);
     S.peerPresent = true;
     // host WebRTC 能力位：关着就别等 offer、别自己 offer，立刻帧流降级；
     // 开着就安心等 host 的 offer（查看端是礼貌端，撞车回滚）。
@@ -1514,8 +2178,7 @@ function handleAppMessage(msg) {
         }
       }
     }
-    if (msg.name) setPill(S.mode === 'live' ? 'live' : 'connecting',
-      (S.mode === 'live' ? '已连接 · ' : '协商中 · ') + String(msg.name).slice(0, 24));
+    if (S.mode === 'connecting') setPill('connecting', '正在协商');
   } else if (kind === 'webrtc-unsupported') {
     // 旧 host / 未开 WebRTC 的明确回执：不等媒体超时，立刻帧流降级。
     S.hostWebRTC = false;
@@ -1536,13 +2199,15 @@ function normalizeState(raw) {
 }
 function upsertStatus(item) {
   if (!item || typeof item !== 'object') return;
-  const id = String(item.id || item.title || item.label || uid('st'));
-  if (item.sessionId) S.activeSessionId = String(item.sessionId);
+  const id = String(item.id || item.sessionId || item.title || item.label || uid('st'));
   S.statuses.set(id, {
     id,
     windowID: item.windowID != null ? item.windowID : null,
     sessionId: item.sessionId != null ? String(item.sessionId) : '',
     title: String(item.title || item.label || item.name || '未命名任务'),
+    requestId: item.requestId ? String(item.requestId) : '',
+    project: String(item.projectName || item.project || ''),
+    source: String(item.source || item.agent || item.appName || ''),
     detail: String(item.detail || item.description || item.note || ''),
     state: normalizeState(item.state || item.status),
     updatedAt: item.updatedAt || item.ts || Date.now(),
@@ -1559,11 +2224,16 @@ function renderStatuses() {
     }
     S.prevStatusStates.set(it.id, it.state);
   }
-  const items = [...S.statuses.values()].sort((a, b) =>
+  $('taskControls').hidden = !S.statuses.size;
+  const items = filterTasks([...S.statuses.values()], els.statusSearch.value, els.statusFilter.value).sort((a, b) =>
     (STATE_META[a.state].order - STATE_META[b.state].order) || (b.updatedAt - a.updatedAt));
-  els.statusUpdated.textContent = items.length ? '更新于 ' + nowTime() : '';
+  els.statusUpdated.textContent = S.statuses.size ? items.length + ' / ' + S.statuses.size + ' 项' : '';
   if (!items.length) {
-    els.statusList.innerHTML = '<li class="empty-note">Mac 那边暂时没有上报状态。</li>';
+    const empty = document.createElement('li');
+    empty.className = 'empty-note';
+    empty.textContent = S.statuses.size ? '没有符合条件的任务，试试其他关键词或状态。' : '等待 Mac 上报任务。';
+    els.statusList.replaceChildren(empty);
+    syncKpiStrip();
     return;
   }
   els.statusList.innerHTML = '';
@@ -1571,15 +2241,22 @@ function renderStatuses() {
     const meta = STATE_META[it.state];
     const li = document.createElement('li');
     li.className = 'status-item';
+    li.dataset.task = it.id;
     const ico = document.createElement('span');
     ico.className = 'status-ico state-' + it.state;
-    ico.textContent = meta.icon;
+    ico.innerHTML = meta.svg;
     const body = document.createElement('div');
     body.className = 'status-body';
     const title = document.createElement('div');
     title.className = 'status-title';
     title.textContent = it.title;
     body.appendChild(title);
+    if (it.project || it.source) {
+      const context = document.createElement('div');
+      context.className = 'status-detail';
+      context.textContent = [it.project, it.source].filter(Boolean).join(' · ');
+      body.append(context);
+    }
     if (it.detail) {
       const d = document.createElement('div');
       d.className = 'status-detail';
@@ -1593,36 +2270,80 @@ function renderStatuses() {
     els.statusList.appendChild(li);
   }
   companionFeatures.decorateStatuses(items);
+  syncTaskRequests();
+  syncKpiStrip();
+}
+// 状态更新可以乱序。同一会话有多项请求时，仅允许明确的 requestId 跳转。
+function syncTaskRequests() {
+  for (const row of els.statusList.querySelectorAll('li[data-task]')) {
+    const task = S.statuses.get(row.dataset.task);
+    const old = row.querySelector('[data-task-approval]');
+    const matches = task?.sessionId ? [...S.approvals.values()].filter(a =>
+      a.sessionId === task.sessionId && (!task.requestId || a.requestId === task.requestId) && isCurrentApproval(a)) : [];
+    if (matches.length !== 1) { old?.remove(); continue; }
+    const request = matches[0];
+    if (old?.dataset.taskApproval === request.id) continue;
+    old?.remove();
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn btn-ghost btn-small';
+    b.dataset.taskApproval = request.id;
+    b.textContent = request.answerable ? '查看提问' : '查看审批';
+    b.addEventListener('click', () => focusApproval(request.requestId, task.sessionId));
+    row.append(b);
+  }
 }
 
 /* ---------- 审批大按钮 ---------- */
+const riskLabel = { low: '低风险', medium: '中风险', high: '高风险', critical: '极高风险' };
+function needsConfirmation(a) {
+  return a.risk === 'high' || a.risk === 'critical';
+}
 function upsertApproval(a) {
   if (!a || typeof a !== 'object') return;
   // requestId / sessionId 原样保留，签名决定时原样回传，不改写不串会话
   const requestId = String(a.requestId || a.id || uid('ap'));
   const id = requestId;
   const sessionId = a.sessionId != null ? String(a.sessionId) : '';
-  if (sessionId) S.activeSessionId = sessionId;
-  pathSelector.trackApproval(requestId); // 路径切换不丢审批
+  const risk = String(a.risk || '').trim().toLowerCase();
+  const previous = S.approvals.get(id);
+  // 同一条连接上的重复快照不能解除等待。断线后由 Mac 重新下发的待审项允许用户再次确认。
+  if (previous?.sent && previous.sessionId === sessionId && !previous.recheck) return;
+  // 主应用转发的工具权限只接受 approve/deny。params 是上下文，不能当作可编辑命令。
+  const permission = a.category === 'approval' && a.params && Object.hasOwn(a.params, 'canApprove');
+  const detail = String(a.detail || a.description || a.command || a.summary ||
+    (a.action !== a.title ? a.action : '') || '');
+  pathSelector.trackApproval(requestId);
   S.approvals.set(id, {
     id,
     requestId,
     sessionId,
-    params: (a.params && typeof a.params === 'object') ? a.params : undefined,
-    answerable: Boolean(a.answerable || a.kind === 'answer' || a.kind === 'question' || a.prompt),
+    params: !permission && a.params && typeof a.params === 'object' && Object.keys(a.params).length
+      ? a.params : undefined,
+    nativeOnly: permission && String(a.params.canApprove) !== 'true',
+    answerable: !permission && Boolean(a.answerable || a.category === 'question' ||
+      a.kind === 'answer' || a.kind === 'question' || a.prompt),
     title: String(a.title || a.action || '需要你确认'),
-    detail: String(a.detail || a.description || a.command || a.summary || ''),
-    risk: ['low', 'medium', 'high'].includes(String(a.risk || '').toLowerCase())
-      ? String(a.risk).toLowerCase() : 'medium',
-    source: String(a.source || a.app || a.client || ''),
+    detail: permission && a.params.filePath && !detail.includes(a.params.filePath)
+      ? [detail, a.params.filePath].filter(Boolean).join('\n') : detail,
+    risk: Object.hasOwn(riskLabel, risk) ? risk : 'medium',
+    source: String(a.source || a.agent || a.app || a.client || ''),
     expiresAt: (typeof a.expiresAt === 'string' ? Date.parse(a.expiresAt) : a.expiresAt)
       || (a.deadline ? Date.parse(a.deadline) : 0)
       || (a.timeoutSec ? Date.now() + a.timeoutSec * 1000 : 0),
     sent: '', createdAt: Date.now(),
   });
   renderApprovals();
-  notify('approval', 'XIsland · 待审批', S.approvals.get(id)?.title || '有新的待审批');
-  toast('有新的待审批', 2600);
+  notify('approval', 'XIsland · 待审批', S.approvals.get(id)?.title || '有新的待审批', { requestId, sessionId });
+  if (shell?.available) shell.log('info', 'approval', 'received');
+  const pending = S.pendingFocus;
+  if (pending && pending.requestId === requestId && pending.sessionId === sessionId &&
+      pending.pairingId === S.pairingId && Date.now() < pending.expires && isCurrentApproval(S.approvals.get(id))) {
+    S.pendingFocus = null;
+    focusApproval(requestId, sessionId);
+  } else {
+    toast('有新的待审批', 2600);
+  }
 }
 function renderApprovals() {
   const items = [...S.approvals.values()];
@@ -1630,22 +2351,27 @@ function renderApprovals() {
   els.approvalCount.textContent = String(items.length);
   els.tabApprovalBadge.hidden = items.length === 0;
   els.tabApprovalBadge.textContent = String(items.length);
+  syncKpiStrip();
+  syncTaskRequests();
   els.approvalList.innerHTML = '';
+  viewer.refresh();
   if (!items.length) {
     els.approvalList.innerHTML =
       '<p class="empty-note">暂时没有需要你拍板的事。有审批进来时，这里会出现大按钮。</p>';
     return;
   }
-  const riskLabel = { low: '低风险', medium: '中风险', high: '高风险' };
   for (const a of items) {
     const card = document.createElement('article');
-    card.className = 'approval risk-' + a.risk + '-card';
+    const tone = needsConfirmation(a) ? 'high' : a.risk;
+    card.className = 'approval risk-' + tone + '-card';
+    card.setAttribute('data-request-id', a.requestId || a.id);
+    if (a.sessionId) card.setAttribute('data-session-id', a.sessionId);
     const top = document.createElement('div');
     top.className = 'approval-top';
     const h = document.createElement('h3');
     h.textContent = a.title;
     const risk = document.createElement('span');
-    risk.className = 'risk risk-' + a.risk;
+    risk.className = 'risk risk-' + tone;
     risk.textContent = riskLabel[a.risk];
     top.append(h, risk);
     card.appendChild(top);
@@ -1669,26 +2395,31 @@ function renderApprovals() {
       card.appendChild(bar);
     }
 
+    if (a.failure) {
+      const error = document.createElement('p');
+      error.className = 'approval-failure';
+      error.setAttribute('role', 'alert');
+      error.textContent = a.failure;
+      card.appendChild(error);
+    }
     if (a.sent) {
       const p = document.createElement('p');
       p.className = 'approval-sent';
-      p.textContent = a.sent === 'approve' ? '已批准，等待 Mac 执行…'
-        : a.sent === 'deny' ? '已拒绝，已通知 Mac。'
-          : a.sent === 'modify' ? '已按修改后的参数批准，等待 Mac 执行…'
-            : '回答已发送，等待 Mac 继续…';
+      p.textContent = S.mode === 'demo' ? '演示决定已记录，未发送到 Mac。'
+        : '决定已发送，等待 Mac 回执…';
       card.appendChild(p);
     } else {
-      const canApprove = hasGuestScope(S.guestScopes, 'approve');
-      const canInject = hasGuestScope(S.guestScopes, 'inject');
+      const canApprove = S.mode === 'demo' || hasGuestScope(S.guestScopes, 'approve');
+      const canInject = S.mode === 'demo' || hasGuestScope(S.guestScopes, 'inject');
       const actions = document.createElement('div');
       actions.className = 'approval-actions';
       const approve = document.createElement('button');
       approve.type = 'button';
       approve.className = 'btn btn-approve';
-      const armed = S.confirmArm.get(a.id);
-      approve.textContent = armed ? '再点一次确认批准' : '批准';
-      if (armed) approve.classList.add('is-confirming');
-      approve.disabled = !canApprove;
+      const armed = a.arm?.kind;
+      approve.textContent = armed === 'approve' ? '确认批准' : '批准';
+      approve.classList.toggle('is-confirming', armed === 'approve');
+      approve.disabled = !canApprove || a.nativeOnly;
       approve.addEventListener('click', () => decideApproval(a, 'approve'));
       const deny = document.createElement('button');
       deny.type = 'button';
@@ -1711,6 +2442,8 @@ function renderApprovals() {
         const input = document.createElement('input');
         input.type = 'text';
         input.maxLength = 2000;
+        input.value = a.draft ?? '';
+        input.addEventListener('input', () => { a.draft = input.value; });
         // 回答带 text 会在 Mac 上注入，需要 approve+inject 双权限
         input.placeholder = canInject ? '输入回答…' : '无注入权限，不能文字回答';
         input.disabled = !canApprove || !canInject;
@@ -1733,13 +2466,24 @@ function renderApprovals() {
         row.className = 'approval-answer';
         const input = document.createElement('input');
         input.type = 'text';
-        input.value = JSON.stringify(a.params);
+        input.disabled = !canApprove;
+        input.className = 'approval-params';
+        input.value = a.edit ?? JSON.stringify(a.params);
         input.setAttribute('aria-label', '修改后的参数 JSON');
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn btn-answer';
-        btn.textContent = '改参数批准';
+        btn.textContent = armed === 'modify' ? '确认修改并批准' : '修改参数并批准';
+        btn.classList.toggle('is-confirming', armed === 'modify');
         btn.disabled = !canApprove;
+        input.addEventListener('input', () => {
+          a.edit = input.value;
+          a.arm = null;
+          btn.textContent = '修改参数并批准';
+          btn.classList.remove('is-confirming');
+          approve.textContent = '批准';
+          approve.classList.remove('is-confirming');
+        });
         btn.addEventListener('click', () => {
           let params;
           try { params = JSON.parse(input.value); } catch { toast('参数不是合法 JSON'); return; }
@@ -1748,10 +2492,15 @@ function renderApprovals() {
         row.append(input, btn);
         card.appendChild(row);
       }
-      if (a.risk === 'high' && !armed) {
+      if (a.nativeOnly && canApprove) {
         const hint = document.createElement('p');
         hint.className = 'fine-print';
-        hint.textContent = '高风险操作：点批准后还要再确认一次，防误触。';
+        hint.textContent = '只能在 Mac 原客户端批准。你仍可以在此拒绝。';
+        card.appendChild(hint);
+      } else if (needsConfirmation(a) && canApprove) {
+        const hint = document.createElement('p');
+        hint.className = 'fine-print';
+        hint.textContent = armed ? '请在 5 秒内再次确认。' : '高风险操作，批准前需要再次确认。';
         card.appendChild(hint);
       }
     }
@@ -1765,37 +2514,81 @@ function spanText(text, attr, val) {
   if (attr) s.setAttribute(attr, val);
   return s;
 }
-async function decideApproval(a, decision, extra = {}) {
-  if (decision === 'approve' && a.risk === 'high' && !S.confirmArm.get(a.id)) {
-    S.confirmArm.set(a.id, true);
-    renderApprovals();
-    setTimeout(() => { S.confirmArm.delete(a.id); renderApprovals(); }, 5000);
-    return;
+function matchingApproval(msg) {
+  const id = String(msg.requestId || msg.approval?.requestId || msg.id || '');
+  const item = S.approvals.get(id);
+  if (item?.sessionId && msg.sessionId && item.sessionId !== msg.sessionId) return null;
+  return item;
+}
+function markPendingForReview() {
+  for (const item of S.approvals.values()) {
+    item.arm = null;
+    if (item.sent) item.recheck = true;
   }
-  S.confirmArm.delete(a.id);
+  renderApprovals();
+}
+function removeApproval(id) {
+  S.approvals.delete(id);
+  pathSelector.ackApproval(id);
+}
+function isCurrentApproval(a) {
+  return S.approvals.get(a.id) === a && (!a.expiresAt || Date.now() < a.expiresAt);
+}
+async function decideApproval(a, decision, extra = {}) {
+  if (a.busy || a.sent || !isCurrentApproval(a) || (a.nativeOnly && decision !== 'deny')) return;
+  if (needsConfirmation(a) && (decision === 'approve' || decision === 'modify')) {
+    const now = Date.now();
+    if (a.arm?.kind !== decision || a.arm.until < now) {
+      const arm = { kind: decision, until: now + 5000 };
+      a.arm = arm;
+      renderApprovals();
+      setTimeout(() => {
+        if (a.arm !== arm || !isCurrentApproval(a)) return;
+        a.arm = null;
+        renderApprovals();
+      }, 5000);
+      return;
+    }
+  }
+  a.arm = null;
+  a.failure = '';
   let via = 'demo';
   if (S.mode !== 'demo') {
+    a.busy = true;
     try {
       // 签名信封发送：kind=approve|deny|modify|answer，params/text 按需进 payload
       via = await sendApprovalDecision(a, decision, extra);
     } catch (err) {
-      toast('决定没发出去：' + (err.message || '签名失败'), 4500);
+      if (isCurrentApproval(a)) {
+        toast('决定没发出去：' + (err.message || '签名失败'), 4500);
+        renderApprovals();
+      }
       return;
+    } finally {
+      a.busy = false;
     }
   }
-  if (!via) { toast('还没连上，决定没发出去'); return; }
+  if (!isCurrentApproval(a)) return;
+  if (!via) { toast('还没连上，决定没发出去'); renderApprovals(); return; }
   a.sent = decision;
+  a.recheck = false;
   renderApprovals();
-  toast(decision === 'approve' ? '已批准' : decision === 'deny' ? '已拒绝' : '已发送');
-  setTimeout(() => { S.approvals.delete(a.id); renderApprovals(); }, 4000);
+  if (via === 'demo') {
+    setTimeout(() => {
+      if (S.approvals.get(a.id) !== a) return;
+      removeApproval(a.id);
+      renderApprovals();
+    }, 4000);
+  }
 }
 function tickApprovalExpiry() {
   let changed = false;
   for (const a of S.approvals.values()) {
-    if (a.expiresAt && !a.sent && Date.now() > a.expiresAt) {
-      S.approvals.delete(a.id);
+    if (a.expiresAt && Date.now() >= a.expiresAt) {
+      removeApproval(a.id);
       changed = true;
-      toast('一条审批已超时，未做决定');
+      if (a.sent) addMessage('sys', '审批已到期，未收到 Mac 回执。请在 Mac 上确认结果。');
+      else toast('一条审批已超时，未做决定');
     }
   }
   if (changed) { renderApprovals(); return; }
@@ -1821,75 +2614,89 @@ function showFrameMode(on) {
   els.frameImg.hidden = !on || !S.lastFrameAt;
   els.video.style.visibility = on && S.lastFrameAt ? 'hidden' : 'visible';
   if (S.mode === 'live' || S.mode === 'degraded' || S.mode === 'demo') {
-    els.chipMode.textContent = S.mode === 'degraded' ? '状态模式 · 快照帧'
+    els.chipMode.textContent = S.mode === 'demo' ? '演示画面'
+      : S.mode === 'degraded' ? '状态模式 · 快照帧'
       : on ? '帧流显示' : '实时画面';
   }
 }
-function showFrameBlob(blob, meta) {
-  const url = URL.createObjectURL(blob);
+// 每条连接只保留一帧解码任务和最新的候选。坏帧不覆盖上一张有效画面，不发 ACK。
+function resetFrames() {
+  S.chunkReassembler = new FrameChunkReassembler({ timeoutMs: 3000 });
+  S.decoding = S.queuedFrame = null;
+  S.frameSeq = -1;
+  S.lastFrameAt = 0;
   if (S.lastFrameUrl) URL.revokeObjectURL(S.lastFrameUrl);
-  S.lastFrameUrl = url;
-  S.lastFrameAt = Date.now();
-  // 帧真正显示（img load）后才 ack，host 用它算 RTT；解码失败不 ack
-  if (meta && (meta.seq != null || meta.id)) {
-    els.frameImg.onload = () => { els.frameImg.onload = null; sendFrameAck(meta); };
-  }
-  els.frameImg.src = url;
-  els.stageEmpty.hidden = true;
-  els.hud.hidden = false;
-  els.hudBottom.hidden = false;
-  els.gestureHint.hidden = false;
-  if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
+  S.lastFrameUrl = '';
+  els.frameImg.removeAttribute('src');
+  showFrameMode(false);
 }
-function acceptFrameSeq(seq) {
-  if (typeof seq !== 'number') return true;
-  if (seq < S.frameSeq) return false; // 丢弃乱序旧帧（不显示不 ack）
-  S.frameSeq = seq;
-  return true;
+function matchesCapture(meta) {
+  if (meta.displayID != null || S.activeDisplay != null) {
+    return meta.displayID === S.activeDisplay && !!S.activeSessionId && meta.sessionId === S.activeSessionId;
+  }
+  return (meta.windowID == null || S.selectedCaptureId == null || String(meta.windowID) === String(S.selectedCaptureId)) &&
+    (!meta.sessionId || !S.activeSessionId || String(meta.sessionId) === S.activeSessionId);
+}
+async function showFrameBlob(blob, meta = {}, path = '') {
+  if (!matchesCapture(meta) || !hasGuestScope(S.guestScopes, 'view')) return;
+  const latest = Math.max(S.frameSeq, S.decoding?.seq ?? -1, S.queuedFrame?.meta.seq ?? -1);
+  if (typeof meta.seq === 'number' && meta.seq <= latest) return;
+  if (S.decoding) {
+    S.queuedFrame = { blob, meta, path };
+    return;
+  }
+  S.decoding = meta;
+  const url = URL.createObjectURL(blob);
+  try {
+    const frame = new Image();
+    frame.src = url;
+    await frame.decode();
+    if (S.decoding !== meta || !matchesCapture(meta) || !frame.naturalWidth) return;
+    const previous = S.lastFrameUrl;
+    S.lastFrameUrl = url;
+    els.frameImg.src = url;
+    if (previous) URL.revokeObjectURL(previous);
+    if (typeof meta.seq === 'number') S.frameSeq = meta.seq;
+    S.lastFrameAt = Date.now();
+    if (meta.sessionId) S.activeSessionId = String(meta.sessionId);
+    if (!S.videoLive || S.frameMode) {
+      if (path && S.pathType !== path) setPathType(path);
+      if (!S.frameMode || els.frameImg.hidden) showFrameMode(true);
+      if (S.mode !== 'live' || !els.stageEmpty.hidden) onMediaLive();
+    }
+    sendFrameAck(meta);
+  } catch {
+    // 无效帧等下一帧，不能用失败的 seq 提高门槛。
+  } finally {
+    if (S.lastFrameUrl !== url) URL.revokeObjectURL(url);
+    if (S.decoding === meta) {
+      S.decoding = null;
+      const next = S.queuedFrame;
+      S.queuedFrame = null;
+      if (next) showFrameBlob(next.blob, next.meta, next.path);
+    }
+  }
 }
 function showFrameData(msg) {
-  if (!acceptFrameSeq(msg.seq)) return;
-  const meta = { id: msg.id, sessionId: msg.sessionId, seq: msg.seq };
   const data = String(msg.data || msg.image || '');
   if (!data) return;
-  if (data.startsWith('data:image/')) {
-    S.lastFrameAt = Date.now();
-    if (meta.seq != null || meta.id) {
-      els.frameImg.onload = () => { els.frameImg.onload = null; sendFrameAck(meta); };
-    }
-    els.frameImg.src = data;
-    els.stageEmpty.hidden = true;
-    els.hud.hidden = false;
-    if (S.frameMode || S.mode === 'degraded' || !S.videoLive) showFrameMode(true);
-    return;
-  }
+  const image = /^data:(image\/(?:png|webp|jpeg));base64,/i.exec(data);
   try {
-    const mime = String(msg.mime || 'image/jpeg');
-    const bin = atob(data);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    showFrameBlob(new Blob([bytes], { type: mime }), meta);
+    const base64 = image ? data.slice(image[0].length) : data;
+    const bytes = Uint8Array.from(atob(base64), ch => ch.charCodeAt(0));
+    showFrameBlob(new Blob([bytes], { type: image?.[1] || 'image/jpeg' }), msg);
   } catch { /* 坏帧忽略 */ }
 }
-// frame-chunk 重组：按 seq/index/count 收齐拼 JPEG，超时丢弃（重组器内部），显示后 ack
 function handleFrameChunk(chunk) {
-  setPathType('relay-chunk');
+  if (!matchesCapture(chunk)) return;
   const done = S.chunkReassembler.add(chunk);
   if (!done) return;
-  if (!acceptFrameSeq(done.seq)) return;
-  showFrameBlob(new Blob([done.bytes], { type: 'image/jpeg' }), done);
+  const { bytes, ...meta } = done;
+  showFrameBlob(new Blob([bytes], { type: 'image/jpeg' }), meta, 'relay-chunk');
 }
-// 本地 WS / DataChannel 二进制帧：XI 头带 id/sessionId/seq，显示后 ack；裸 JPEG 兼容旧 host
 function handleBinaryFrame(data) {
   const parsed = parseBinaryFrame(data);
-  if (!parsed) {
-    showFrameBlob(new Blob([data], { type: 'image/jpeg' }));
-    return;
-  }
-  const { header, jpeg } = parsed;
-  if (header.sessionId) S.activeSessionId = String(header.sessionId);
-  if (!acceptFrameSeq(header.seq)) return;
-  showFrameBlob(new Blob([jpeg], { type: 'image/jpeg' }), header);
+  showFrameBlob(new Blob([parsed?.jpeg ?? data], { type: 'image/jpeg' }), parsed?.header);
 }
 // 画面卡住检测：视频时间不前进且有帧可用时自动切帧流；恢复后切回。
 setInterval(() => {
@@ -1920,6 +2727,8 @@ function addMessage(who, text) {
 }
 function updateSendHint() {
   companionFeatures.refreshGates();
+  viewer.refresh();
+  $('btnSend').disabled = S.mode !== 'demo' && (!hasGuestScope(S.guestScopes, 'inject') || !S.wsOpen);
   if (Array.isArray(S.guestScopes) && !hasGuestScope(S.guestScopes, 'inject')
       && S.mode !== 'demo') {
     els.sendHint.textContent = '这次配对没有「注入」权限（当前：'
@@ -1927,9 +2736,9 @@ function updateSendHint() {
     return;
   }
   els.sendHint.textContent = S.mode === 'live'
-    ? '回车发送，Shift+回车换行。文字直达 Mac。'
+    ? '文字发往 Mac 当前输入焦点。回车发送，Shift+回车换行。'
     : S.mode === 'degraded'
-      ? '状态模式下文字走信令通道，照样能发。'
+      ? '文字发往 Mac 当前输入焦点。发送前请确认目标。'
       : S.mode === 'demo'
         ? '演示模式：发送只会显示在本页，不会发到任何地方。'
         : '回车发送，Shift+回车换行。未连接时先配对。';
@@ -1941,10 +2750,10 @@ els.composer.addEventListener('submit', (ev) => {
   if (S.mode === 'demo') {
     addMessage('me', text);
     els.textInput.value = '';
-    setTimeout(() => addMessage('host', '（演示回复）收到：' + text), 500);
+    setTimeout(() => { if (S.mode === 'demo') addMessage('host', '（演示回复）收到：' + text); }, 500);
     return;
   }
-  // 注入消息带 sessionId（最近活跃会话），host 据此注入对应代理会话
+  // 普通文字输入不具备 Agent 会话寻址能力，审批回答单独走签名信封。
   const via = sendInjectText(text);
   if (!via) {
     if (hasGuestScope(S.guestScopes, 'inject')) toast('还没连上，先配对连接');
@@ -1961,53 +2770,74 @@ els.textInput.addEventListener('keydown', (ev) => {
 });
 
 /* ---------- 扫码 ---------- */
-let scanStream = null, scanTimer = 0;
+// 取消、切到后台或重新打开后，上一轮的权限和识别回调都不能再触发配对。
+let scan = null;
+function stopScan() {
+  if (!scan) return;
+  clearTimeout(scan.timer);
+  scan.stream?.getTracks().forEach(track => track.stop());
+  scan = null;
+  els.scanVideo.srcObject = null;
+  els.scanOverlay.close();
+  els.scanOverlay.hidden = true;
+}
+function offerPaste(message) {
+  stopScan();
+  toast(message + '，也可以粘贴配对链接', 4500);
+  $('btnPaste').focus();
+}
 async function startScan() {
-  if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    toast('这台手机的浏览器不支持网页扫码，改用粘贴配对链接', 4500);
-    document.getElementById('btnPaste').focus();
-    return;
+  if (scan) return;
+  if (shell?.info?.supports.scan && shell.scan()) return;
+  if (!window.BarcodeDetector || !navigator.mediaDevices?.getUserMedia || !els.scanOverlay.showModal) {
+    return offerPaste('当前浏览器无法扫码');
   }
+  let detector;
   try {
-    scanStream = await navigator.mediaDevices.getUserMedia({
+    detector = new BarcodeDetector({ formats: ['qr_code'] });
+  } catch {
+    return offerPaste('当前浏览器无法识别二维码');
+  }
+  const active = { timer: 0, stream: null };
+  scan = active;
+  els.toast.hidden = true;
+  els.scanOverlay.hidden = false;
+  els.scanOverlay.showModal();
+  $('btnScanStop').focus();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment' }, audio: false,
     });
+    if (scan !== active) return stream.getTracks().forEach(track => track.stop());
+    active.stream = stream;
+    els.scanVideo.srcObject = stream;
+    await els.scanVideo.play();
   } catch {
-    toast('相机没打开：检查浏览器相机权限，或粘贴配对链接', 4500);
+    if (scan === active) offerPaste('相机未打开，请检查权限');
     return;
   }
-  els.scanOverlay.hidden = false;
-  els.stageEmpty.hidden = true;
-  els.scanVideo.srcObject = scanStream;
-  await els.scanVideo.play().catch(() => {});
-  const detector = new BarcodeDetector({ formats: ['qr_code'] });
   const tick = async () => {
-    if (!scanStream) return;
-    try {
-      const codes = await detector.detect(els.scanVideo);
-      if (codes.length && codes[0].rawValue) {
-        const p = parsePairingText(codes[0].rawValue);
-        stopScan();
-        if (p && applyPairing(p)) {
-          toast('配对信息已填好，正在连接');
-          connect();
-        } else {
-          toast('这个二维码不是配对码', 4000);
-        }
-        return;
-      }
-    } catch { /* 单帧识别失败继续 */ }
-    scanTimer = setTimeout(tick, 220);
+    if (scan !== active) return;
+    let codes;
+    try { codes = await detector.detect(els.scanVideo); }
+    catch (error) {
+      if (scan !== active) return;
+      if (error.name === 'NotSupportedError') return offerPaste('当前浏览器无法识别二维码');
+    }
+    if (scan !== active) return;
+    if (!codes?.[0]?.rawValue) {
+      active.timer = setTimeout(tick, 220);
+      return;
+    }
+    const p = parsePairingText(codes[0].rawValue);
+    stopScan();
+    if (applyPairing(p)) connect();
+    else toast('无法识别配对码，请重新扫码', 4000);
   };
   tick();
 }
-function stopScan() {
-  clearTimeout(scanTimer);
-  if (scanStream) { scanStream.getTracks().forEach((t) => t.stop()); scanStream = null; }
-  els.scanVideo.srcObject = null;
-  els.scanOverlay.hidden = true;
-  if (S.mode === 'idle' || S.mode === 'error') els.stageEmpty.hidden = false;
-}
+els.scanOverlay.addEventListener('cancel', event => { event.preventDefault(); stopScan(); });
+window.addEventListener('pagehide', stopScan);
 
 /* ---------- 演示模式（只看界面，不冒充已连接） ---------- */
 function drawDemoFrame(win) {
@@ -2015,34 +2845,49 @@ function drawDemoFrame(win) {
   const c = document.createElement('canvas');
   c.width = 960; c.height = 600;
   const g = c.getContext('2d');
-  const grad = g.createLinearGradient(0, 0, 960, 600);
-  grad.addColorStop(0, '#fdfcfa'); grad.addColorStop(1, '#e9eff4');
-  g.fillStyle = grad; g.fillRect(0, 0, 960, 600);
-  g.fillStyle = 'rgba(255,255,255,.75)';
-  g.beginPath(); g.roundRect(70, 80, 820, 440, 36); g.fill();
-  g.fillStyle = 'rgba(27,27,27,.05)';
-  g.beginPath(); g.roundRect(70, 80, 820, 64, 32); g.fill();
-  ['#ff5f57', '#febc2e', '#28c840'].forEach((col, i) => {
-    g.fillStyle = col; g.beginPath(); g.arc(116 + i * 40, 112, 11, 0, 7); g.fill();
+  const css = getComputedStyle(document.documentElement);
+  const tone = key => css.getPropertyValue('--' + key).trim();
+  function rect(x, y, w, h, r, token) {
+    g.fillStyle = tone(token);
+    g.beginPath(); g.roundRect(x, y, w, h, r); g.fill();
+  }
+  rect(0, 0, 960, 600, 0, 'demo-bg');
+  rect(56, 146, 848, 308, 28, 'demo-sheet');
+  // 极简窗口控制点置于安全区之内，避开顶部/底部 HUD 胶囊
+  [['#ff5f57', 96], ['#febc2e', 124], ['#28c840', 152]].forEach(([color, cx]) => {
+    g.fillStyle = color; g.beginPath(); g.arc(cx, 184, 9, 0, Math.PI * 2); g.fill();
   });
-  g.fillStyle = '#1b1b1b'; g.font = '600 40px -apple-system, sans-serif';
-  g.fillText(win ? win.title.slice(0, 26) : '演示画面', 120, 230);
-  g.font = '29px -apple-system, sans-serif'; g.fillStyle = 'rgba(27,27,27,.55)';
-  g.fillText('演示画面 · 配对真实 Mac 后这里是实时画面；', 120, 300);
-  g.fillText('双指捏合试试缩放，打不通时自动降级状态模式。', 120, 352);
+  g.fillStyle = tone('label-3');
+  g.font = '500 22px -apple-system, sans-serif';
+  g.fillText(win?.appName || 'Mac', 180, 192);
+  g.fillStyle = tone('label');
+  g.font = '700 42px -apple-system, sans-serif';
+  g.fillText(win?.title || '演示任务', 96, 266, 768);
+  g.fillStyle = tone('label-2');
+  g.font = '400 26px -apple-system, sans-serif';
+  g.fillText('本地演示画面  ·  3 / 4 项已检查', 96, 322);
+  rect(96, 368, 768, 16, 8, 'demo-track');
+  rect(96, 368, 576, 16, 8, 'blue');
+  g.fillStyle = tone('label-3');
+  g.font = '500 21px -apple-system, sans-serif';
+  g.fillText((win?.width || 1280) + ' × ' + (win?.height || 800), 96, 420);
   els.frameImg.src = c.toDataURL('image/png');
   S.lastFrameAt = Date.now();
 }
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (S.mode === 'demo') drawDemoFrame(S.windows.find(w => w.captureId === S.selectedCaptureId));
+});
 function startDemo() {
   disconnect(false);
+  clearRemoteView();
   S.mode = 'demo';
-  S.manualClose = true;
+  shellSession('idle');
   setPill('degraded', '演示模式');
   resetProgress();
   setStep('pair', 'is-done'); setStep('signal', 'is-done');
   setStep('negotiate', 'is-done'); setStep('media', 'is-done');
-  setProgressDetail('演示模式：无真实连接，路径与延迟均为示意。');
-  els.chipPath.textContent = '路径 · 演示 · 18ms';
+  setProgressDetail('演示数据 · 未连接 Mac');
+  els.chipPath.textContent = '演示 · 18ms';
   els.btnDisconnect.hidden = false;
   els.degraded.hidden = true;
   document.body.classList.remove('is-degraded');
@@ -2053,9 +2898,9 @@ function startDemo() {
   els.chipMode.textContent = '演示画面';
   els.chipQuality.textContent = '帧流预览';
   S.windows = normalizeWindows([
-    { id: 1, title: 'XIsland — companion-48h', appName: 'Code', width: 1512, height: 945 },
+    { id: 1, title: '发布前检查', appName: 'Code', width: 1512, height: 945 },
     { id: 2, title: 'zsh — Mac', appName: '终端', width: 980, height: 640 },
-    { id: 3, title: '予安的博客 · 技术', appName: 'Safari', width: 1280, height: 800 },
+    { id: 3, title: '项目文档', appName: 'Safari', width: 1280, height: 800 },
     { id: 4, title: '备忘录', appName: '备忘录', width: 760, height: 920 },
   ]);
   S.selectedCaptureId = S.windows[0]?.captureId ?? null;
@@ -2064,13 +2909,13 @@ function startDemo() {
   showFrameMode(true);
   S.statuses.clear();
   [
-    { id: 'd1', title: '（演示）长任务运行中', detail: '状态列表来自 Mac 上报', state: 'running' },
-    { id: 'd2', title: '（演示）等待你审批', detail: '审批大按钮在画面下方', state: 'approval' },
+    { id: 'd1', project: 'X Island', source: 'Codex', title: '（演示）长任务运行中', detail: '状态列表来自 Mac 上报', state: 'running' },
+    { id: 'd2', sessionId: 'demo-chat', requestId: 'demo-approval', project: 'X Island', source: 'Claude Code', title: '（演示）等待你审批', detail: '审批大按钮在画面下方', state: 'approval' },
     { id: 'd3', title: '（演示）上一项已完成', detail: '', state: 'completed' },
   ].forEach(upsertStatus);
   renderStatuses();
   upsertApproval({
-    id: 'demo-approval', title: '（演示）允许执行这一步吗？',
+    id: 'demo-approval', sessionId: 'demo-chat', title: '允许执行测试吗？',
     detail: '真实审批会写清动作、来源与风险等级；高风险要二次确认。',
     risk: 'high', source: '演示', timeoutSec: 300,
   });
@@ -2097,7 +2942,7 @@ function stagePoint(ev) {
   const pointers = new Map();
   let pinch = null, lastTap = 0, lastTapPos = null;
   els.stage.addEventListener('pointerdown', (ev) => {
-    if (ev.target.closest('button, a, input, textarea, .scan-overlay, .stage-empty')) return;
+    if (ev.target.closest('button, a, input, textarea, .viewer-panel, .viewer-tools, .scan-overlay, .stage-empty')) return;
     pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
     if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
@@ -2160,6 +3005,13 @@ function stagePoint(ev) {
 })();
 
 /* ---------- 虚拟键盘构建 ---------- */
+function releaseModifiers() {
+  S.stickyMods.clear();
+  for (const key of els.vkMods.querySelectorAll('.is-armed')) {
+    key.classList.remove('is-armed');
+    key.setAttribute('aria-pressed', 'false');
+  }
+}
 (function buildKeyboard() {
   for (const mod of MODIFIER_KEYS) {
     const b = document.createElement('button');
@@ -2185,10 +3037,7 @@ function stagePoint(ev) {
       b.textContent = keyDef.label;
       b.addEventListener('click', () => {
         sendKeyEvent(buildKeyEvent(keyDef, [...S.stickyMods]), keyDef.label);
-        S.stickyMods.clear();
-        els.vkMods.querySelectorAll('.vk-key').forEach((n) => {
-          n.classList.remove('is-armed'); n.setAttribute('aria-pressed', 'false');
-        });
+        releaseModifiers();
       });
       div.appendChild(b);
     }
@@ -2282,6 +3131,18 @@ function applyTouchpadSetting() {
   /* 外观 · 液态玻璃无极调节（v3.6）：单一 0–100 值连续映射，
      glass.js 已在首屏绘制前应用；这里负责滑杆同步/持久化/跨标签。 */
   const Glass = window.XIslandGlass;
+  const choices = document.querySelectorAll('[data-palette-choice]');
+  function choosePalette(value, persist = false) {
+    const next = Glass.applyPalette(value, persist);
+    for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.paletteChoice === next));
+  }
+  if (Glass) {
+    choosePalette(document.documentElement.dataset.palette);
+    for (const choice of choices) choice.addEventListener('click', () => choosePalette(choice.dataset.paletteChoice, true));
+    if (Glass.onThemeChange) Glass.onThemeChange((info) => {
+      if (shell?.available) shell.setTheme(info);
+    });
+  }
   let glassValue = Glass ? Glass.read() : 50;
   const syncGlassUI = (applyVars = true) => {
     if (!Glass) return;
@@ -2321,6 +3182,7 @@ function applyTouchpadSetting() {
     els.btnGlassReset.addEventListener('click', resetGlass);
     els.glassTint.addEventListener('dblclick', resetGlass);
     window.addEventListener('storage', (e) => {
+      if (e.key === Glass.PALETTE_KEY) return choosePalette(e.newValue);
       if (e.key !== Glass.KEY) return;
       glassValue = Glass.clamp(e.newValue);
       syncGlassUI();
@@ -2336,8 +3198,15 @@ function applyTouchpadSetting() {
   els.setTouchpad.addEventListener('click', () => {
     settings.touchpad = !settings.touchpad;
     saveSettings(); applyTouchpadSetting(); buzz(20);
-    toast(settings.touchpad ? '虚拟触控板已打开，在画面下方' : '虚拟触控板已关闭');
-    if (settings.touchpad) els.touchpadCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    if (syncNavMode() === 'tabs') {
+      toast(settings.touchpad ? '已开启虚拟触控板，可在「画面」页使用' : '已关闭虚拟触控板', 2600);
+    } else {
+      els.toast.hidden = true;
+      if (settings.touchpad) els.touchpadCard.scrollIntoView({
+        behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        block: 'nearest',
+      });
+    }
   });
   els.setHaptics.setAttribute('aria-checked', String(settings.haptics));
   els.setHaptics.addEventListener('click', () => {
@@ -2378,26 +3247,22 @@ function applyTouchpadSetting() {
     row.append(text, sw);
     els.pushMuteRows.appendChild(row);
   }
-  const syncNotify = () => {
-    if (!('Notification' in window)) {
-      els.notifyState.textContent = '此浏览器不支持系统通知';
-      els.btnNotifyPerm.disabled = true;
+  els.btnNotifyPerm.addEventListener('click', async () => {
+    if (shell?.available) {
+      if (!shell.enableNotifications()) toast('请在系统设置的通知列表中打开 XIsland', 3800);
       return;
     }
-    const map = { granted: '系统通知已开启', denied: '系统通知被浏览器拒绝', default: '系统通知未开启' };
-    els.notifyState.textContent = map[Notification.permission] || '';
-    els.btnNotifyPerm.hidden = Notification.permission === 'granted';
-  };
-  els.btnNotifyPerm.addEventListener('click', async () => {
     try { await Notification.requestPermission(); } catch { /* ignore */ }
-    syncNotify();
+    syncNotifyState();
   });
-  syncNotify();
+  syncNotifyState();
   applyTouchpadSetting();
   applyQuality(false);
 })();
 
 /* ---------- 事件绑定 ---------- */
+els.statusSearch.addEventListener('input', renderStatuses);
+els.statusFilter.addEventListener('change', renderStatuses);
 $('btnScan').addEventListener('click', startScan);
 els.btnRefreshWindows.addEventListener('click', () => {
   if (S.mode === 'demo') { toast('演示窗口已是最新'); return; }
@@ -2412,7 +3277,7 @@ $('btnPaste').addEventListener('click', async () => {
   let text = '';
   try { text = await navigator.clipboard.readText(); } catch { /* 无权限时手动粘贴 */ }
   const p = parsePairingText(text);
-  if (p && applyPairing(p)) { toast('配对信息已填好，正在连接'); connect(); return; }
+  if (applyPairing(p)) { connect(); return; }
   toast('剪贴板里没有配对链接，把链接粘到下面任意一栏也行', 4500);
   els.inRoom.focus();
 });
@@ -2420,23 +3285,25 @@ $('btnPaste').addEventListener('click', async () => {
   input.addEventListener('paste', (ev) => {
     const text = (ev.clipboardData || window.clipboardData).getData('text');
     const p = parsePairingText(text);
-    if (p && (p.room || p.signal)) {
+    if (applyPairing(p)) {
       ev.preventDefault();
-      applyPairing(p);
       toast('已识别配对链接');
     }
   });
 });
 els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect(); });
 $('btnForget').addEventListener('click', () => {
-  localStorage.removeItem(LS_KEY);
-  localStorage.removeItem(LS_SIGNING); // HS256 降级记录一并清
+  clearPairing();
+  disconnect();
+  els.inRoom.value = els.inSignal.value = '';
+  try {
+    localStorage.removeItem(LS_KEY);
+    localStorage.removeItem(LS_SIGNING);
+  } catch { /* 私密模式无本地存储 */ }
   try { sessionStorage.removeItem(LS_SIGNING); } catch { /* ignore */ }
   // IndexedDB 里的不可导出私钥也删，下次配对重新生成身份
   signingKeyStore.delete().catch(() => { /* ignore */ });
   signingIdentityPromise = null;
-  S.signingAlg = ''; S.hs256KeyB64url = ''; S.deviceFingerprint = '';
-  S.guestScopes = null; S.guestToken = '';
   els.inRemember.checked = false;
   els.inToken.value = '';
   toast('已清除这台手机上存的配对');
@@ -2460,6 +3327,11 @@ $('btnRetryMedia').addEventListener('click', async () => {
   armMediaTimeout();
 });
 els.btnToggleFrame.addEventListener('click', () => {
+  if (S.frameMode && !S.videoLive) {
+    toast('当前只有帧流画面，视频就绪后会自动切换');
+    delete els.btnToggleFrame.dataset.manual;
+    return;
+  }
   const on = !S.frameMode;
   els.btnToggleFrame.dataset.manual = on ? '1' : '';
   if (on && !S.lastFrameAt) {
@@ -2474,20 +3346,57 @@ els.btnMute.addEventListener('click', () => {
   els.btnMute.setAttribute('aria-pressed', String(els.video.muted));
   if (!els.video.muted) els.video.play().catch(() => {});
 });
-$('btnFullscreen').addEventListener('click', () => {
-  const target = els.stage;
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if (target.requestFullscreen) target.requestFullscreen().catch(() => toast('这个浏览器不支持全屏'));
-  else toast('这个浏览器不支持全屏');
-});
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && S.mode === 'live') refreshPathType();
+  if (document.hidden) { stopScan(); return; }
+  if (shell?.available) shell.refreshInfo();
+  if (S.mode === 'live' && S.wsOpen) {
+    refreshPathType();
+    return;
+  }
+  const hasPairing = Boolean(S.directToken || ((S.pairingId || S.room) && (S.guestToken || S.token)));
+  // 兑换或握手尚未结束时，前台事件不能重发一次性配对码。
+  if (S.ws?.readyState === WebSocket.CONNECTING || (S.mode === 'connecting' && !S.ws)) return;
+  if (shouldReconnectOnVisible({ mode: S.mode, hasPairing, wsOpen: S.wsOpen, manualClose: S.manualClose })) {
+    S.wsRetries = 0;
+    if (shell?.available) shell.log('info', 'reconnect', 'visibilitychange');
+    toast('回到前台，正在重连 Mac…', 2600);
+    connect(true);
+  }
 });
+
+/* ---------- 软键盘防遮挡（visualViewport） ---------- */
+if (window.visualViewport) {
+  const viewport = window.visualViewport;
+  let fullHeight = viewport.height;
+  let viewportWidth = innerWidth;
+  let reveal;
+  adjustKeyboard = () => {
+    const input = document.activeElement;
+    const editing = input?.matches('textarea, input:not([type=range]):not([type=checkbox])');
+    // 旋转、分屏或展开设备时重置基准，避免把变矮的窗口误认成键盘。
+    if (!editing || viewportWidth !== innerWidth) fullHeight = viewport.height;
+    viewportWidth = innerWidth;
+    fullHeight = Math.max(fullHeight, viewport.height);
+    // Android 旋转后视口基线会重建，由原生输入法可见性补足，其他端继续按高度判断。
+    const open = editing && (shell?.insets?.imeVisible ?? (viewport.scale <= 1 && fullHeight - viewport.height > 120));
+    document.documentElement.classList.toggle('is-keyboard-open', open);
+    clearTimeout(reveal);
+    if (open) reveal = setTimeout(() => {
+      if (input !== document.activeElement) return;
+      const target = input === els.textInput ? els.composer : input;
+      target.scrollIntoView({ behavior: 'instant', block: 'center' });
+    }, 80);
+  };
+  viewport.addEventListener('resize', adjustKeyboard);
+  document.addEventListener('focusin', adjustKeyboard);
+  document.addEventListener('focusout', () => requestAnimationFrame(adjustKeyboard));
+}
 
 /* ---------- 安装提示 + Service Worker ---------- */
 let installPrompt = null;
 window.addEventListener('beforeinstallprompt', (ev) => {
   ev.preventDefault();
+  if (shell?.available) return; // 原生壳里没有「安装到主屏幕」这回事
   installPrompt = ev;
   els.btnInstall.hidden = false;
 });
@@ -2498,7 +3407,7 @@ els.btnInstall.addEventListener('click', async () => {
   installPrompt = null;
   els.btnInstall.hidden = true;
 });
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+if (!shell?.available && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => { /* 离线壳注册失败不影响使用 */ });
   });
@@ -2513,40 +3422,72 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
   // 旧版明文私钥不等配对、启动即迁移进 IndexedDB 并清除明文
   ensureSigningMigration();
   const fromUrl = parsePairingText(location.href);
-  const hasUrlPairing = fromUrl && fromUrl.token && (fromUrl.room || fromUrl.pairingId);
+  const params = new URLSearchParams(location.search);
+  const directToken = !shell?.available && [...params.keys()].length === 1 &&
+    (location.pathname === '/' || location.pathname === '/index.html') && params.get('token');
+  const hasUrlPairing = Boolean(fromUrl?.token && (fromUrl.room || fromUrl.pairingId));
   // 只要地址里带令牌类参数就立刻抹掉（配对 ID 链接、guestToken 链接
   // 以前会留在地址栏/历史/Referer 里），demo 等无害参数保留。
   if (/[?#&](token|code|guestToken|pairingId)=/.test(location.href)) {
     const keep = new URLSearchParams(location.search).get('demo') === '1' ? '?demo=1' : '';
     history.replaceState(null, '', location.pathname + keep);
   }
-  if (hasUrlPairing) {
+  if (directToken) {
+    S.directToken = directToken;
+    connect();
+  } else if (hasUrlPairing) {
     applyPairing(fromUrl);
     connect();
   } else if (loadSavedPairing()) {
-    setPill('idle', '已存配对，点连接');
+    setPill('idle', '已存配对');
     toast('已填好上次的配对，点「连接」即可');
   }
-  if (new URLSearchParams(location.search).get('demo') === '1') startDemo();
+  if (!hasUrlPairing && new URLSearchParams(location.search).get('demo') === '1') startDemo();
 })();
 
-/* ---------- 底部导航选中态 ---------- */
+/* ---------- 底部导航：真正多页切换 + 深链 + 自适应分栏 ---------- */
 (function initTabbar() {
   const links = [...document.querySelectorAll('.tabbar a[data-tab]')];
-  if (!links.length || !('IntersectionObserver' in window)) return;
-  const byId = new Map(links.map((a) => [a.getAttribute('href').slice(1), a]));
-  const seen = new Map();
-  const io = new IntersectionObserver((entries) => {
-    for (const e of entries) seen.set(e.target.id, e.intersectionRatio);
-    let best = null, bestRatio = 0;
-    for (const [id, r] of seen) if (r > bestRatio) { bestRatio = r; best = id; }
-    if (!best) return;
-    for (const a of links) {
-      const on = a === byId.get(best);
-      a.classList.toggle('is-active', on);
-      if (on) a.setAttribute('aria-current', 'location'); else a.removeAttribute('aria-current');
-    }
-  }, { threshold: [0, .25, .5, .75] });
-  for (const id of byId.keys()) { const el = document.getElementById(id); if (el) io.observe(el); }
-  links[0].classList.add('is-active');
+  if (!links.length) return;
+  for (const a of links) {
+    a.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      const target = a.dataset.tab;
+      if (VALID_TABS.includes(target)) switchTab(target, { haptic: true });
+    });
+  }
+  els.activeWindowBar?.addEventListener('click', () => switchTab('windows', { haptic: true }));
+  els.btnGoStage?.addEventListener('click', () => switchTab('stage', { haptic: true, resetScroll: true }));
+  els.btnManualPair?.addEventListener('click', () => switchTab('settings', { scrollTo: 'pairCard', haptic: true }));
+  document.querySelectorAll('[data-kpi]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.kpi;
+      if (kind === 'approval') {
+        document.getElementById('approvalCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        els.statusFilter.value = kind;
+        renderStatuses();
+        document.getElementById('tasksCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  });
+  const parseHashTab = () => {
+    const h = location.hash.replace(/^#/, '');
+    if (h.startsWith('page-') && VALID_TABS.includes(h.slice(5))) return h.slice(5);
+    const legacy = { stage: 'stage', windowsCard: 'windows', approvalCard: 'approval', settingsCard: 'settings' };
+    return legacy[h] || '';
+  };
+  const onResize = () => { syncNavMode(); refreshOpenDiagnostics(); };
+  window.addEventListener('resize', onResize);
+  if (window.matchMedia) {
+    const mq = window.matchMedia('(min-width: 744px) and (min-height: 501px)');
+    mq.addEventListener?.('change', syncNavMode);
+  }
+  window.addEventListener('hashchange', () => {
+    const t = parseHashTab();
+    if (t) switchTab(t, { updateHash: false });
+  });
+  syncNavMode();
+  const initial = parseHashTab() || 'stage';
+  switchTab(initial, { pushHistory: false, updateHash: false, resetScroll: true });
 })();
