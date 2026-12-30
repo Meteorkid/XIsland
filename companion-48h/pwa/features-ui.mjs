@@ -11,7 +11,7 @@ FOLLOW_CATEGORIES, FOLLOW_CATEGORY_LABELS,
 normalizeDeviceList, DEVICE_STATUS_LABELS,
 } from './features-v22.mjs';
 
-const LS_FOLLOWS = 'xisland-pwa-follows-v1';
+const LS_FOLLOWS = 'xisland-pwa-follows-v2';
 const LS_FOLLOW_PREFS = 'xisland-pwa-follow-prefs-v1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -43,7 +43,9 @@ try { localStorage.setItem(key, JSON.stringify(value));} catch { /* 私密模式
 */
 export function initCompanionFeatures(ctx) {
 const { S, els, toast, addMessage} = ctx;
-let follows = pruneFollows(loadJson(LS_FOLLOWS, []));
+// 旧版关注记录没有设备归属，不能自动发给任意下一台 Mac。
+let follows = [];
+let followScope = '';
 let prefs = loadJson(LS_FOLLOW_PREFS, { muted: false, mutedCategories: []});
 if (!prefs || typeof prefs!== 'object') prefs = { muted: false, mutedCategories: []};
 let devices = [];
@@ -56,6 +58,7 @@ let revokeArm = '';
 /* ---------- DOM 注入：口述 + 附件工具行 ---------- */
 const tools = el('div', 'composer-tools');
 const btnDictate = button('语音口述');
+btnDictate.id = 'btnDictate';
 btnDictate.setAttribute('aria-pressed', 'false');
 const btnPick = button('选图');
 const btnPhoto = button('拍照');
@@ -65,6 +68,7 @@ fileInput.accept = 'image/png,image/jpeg,image/webp,image/gif,image/heic,image/h
 fileInput.hidden = true;
 tools.append(btnDictate, btnPick, btnPhoto, fileInput);
 const dictationHint = el('p', 'fine-print');
+dictationHint.id = 'dictationHint';
 dictationHint.setAttribute('role', 'status');
 
 const attachBox = el('div', 'attachment-box');
@@ -118,8 +122,10 @@ const followHint = el('p', 'fine-print',
 followBox.append(muteRow, catsRow, followHint);
 els.statusList.insertAdjacentElement('afterend', followBox);
 
-/* ---------- DOM 注入：设备管理卡 ---------- */
+/* ---------- DOM 注入：设备管理卡（归属设置页） ---------- */
 const deviceCard = el('section', 'glass card');
+deviceCard.id = 'deviceCard';
+deviceCard.dataset.page = 'settings';
 deviceCard.setAttribute('aria-label', '设备管理');
 const deviceHead = el('div', 'card-head');
 deviceHead.appendChild(el('h2', '', '已配对设备'));
@@ -131,8 +137,9 @@ deviceList.appendChild(el('li', 'empty-note',
 const deviceNote = el('p', 'fine-print',
 '列表只显示名称、指纹短码与权限，不含令牌。手机只能撤销本机；撤销其它设备请在 Mac 上操作。');
 deviceCard.append(deviceHead, deviceList, deviceNote);
+const pairCard = document.getElementById('pairCard');
 const composerCard = els.composer.closest('section') || els.composer.parentElement;
-composerCard.insertAdjacentElement('afterend', deviceCard);
+(pairCard || composerCard).insertAdjacentElement('afterend', deviceCard);
 
 /* ---------- 语音口述：只进草稿，审后发送 ---------- */
 const dictation = new DictationDraft({
@@ -205,7 +212,9 @@ fileInput.value = '';
 return;
 }
 try {
+const connection = S.connection;
 const prepared = await prepareImage(file);
+if (connection !== S.connection) return;
 const verdict = validateAttachmentMeta({
 name: prepared.name, mime: prepared.mime, totalBytes: prepared.bytes.length,
 });
@@ -265,6 +274,7 @@ sessionId: S.activeSessionId || undefined,
 toast(err.message || '图片不合规', 4500);
 return;
 }
+const connection = S.connection;
 sendingAttachment = true;
 cancelAttachment = false;
 btnSendAttach.disabled = true;
@@ -283,7 +293,10 @@ throw new Error('发送中断：连接断了');
 }
 attachProgress.textContent = '发送中 ' + (i + 1) + '/' + messages.chunks.length + ' 片…';
 // 轻微让步，避免一口气灌满信令房间的速率桶
-if (i % 8 === 7) await sleep(30);
+if (i % 8 === 7) {
+  await sleep(30);
+  if (connection !== S.connection) return;
+}
 }
 if (!ctx.sendControlLarge('attachment-complete', messages.complete)) {
 throw new Error('发送中断：连接断了');
@@ -297,14 +310,30 @@ toast(err.message || '图片没发出去', 4500);
 attachProgress.textContent = '发送失败，可重试。';
 } finally {
 sendingAttachment = false;
-btnSendAttach.disabled = false;
+refreshGates();
 }
 });
 
 /* ---------- 任务关注 ---------- */
 function saveFollows() {
-follows = pruneFollows(follows);
-saveJson(LS_FOLLOWS, follows);
+  follows = pruneFollows(follows);
+  if (followScope && els.inRemember.checked) saveJson(LS_FOLLOWS, { scope: followScope, items: follows });
+}
+function restoreFollows() {
+  if (!S.pairingId || !S.server) return;
+  const scope = JSON.stringify([new URL(S.server).origin, S.pairingId]);
+  if (followScope === scope) return;
+  const saved = els.inRemember.checked ? loadJson(LS_FOLLOWS, null) : null;
+  followScope = scope;
+  follows = saved?.scope === scope ? pruneFollows(saved.items) : [];
+}
+function sendFollow(follow) {
+  // 直接发标准 control，重连时即使还没有活跃会话也保留被关注的目标。
+  ctx.sendControlLarge('follow-task', {
+    ...(follow.windowID != null ? { windowID: follow.windowID } : {}),
+    ...(follow.sessionId ? { sessionId: follow.sessionId } : {}),
+    title: follow.title, categories: follow.categories,
+  });
 }
 function selectedCategories() {
 return FOLLOW_CATEGORIES.filter((c) => catChecks[c].checked);
@@ -335,7 +364,7 @@ follows = follows.filter((f) =>!(
 || (item.sessionId && f.sessionId === item.sessionId)));
 saveFollows();
 if (S.mode!== 'demo') {
-ctx.sendControl('unfollow-task', {
+ctx.sendControlLarge('unfollow-task', {
 ...(item.windowID!= null? { windowID: item.windowID}: {}),
 ...(item.sessionId? { sessionId: item.sessionId}: {}),
 });
@@ -354,11 +383,7 @@ if (S.mode!== 'demo') {
 if (!ctx.hasScope('view')) {
 toast('这次配对没有「查看」权限，关注推送发不出去', 4500);
 } else {
-ctx.sendControl('follow-task', {
-...(follow.windowID!= null? { windowID: follow.windowID}: {}),
-...(follow.sessionId? { sessionId: follow.sessionId}: {}),
-title: follow.title, categories: follow.categories,
-});
+sendFollow(follow);
 }
 }
 toast('已关注「' + item.title + '」，24 小时内推送'
@@ -382,14 +407,8 @@ li.appendChild(b);
 }
 function resendFollowState() {
 if (S.mode === 'demo' ||!ctx.hasScope('view')) return;
-saveFollows();
-for (const follow of follows) {
-ctx.sendControl('follow-task', {
-...(follow.windowID!= null? { windowID: follow.windowID}: {}),
-...(follow.sessionId? { sessionId: follow.sessionId}: {}),
-title: follow.title, categories: follow.categories,
-});
-}
+restoreFollows();
+for (const follow of pruneFollows(follows)) sendFollow(follow);
 ctx.sendControl('set-follow-prefs', prefs);
 }
 
@@ -464,6 +483,7 @@ category, windowID: msg.windowID, sessionId: msg.sessionId,
 ctx.upsertStatus({
 id: 'task-' + (msg.windowID!= null? msg.windowID: msg.sessionId || 'event'),
 windowID: msg.windowID, sessionId: msg.sessionId,
+requestId: msg.requestId, source: msg.source || msg.agent, project: msg.project || msg.projectName,
 title: msg.title || '任务更新', detail: msg.detail || '',
 state: msg.state || (category === 'completion'? 'completed'
 : category === 'approval'? 'approval': 'running'),
@@ -529,12 +549,21 @@ btnSendAttach.disabled =!canInject || sendingAttachment;
 renderDevices();
 }
 
-saveFollows();
 renderDevices();
 return {
 handleMessage,
 decorateStatuses,
 refreshGates,
+onDisconnected() {
+followScope = '';
+follows = [];
+dictation.cancel();
+clearAttachment();
+devices = [];
+revokeArm = '';
+lastDeviceFetchAt = 0;
+renderDevices();
+},
 onConnected() {
 resendFollowState();
 refreshDevices();

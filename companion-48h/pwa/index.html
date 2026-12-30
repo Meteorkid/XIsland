@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-active-tab="stage" data-nav-mode="tabs">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#e9eef6">
+  <meta name="theme-color" content="#edf4fa">
   <meta name="description" content="XIsland 手机查看端：配对、远程画面、结构化审批与状态查看。">
   <meta name="referrer" content="no-referrer">
   <!-- 本页存有签名私钥/guestToken（localStorage），CSP 把脚本面收死：
@@ -26,11 +26,11 @@
 <body>
   <div class="ambient" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span></div>
 
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="brand">
-      <img src="./icons/icon.svg" alt="" width="38" height="38">
-      <div>
-        <strong>XIsland</strong>
+      <img src="./icons/icon.svg" alt="XIsland" width="34" height="34">
+      <div class="brand-name">
+        <strong aria-hidden="true">XIsland</strong>
         <span>手机查看端</span>
       </div>
     </div>
@@ -40,11 +40,18 @@
     </div>
   </header>
 
-  <main class="layout">
+  <main class="layout" id="appMain">
     <section class="column column-main">
-      <!-- 画面舞台 -->
-      <section class="glass stage-card" aria-label="远程画面">
+      <!-- ==================== 页面 1：画面（stage） ==================== -->
+      <section class="glass stage-card" id="stageCard" data-page="stage" aria-label="远程画面">
         <div class="stage" id="stage">
+          <div class="viewer-tools" id="viewerTools" role="group" aria-label="全屏操作" hidden>
+            <button type="button" id="viewerInput" aria-expanded="false" aria-controls="viewerPanel">输入</button>
+            <button type="button" id="viewerPad" aria-expanded="false" aria-controls="viewerPanel" hidden>触控板</button>
+            <button type="button" id="viewerApprovals" aria-expanded="false" aria-controls="viewerPanel" hidden>审批</button>
+            <button type="button" id="btnExitViewer" aria-label="退出全屏">退出</button>
+          </div>
+          <div id="viewerPanel" class="viewer-panel" tabindex="-1" aria-label="操作面板" role="region" hidden></div>
           <div class="stage-media" id="stageMedia">
             <video id="remoteVideo" playsinline autoplay muted></video>
             <img id="frameImg" alt="远程画面帧" hidden>
@@ -52,13 +59,18 @@
           <div class="pad-cursor" id="padCursor" hidden aria-hidden="true"></div>
           <div class="stage-empty" id="stageEmpty">
             <div class="stage-glyph" aria-hidden="true">
-              <svg viewBox="0 0 64 64" fill="none"><rect x="6" y="14" width="52" height="36" rx="10" stroke="currentColor" stroke-width="3"/><path d="M24 58h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><circle cx="32" cy="32" r="7" fill="currentColor" opacity=".85"/></svg>
+              <svg viewBox="0 0 64 64" fill="none">
+                <rect x="7" y="13" width="50" height="34" rx="9" stroke="currentColor" stroke-width="2.6"/>
+                <path d="M23 55h18M32 47v8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+                <circle cx="32" cy="30" r="6" fill="currentColor" opacity=".88"/>
+              </svg>
             </div>
-            <h1 id="stageTitle">扫码配对，手机上看住 Mac</h1>
-            <p id="stageHint">画面、审批、状态与文字输入都在这一页。连不上画面时会自动切到状态模式，审批照样能点。</p>
-            <div class="stage-actions">
+            <h1 id="stageTitle">连接你的 Mac</h1>
+            <p id="stageHint">扫描配对码，实时查看画面与任务进度。可用操作取决于 Mac 授予的权限。</p>
+            <div class="stage-actions" id="stageActions">
               <button class="btn btn-primary" id="btnScanHero" type="button">扫码配对</button>
-              <button class="btn btn-ghost" id="btnDemo" type="button">预览界面（演示数据）</button>
+              <button class="btn btn-ghost" id="btnDemo" type="button">体验演示</button>
+              <button class="hero-link" id="btnManualPair" type="button">手动输入配对信息<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></button>
             </div>
           </div>
           <div class="stage-hud stage-hud-top" id="stageHud" hidden>
@@ -75,12 +87,12 @@
               <button class="zoom-btn" id="btnZoomIn" type="button" aria-label="放大画面">＋</button>
             </span>
           </div>
-          <div class="scan-overlay" id="scanOverlay" hidden role="dialog" aria-modal="true" aria-label="扫码配对" aria-describedby="scanHint">
+          <dialog class="scan-overlay" id="scanOverlay" hidden aria-label="扫码配对" aria-describedby="scanHint">
             <video id="scanVideo" playsinline muted></video>
             <div class="scan-frame" aria-hidden="true"></div>
             <p id="scanHint">把 Mac 上的配对二维码放进框里</p>
             <button class="btn btn-ghost" id="btnScanStop" type="button">取消扫码</button>
-          </div>
+          </dialog>
         </div>
 
         <div class="banner banner-degraded" id="degradedBanner" hidden role="alert">
@@ -88,6 +100,15 @@
           <span id="degradedText">画面通道没打通。状态、审批和文字仍走信令通道，可以继续用。</span>
           <button class="btn btn-small" id="btnRetryMedia" type="button">重试画面</button>
         </div>
+
+        <button class="active-window-bar" id="activeWindowBar" type="button" hidden>
+          <span class="active-window-dot" aria-hidden="true"></span>
+          <span class="active-window-text">
+            <span class="active-window-label">当前窗口</span>
+            <strong id="activeWindowName">未选择</strong>
+          </span>
+          <span class="active-window-cta">切换<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg></span>
+        </button>
 
         <!-- 连接进度：只报阶段与路径类型，不报地址 -->
         <ol class="progress" id="progress" aria-label="连接进度">
@@ -101,7 +122,7 @@
         <p class="gesture-hint" id="gestureHint" hidden>双指捏合缩放 · 放大后单指拖动平移 · 双击回全图</p>
 
         <div class="stage-toolbar">
-          <button class="btn btn-ghost btn-small" id="btnToggleFrame" type="button" aria-pressed="false">帧流显示</button>
+          <button class="btn btn-ghost btn-small" id="btnToggleFrame" type="button" aria-label="帧流显示" aria-pressed="false">帧流</button>
           <button class="btn btn-ghost btn-small" id="btnMute" type="button" aria-pressed="true">声音关</button>
           <button class="btn btn-ghost btn-small" id="btnFullscreen" type="button">全屏</button>
           <span class="toolbar-spacer"></span>
@@ -109,24 +130,8 @@
         </div>
       </section>
 
-      <!-- 窗口列表：缩略可认，点选切换捕获；不显示任何编号 -->
-      <section class="glass card" id="windowsCard" aria-label="Mac 窗口">
-        <div class="card-head">
-          <h2>Mac 窗口</h2>
-          <span class="card-head-note" id="windowsNote"></span>
-          <button class="btn btn-ghost btn-small" id="btnRefreshWindows" type="button">刷新</button>
-        </div>
-        <label class="search-field">
-          <span class="sr-only">搜索窗口</span>
-          <input id="windowSearch" type="search" placeholder="搜索应用或窗口标题" autocomplete="off">
-        </label>
-        <div class="window-grid" id="windowGrid">
-          <p class="empty-note" id="windowsEmpty">配对后，Mac 上可看的窗口会列在这里，点一个就切过去看。</p>
-        </div>
-      </section>
-
       <!-- 虚拟触控板：可选开关、默认关，关着时整卡不出现（不常驻） -->
-      <section class="glass card touchpad-card" id="touchpadCard" aria-label="虚拟触控板" hidden>
+      <section class="glass card touchpad-card" id="touchpadCard" data-page="stage" aria-label="虚拟触控板" hidden>
         <div class="card-head">
           <h2>虚拟触控板</h2>
           <span class="card-head-note">单指移动 · 轻点左键 · 双指轻点右键 · 双指滑动滚动</span>
@@ -142,8 +147,63 @@
         <p class="fine-print" id="touchpadNote" hidden></p>
       </section>
 
-      <!-- 结构化审批 -->
-      <section class="glass card" id="approvalCard" aria-label="待审批">
+      <!-- ==================== 页面 2：窗口（windows） ==================== -->
+      <div class="page-head" id="windowsPageHead" data-page="windows">
+        <div class="page-head-row">
+          <h1 class="page-title">窗口</h1>
+          <span class="page-head-meta" id="windowsPageCount"></span>
+        </div>
+        <p class="page-subtitle">选择要观看的 Mac 窗口，或切换到已授权的整块屏幕。</p>
+      </div>
+
+      <section class="glass card" id="windowsCard" data-page="windows" aria-label="Mac 窗口">
+        <div class="card-head">
+          <h2>Mac 窗口</h2>
+          <span class="card-head-note" id="windowsNote"></span>
+          <button class="btn btn-ghost btn-small" id="btnRefreshWindows" type="button">刷新</button>
+        </div>
+        <div id="displayChoice" class="display-choice" hidden>
+          <span id="displayDescription"></span>
+          <button class="btn btn-ghost btn-small" id="btnShareDisplay" type="button">查看整屏</button>
+          <button class="btn btn-danger-ghost btn-small" id="btnStopDisplay" type="button" hidden>停止整屏</button>
+        </div>
+        <label class="search-field">
+          <span class="sr-only">搜索窗口</span>
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5"/></svg>
+          <input id="windowSearch" type="search" placeholder="搜索应用或窗口标题" autocomplete="off">
+        </label>
+        <div class="window-grid" id="windowGrid">
+          <p class="empty-note" id="windowsEmpty">配对后，Mac 上可看的窗口会列在这里，点一个就切过去看。</p>
+        </div>
+        <button class="windows-go-stage" id="btnGoStage" type="button" hidden>
+          <span id="goStageText">返回画面</span>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>
+        </button>
+      </section>
+
+      <!-- ==================== 页面 3：审批与任务（approval） ==================== -->
+      <div class="page-head" id="approvalPageHead" data-page="approval">
+        <div class="page-head-row">
+          <h1 class="page-title">审批</h1>
+        </div>
+        <p class="page-subtitle">处理 Mac 上等待拍板的请求，并跟踪任务执行进度。</p>
+        <div class="kpi-strip" role="group" aria-label="状态概览">
+          <button type="button" class="glass kpi-pill" data-kpi="approval">
+            <span class="kpi-num" id="kpiApproval">0</span>
+            <span class="kpi-label">待审批</span>
+          </button>
+          <button type="button" class="glass kpi-pill" data-kpi="running">
+            <span class="kpi-num" id="kpiRunning">0</span>
+            <span class="kpi-label">进行中</span>
+          </button>
+          <button type="button" class="glass kpi-pill" data-kpi="completed">
+            <span class="kpi-num" id="kpiCompleted">0</span>
+            <span class="kpi-label">已完成</span>
+          </button>
+        </div>
+      </div>
+
+      <section class="glass card" id="approvalCard" data-page="approval" aria-label="待审批">
         <div class="card-head">
           <h2>待审批</h2>
           <span class="count-badge" id="approvalCount" hidden>0</span>
@@ -155,19 +215,33 @@
     </section>
 
     <section class="column column-side">
-      <!-- 状态列表 -->
-      <section class="glass card" aria-label="状态列表">
+      <!-- 任务列表（归属页面 3：审批） -->
+      <section class="glass card" id="tasksCard" data-page="approval" aria-label="状态列表">
         <div class="card-head">
-          <h2>状态</h2>
+          <h2>任务</h2>
           <span class="card-head-note" id="statusUpdated"></span>
+        </div>
+        <div class="task-controls" id="taskControls" hidden>
+          <label class="search-field task-search-wrap">
+            <span class="sr-only">搜索任务、项目或应用</span>
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.5 13.5 3.5 3.5"/></svg>
+            <input type="search" id="statusSearch" aria-label="搜索任务、项目或应用" placeholder="搜索任务、项目或应用" autocomplete="off">
+          </label>
+          <select id="statusFilter" aria-label="筛选任务状态">
+            <option value="all">全部状态</option>
+            <option value="pending">待处理</option>
+            <option value="running">进行中</option>
+            <option value="completed">已完成</option>
+            <option value="failed">失败</option>
+          </select>
         </div>
         <ul class="status-list" id="statusList">
           <li class="empty-note">配对后，Mac 那边的任务状态会列在这里。</li>
         </ul>
       </section>
 
-      <!-- 文字输入 -->
-      <section class="glass card" aria-label="文字输入">
+      <!-- 文字输入（归属页面 1：画面，与舞台同页协作） -->
+      <section class="glass card" id="inputCard" data-page="stage" aria-label="文字输入">
         <div class="card-head">
           <h2>发文字给 Mac</h2>
           <button class="btn btn-ghost btn-small" id="btnToggleKeyboard" type="button" aria-expanded="false" aria-controls="vkeyboard">虚拟键盘</button>
@@ -187,19 +261,35 @@
         <form class="composer" id="composer">
           <label class="sr-only" for="textInput">输入文字</label>
           <textarea id="textInput" rows="2" maxlength="2000" placeholder="比如：先停一下，我马上回来" enterkeyhint="send"></textarea>
+          <button class="btn btn-ghost btn-mic" id="btnMic" type="button" aria-label="语音输入" title="语音输入">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+          </button>
           <button class="btn btn-primary btn-send" id="btnSend" type="submit">发送</button>
         </form>
         <p class="fine-print" id="sendHint">回车发送，Shift+回车换行。未连接时先配对。</p>
       </section>
 
-      <!-- 设置 -->
-      <section class="glass card" id="settingsCard" aria-label="设置">
-        <div class="card-head"><h2>设置</h2></div>
+      <!-- ==================== 页面 4：设置（settings） ==================== -->
+      <div class="page-head" id="settingsPageHead" data-page="settings">
+        <div class="page-head-row">
+          <h1 class="page-title">设置</h1>
+        </div>
+        <p class="page-subtitle">外观材质、画质与通知偏好，以及 Mac 配对与设备管理。</p>
+      </div>
+
+      <section class="glass card" id="settingsCard" data-page="settings" aria-label="设置">
+        <div class="card-head"><h2>外观与控制</h2></div>
 
         <div class="setting-block appearance-block">
           <div class="setting-text">
-            <strong>外观 · 液态玻璃</strong>
+            <strong>液态玻璃材质</strong>
             <span>拖动调节玻璃透明度，左清透、右浓郁，全界面实时变化。</span>
+          </div>
+          <div class="palette-picker" role="group" aria-label="背景配色">
+            <button type="button" data-palette-choice="sky" aria-pressed="true">浅蓝</button>
+            <button type="button" data-palette-choice="kraft" aria-pressed="false">牛皮纸</button>
+            <button type="button" data-palette-choice="mint" aria-pressed="false">薄荷</button>
+            <button type="button" data-palette-choice="slate" aria-pressed="false">雾灰</button>
           </div>
           <div class="glass-preview" aria-hidden="true">
             <div class="glass-preview-card">
@@ -236,7 +326,7 @@
         <div class="setting-row">
           <div class="setting-text">
             <strong>虚拟触控板</strong>
-            <span>默认关。打开后画面下方出现触控板，不用时关掉不占地方。</span>
+            <span>默认关。打开后在「画面」页显示触控板，不用时不占空间。</span>
           </div>
           <button class="switch" id="setTouchpad" type="button" role="switch" aria-checked="false" aria-label="虚拟触控板" aria-controls="touchpadCard"><span class="switch-knob"></span></button>
         </div>
@@ -272,10 +362,20 @@
           </div>
           <button class="switch" id="setHaptics" type="button" role="switch" aria-checked="true" aria-label="震动反馈"><span class="switch-knob"></span></button>
         </div>
+
+        <details class="shell-diag" id="shellDiag">
+          <summary>设备与显示诊断</summary>
+          <pre class="shell-diag-summary" id="shellDiagSummary">加载中…</pre>
+          <div class="pair-actions">
+            <button class="btn btn-ghost btn-small" id="btnDiagRefresh" type="button">刷新状态</button>
+            <button class="btn btn-ghost btn-small" id="btnDiagClear" type="button">清空日志</button>
+          </div>
+          <pre class="shell-diag-events" id="shellDiagEvents">暂无事件</pre>
+        </details>
       </section>
 
-      <!-- 配对与设置 -->
-      <section class="glass card" aria-label="配对">
+      <!-- 配对与连接（归属页面 4：设置） -->
+      <section class="glass card" id="pairCard" data-page="settings" aria-label="配对">
         <div class="card-head"><h2>配对</h2></div>
         <div class="pair-actions">
           <button class="btn btn-primary" id="btnScan" type="button">扫码配对</button>
@@ -308,16 +408,26 @@
     </section>
   </main>
 
-  <footer class="footer">
+  <footer class="footer" data-page="settings">
     <span id="installHint">添加到主屏幕后可像 App 一样打开。</span>
     <button class="btn btn-ghost btn-small" id="btnInstall" type="button" hidden>安装到主屏幕</button>
   </footer>
 
-  <nav class="tabbar" aria-label="页面导航">
-    <a href="#stage" data-tab="stage"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6"/></svg><span>画面</span></a>
-    <a href="#windowsCard" data-tab="windows"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg><span>窗口</span></a>
-    <a href="#approvalCard" data-tab="approval"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/></svg><span>审批</span><span class="tab-badge" id="tabApprovalBadge" hidden aria-hidden="true">0</span></a>
-    <a href="#settingsCard" data-tab="settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 12h3.5M12 12h8M4 17h11M19.5 17H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9.5" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg><span>设置</span></a>
+  <dialog id="confirmDisplayDialog" aria-labelledby="displayTitle" aria-describedby="displayNotice">
+    <h2 id="displayTitle">查看 Mac 整块屏幕？</h2>
+    <p id="displayNotice">这块屏幕上的其他窗口和通知也会显示。请确认环境适合查看。</p>
+    <div class="pair-actions">
+      <button type="button" id="cancelDisplay" class="btn btn-ghost" autofocus>取消</button>
+      <button type="button" id="confirmDisplay" class="btn btn-primary">确认查看</button>
+    </div>
+  </dialog>
+  <dialog id="stageViewer" aria-label="全屏画面"></dialog>
+  <nav class="tabbar" id="tabbar" aria-label="页面导航">
+    <span class="tabbar-lens" aria-hidden="true"></span>
+    <a href="#page-stage" data-tab="stage" aria-current="page" class="is-active"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6"/></svg><span>画面</span></a>
+    <a href="#page-windows" data-tab="windows"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="13" y="3.5" width="7.5" height="7.5" rx="2"/><rect x="3.5" y="13" width="7.5" height="7.5" rx="2"/><rect x="13" y="13" width="7.5" height="7.5" rx="2"/></svg><span>窗口</span></a>
+    <a href="#page-approval" data-tab="approval"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="m8.2 12.4 2.6 2.6 5-5.4"/></svg><span>审批</span><span class="tab-badge" id="tabApprovalBadge" hidden aria-hidden="true">0</span></a>
+    <a href="#page-settings" data-tab="settings"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17.5 7H20M4 12h3.5M12 12h8M4 17h11M19.5 17H20"/><circle cx="15" cy="7" r="2.2"/><circle cx="9.5" cy="12" r="2.2"/><circle cx="17" cy="17" r="2.2"/></svg><span>设置</span></a>
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

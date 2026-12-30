@@ -1,6 +1,6 @@
 # AI 工具接入与兼容性
 
-X Island 3.0.1 沿用 3.0.0 的 32 个 macOS 客户端入口，另列 1 个 GLM 模型场景。Muse 桌面版为实验入口。Windsurf、Continue、Roo Code 和 Amazon Q CLI 仅供历史回看。
+X Island 3.1.0 沿用 3.0.0 的 32 个 macOS 客户端入口，另列 1 个 GLM 模型场景。Muse 桌面版为实验入口。Windsurf、Continue、Roo Code 和 Amazon Q CLI 仅供历史回看。
 
 更新日期 2026-12-26。[客户端能力矩阵](client-capabilities.md)逐项列出公开依据、配置、操作和限制。可同时查看[机器可读清单](client-capabilities.json)、[离线验收](offline-acceptance-2026-12-26.md)与[此前的接入测试](validation-2026-12-13.md)。
 

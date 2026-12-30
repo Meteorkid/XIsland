@@ -75,11 +75,13 @@ export class DictationDraft {
       return false;
     }
     this.recognition = rec;
+    let failed = false;
     rec.lang = this.lang;
     rec.interimResults = true;
     rec.continuous = true;
     rec.maxAlternatives = 1;
     rec.onresult = (ev) => {
+      if (this.recognition !== rec || failed) return;
       let interim = '';
       const results = ev && ev.results ? ev.results : [];
       for (let i = (ev && ev.resultIndex) || 0; i < results.length; i += 1) {
@@ -92,13 +94,19 @@ export class DictationDraft {
       this.onInterim(interim.trim());
     };
     rec.onerror = (ev) => {
+      if (this.recognition !== rec) return;
+      failed = true;
+      this.listening = false;
       const code = ev && ev.error ? String(ev.error) : 'unknown';
       this.onState('error', dictationErrorHint(code));
     };
     rec.onend = () => {
+      if (this.recognition !== rec) return;
+      this.recognition = null;
       this.listening = false;
       this.onInterim('');
-      this.onState('idle', '');
+      // 浏览器通常在 onerror 后紧接着发 onend，不能冲掉权限提示。
+      if (!failed) this.onState('idle', '');
     };
     try {
       rec.start();
@@ -109,6 +117,15 @@ export class DictationDraft {
     this.listening = true;
     this.onState('listening', '正在听…说完点「停止口述」，文字先进草稿、不会自动发送。');
     return true;
+  }
+
+  cancel() {
+    const rec = this.recognition;
+    this.recognition = null;
+    this.listening = false;
+    try { rec?.abort?.(); } catch { /* 已结束 */ }
+    this.onInterim('');
+    this.onState('idle', '');
   }
 
   stop() {

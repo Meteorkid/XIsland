@@ -46,9 +46,11 @@ final class WebRTCSession: NSObject {
     private let iceServerURLs: [String]
     private let maxWidth: Int
     private let fps: Double
+    private let videoEnabled: Bool
     private let queue = DispatchQueue(label: "xisland.machost.webrtc")
 
-    init(iceServerURLs: [String], maxWidth: Int, fps: Double) {
+    init(iceServerURLs: [String], maxWidth: Int, fps: Double, videoEnabled: Bool = true) {
+        self.videoEnabled = videoEnabled
         self.iceServerURLs = iceServerURLs
         self.maxWidth = maxWidth
         self.fps = fps
@@ -170,18 +172,20 @@ final class WebRTCSession: NSObject {
         }
         peerConnection = pc
 
-        let source = Self.factory.videoSource()
-        videoSource = source
-        capturer = PixelBufferCapturer(delegate: source)
-        let track = Self.factory.videoTrack(with: source, trackId: "video0")
-        track.isEnabled = true
-        // Screen capture is send-only: offer `a=sendonly` instead of the
-        // addTrack default `a=sendrecv` (the host never receives video).
-        let transceiverInit = RTCRtpTransceiverInit()
-        transceiverInit.direction = .sendOnly
-        transceiverInit.streamIds = ["xisland-screen"]
-        if pc.addTransceiver(with: track, init: transceiverInit) == nil {
-            Self.log("failed to add send-only video transceiver")
+        if videoEnabled {
+            let source = Self.factory.videoSource()
+            videoSource = source
+            capturer = PixelBufferCapturer(delegate: source)
+            let track = Self.factory.videoTrack(with: source, trackId: "video0")
+            track.isEnabled = true
+            // Screen capture is send-only: offer `a=sendonly` instead of the
+            // addTrack default `a=sendrecv` (the host never receives video).
+            let transceiverInit = RTCRtpTransceiverInit()
+            transceiverInit.direction = .sendOnly
+            transceiverInit.streamIds = ["xisland-screen"]
+            if pc.addTransceiver(with: track, init: transceiverInit) == nil {
+                Self.log("failed to add send-only video transceiver")
+            }
         }
 
         if createDataChannel {
@@ -199,9 +203,25 @@ final class WebRTCSession: NSObject {
     }
 
     private func adopt(_ channel: RTCDataChannel) {
+        dataChannel?.delegate = nil
         dataChannel = channel
         channel.delegate = self
         if channel.readyState == .open { noteDataChannelOpen() }
+    }
+
+    // 用同一套身份检查发布 offer/answer。已关闭的连接即使收到迟到的异步回调也不能再发 SDP。
+    private func publishLocal(_ description: RTCSessionDescription, type: String, on pc: RTCPeerConnection) {
+        pc.setLocalDescription(description) { [weak self, weak pc] error in
+            guard let self, let pc else { return }
+            self.queue.async {
+                guard self.peerConnection === pc else { return }
+                guard error == nil else {
+                    Self.log("setLocalDescription failed")
+                    return
+                }
+                self.onSignal?("sdp-" + type, ["type": type, "sdp": description.sdp])
+            }
+        }
     }
 
     private func offerLocked(iceRestart: Bool) {
@@ -222,16 +242,7 @@ final class WebRTCSession: NSObject {
                 let munged = RTCSessionDescription(
                     type: .offer,
                     sdp: WebRTCSDP.preferringVideoCodec(description.sdp))
-                pc.setLocalDescription(munged) { [weak self] error in
-                    guard let self = self else { return }
-                    if let error = error {
-                        Self.log("setLocalDescription(offer) failed: \(error.localizedDescription)")
-                        return
-                    }
-                    Self.log("sending sdp-offer")
-                    self.onSignal?("sdp-offer",
-                                   ["type": "offer", "sdp": munged.sdp])
-                }
+                self.publishLocal(munged, type: "offer", on: pc)
             }
         }
     }
@@ -276,16 +287,7 @@ final class WebRTCSession: NSObject {
                         let munged = RTCSessionDescription(
                             type: .answer,
                             sdp: WebRTCSDP.preferringVideoCodec(description.sdp))
-                        pc.setLocalDescription(munged) { [weak self] error in
-                            guard let self = self else { return }
-                            if let error = error {
-                                Self.log("setLocalDescription(answer) failed: \(error.localizedDescription)")
-                                return
-                            }
-                            Self.log("sending sdp-answer")
-                            self.onSignal?("sdp-answer",
-                                           ["type": "answer", "sdp": munged.sdp])
-                        }
+                        self.publishLocal(munged, type: "answer", on: pc)
                     }
                 }
             }
@@ -384,8 +386,10 @@ final class WebRTCSession: NSObject {
     }
 
     private func closeLocked() {
+        dataChannel?.delegate = nil
         dataChannel?.close()
         dataChannel = nil
+        peerConnection?.delegate = nil
         peerConnection?.close()
         peerConnection = nil
         videoSource = nil
@@ -425,7 +429,7 @@ extension WebRTCSession: RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection,
                         didChange newState: RTCIceConnectionState) {
         queue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.peerConnection === peerConnection else { return }
             switch newState {
             case .connected, .completed:
                 Self.log("ICE connected")
@@ -475,7 +479,7 @@ extension WebRTCSession: RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection,
                         didOpen dataChannel: RTCDataChannel) {
         queue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.peerConnection === peerConnection else { return }
             Self.log("guest DataChannel received")
             self.adopt(dataChannel)
         }
@@ -485,7 +489,7 @@ extension WebRTCSession: RTCPeerConnectionDelegate {
 extension WebRTCSession: RTCDataChannelDelegate {
     func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         queue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.dataChannel === dataChannel else { return }
             switch dataChannel.readyState {
             case .open:
                 self.noteDataChannelOpen()
@@ -503,7 +507,10 @@ extension WebRTCSession: RTCDataChannelDelegate {
         guard !buffer.isBinary,
               let text = String(data: buffer.data, encoding: .utf8),
               text.count <= 64 * 1024 else { return }
-        onDataChannelText?(text)
+        queue.async { [weak self] in
+            guard let self, self.dataChannel === dataChannel, dataChannel.readyState == .open else { return }
+            self.onDataChannelText?(text)
+        }
     }
 }
 #endif

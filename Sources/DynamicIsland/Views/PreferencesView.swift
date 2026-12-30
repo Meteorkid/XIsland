@@ -90,6 +90,8 @@ struct PreferencesView: View {
     @AppStorage("smartSuppression") private var smartSuppression = true
     @AppStorage("taskAttentionEnabled") private var taskAttentionEnabled = true
     @AppStorage(ApprovalContextMapSettings.enabledKey) private var approvalContextMapEnabled = true
+    @State private var companionHost = CompanionHostManager.shared
+    @State private var companionLinkCopied = false
     @AppStorage(CompanionSettings.enabledKey) private var companionBroadcastEnabled = false
     @AppStorage(CompanionSettings.decisionsKey) private var companionRemoteDecisions = false
     @AppStorage("autoCollapseEnabled") private var autoCollapseEnabled = true
@@ -1621,6 +1623,10 @@ struct PreferencesView: View {
                 }
             }
 
+            section(integrationCopy("手机查看端（扫码连接）", "Phone Companion (QR Pairing)")) {
+                companionPairingCard
+            }
+
             section("iPhone / Apple Watch") {
                 card {
                     row("Broadcast to companion",
@@ -1643,6 +1649,206 @@ struct PreferencesView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: - Phone QR pairing
+
+    private var companionPairingCard: some View {
+        card {
+            row(integrationCopy("扫码配对", "QR pairing"),
+                subtitle: integrationCopy("默认关闭。开启后在局域网启动本地信令与画面服务，手机扫码即可查看画面并按下方权限审批或输入。",
+                                          "Off by default. Starts local signaling and stream host on your LAN; scan from your phone to connect.")) {
+                HStack(spacing: 8) {
+                    companionStatePill
+                    Button(companionToggleLabel) {
+                        if companionHost.state == .ready {
+                            companionHost.stop()
+                        } else if case .starting = companionHost.state {
+                            companionHost.stop()
+                        } else {
+                            companionHost.start()
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            if case .starting(let message) = companionHost.state {
+                dividerLine
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            if case .failed(let message) = companionHost.state {
+                dividerLine
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                    if companionHost.needsRootSelection {
+                        Button(integrationCopy("选择 companion-48h 目录…", "Choose companion-48h folder…")) {
+                            chooseCompanionRootDirectory()
+                        }
+                        .controlSize(.small)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            if companionHost.state == .ready, let qrImage = companionHost.qrImage {
+                dividerLine
+                HStack(alignment: .top, spacing: 14) {
+                    Image(nsImage: qrImage)
+                        .interpolation(.none)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 156, height: 156)
+                        .padding(8)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(integrationCopy("用手机相机或 X Island 手机端扫描此二维码",
+                                             "Scan with your phone camera or X Island mobile app"))
+                            .font(.system(size: 12.5, weight: .semibold))
+                        if let ip = companionHost.lanIP, let hPort = companionHost.hostPort {
+                            Text("http://\(ip):\(hPort)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        Text(companionExpiryLabel)
+                            .font(.system(size: 11))
+                            .foregroundStyle(companionHost.remainingSeconds <= 60 ? .orange : .secondary)
+                        Text(integrationCopy("配对码仅驻留内存、单次有效；请与 Mac 连接同一 Wi-Fi。",
+                                             "Token stays in memory only and works once. Keep phone and Mac on the same Wi-Fi."))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button(integrationCopy("刷新二维码", "Refresh QR")) {
+                                companionHost.refreshPairing()
+                            }
+                            .controlSize(.small)
+                            Button(companionLinkCopied
+                                   ? integrationCopy("已复制", "Copied")
+                                   : integrationCopy("复制链接", "Copy Link")) {
+                                if companionHost.copyPairingLink() {
+                                    companionLinkCopied = true
+                                    Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                        companionLinkCopied = false
+                                    }
+                                }
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            dividerLine
+            row(integrationCopy("允许手机审批", "Allow phone approvals"),
+                subtitle: integrationCopy("开启后手机可批准或拒绝待审请求（切换后自动刷新二维码）。",
+                                          "Allows approve/deny from phone (refreshes QR when toggled).")) {
+                Toggle("", isOn: Binding(
+                    get: { companionHost.allowApprove },
+                    set: { companionHost.allowApprove = $0 }
+                ))
+                .labelsHidden()
+            }
+            dividerLine
+            row(integrationCopy("允许手机输入文字", "Allow phone text input"),
+                subtitle: integrationCopy("开启后手机可向当前 Mac 焦点发送文字（切换后自动刷新二维码）。",
+                                          "Allows sending text to the active Mac focus (refreshes QR when toggled).")) {
+                Toggle("", isOn: Binding(
+                    get: { companionHost.allowInput },
+                    set: { companionHost.allowInput = $0 }
+                ))
+                .labelsHidden()
+            }
+            dividerLine
+            row(integrationCopy("系统权限", "System permissions"),
+                subtitle: integrationCopy("查看画面需屏幕录制；输入文字需辅助功能。",
+                                          "Screen Recording for viewing; Accessibility for text input.")) {
+                HStack(spacing: 6) {
+                    StatusPill(
+                        title: integrationCopy(companionHost.screenRecordingGranted ? "录屏已开" : "录屏未开",
+                                               companionHost.screenRecordingGranted ? "Screen OK" : "No Screen"),
+                        color: companionHost.screenRecordingGranted ? .green : .orange
+                    )
+                    StatusPill(
+                        title: integrationCopy(companionHost.accessibilityGranted ? "辅助已开" : "辅助未开",
+                                               companionHost.accessibilityGranted ? "Input OK" : "No Input"),
+                        color: companionHost.accessibilityGranted ? .green : .orange
+                    )
+                    Button(integrationCopy("打开设置", "Settings")) {
+                        if !companionHost.screenRecordingGranted {
+                            companionHost.openScreenRecordingSettings()
+                        } else {
+                            companionHost.openAccessibilitySettings()
+                        }
+                    }
+                    .controlSize(.small)
+                    Button(integrationCopy("刷新", "Refresh")) {
+                        companionHost.refreshPermissions()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .onAppear { companionHost.refreshPermissions() }
+    }
+
+    private var companionToggleLabel: String {
+        switch companionHost.state {
+        case .stopped, .failed: return integrationCopy("开启并生成二维码", "Start & Show QR")
+        case .starting: return integrationCopy("取消", "Cancel")
+        case .ready: return integrationCopy("停止", "Stop")
+        }
+    }
+
+    private var companionStatePill: some View {
+        switch companionHost.state {
+        case .stopped:
+            return StatusPill(title: integrationCopy("已关闭", "Off"), color: .secondary)
+        case .starting:
+            return StatusPill(title: integrationCopy("启动中", "Starting"), color: .blue)
+        case .ready:
+            return StatusPill(title: integrationCopy("等待扫码", "Ready"), color: .green)
+        case .failed:
+            return StatusPill(title: integrationCopy("失败", "Error"), color: .red)
+        }
+    }
+
+    private var companionExpiryLabel: String {
+        let secs = companionHost.remainingSeconds
+        if secs <= 0 { return integrationCopy("二维码已过期，请点击刷新", "QR code expired — refresh") }
+        let mins = secs / 60
+        let rem = secs % 60
+        return integrationCopy(
+            String(format: "剩余有效期 %02d:%02d", mins, rem),
+            String(format: "Expires in %02d:%02d", mins, rem)
+        )
+    }
+
+    private func chooseCompanionRootDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = integrationCopy("选择", "Choose")
+        if panel.runModal() == .OK, let url = panel.url {
+            companionHost.setCompanionRoot(url)
         }
     }
 

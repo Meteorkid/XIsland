@@ -1,0 +1,16 @@
+# 原生壳共用
+dist/
+.DS_Store
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.apk
+
+# iOS（工程由 xcodegen 生成）
+ios/*.xcodeproj/
+ios/DerivedData/
+xcuserdata/

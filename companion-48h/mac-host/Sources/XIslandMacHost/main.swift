@@ -147,7 +147,8 @@ func localIPv4Addresses() -> [LocalIPv4Address] {
     return result
 }
 
-func runServer(config: HostConfig) -> Int32 {
+func runServer(config initial: HostConfig) -> Int32 {
+    var config = initial
     if let pwaDirectory = config.pwaDirectory {
         var isDirectory: ObjCBool = false
         let exists = FileManager.default.fileExists(atPath: pwaDirectory,
@@ -162,7 +163,13 @@ func runServer(config: HostConfig) -> Int32 {
     // process; otherwise SCContentFilter(desktopIndependentWindow:) aborts
     // with CGS_REQUIRE_INIT ("did_initialize") on first capture.
     let application = NSApplication.shared
-    application.setActivationPolicy(.prohibited)
+    let sharingRequested = config.chooseDisplay || config.sharedDisplayID != nil
+    application.setActivationPolicy(sharingRequested ? .accessory : .prohibited)
+    if config.chooseDisplay { config.sharedDisplayID = DisplaySharing.choose() }
+    if let id = config.sharedDisplayID, DisplaySharing.screen(id) == nil {
+        FileHandle.standardError.write(Data("Selected display unavailable.\n".utf8))
+        return 64
+    }
 
     let status = Permissions.status()
     printLine("XIslandMacHost — companion Mac host")
@@ -261,7 +268,12 @@ func runServer(config: HostConfig) -> Int32 {
 
     // Keep the process alive; NWListener/SCStream callbacks run on their
     // own queues, AppKit pasteboard work hops to its injector queue.
-    RunLoop.main.run()
+    if let id = config.sharedDisplayID {
+        let sharing = DisplaySharing(core: core, displayID: id)
+        withExtendedLifetime(sharing) { application.run() }
+    } else {
+        RunLoop.main.run()
+    }
     return 0
 }
 

@@ -23,6 +23,11 @@ final class HostCore {
     /// (bridge-protocol-v2: sessionId is echoed verbatim, never invented
     /// per message). Rotated on every successful startCapture.
     private var captureSessionId: String?
+    private var displayOwner: ObjectIdentifier?
+    private var captureRevision = UUID()
+    private var requestedSession: String?
+    private var captureChange: Task<Void, Never>?
+    private var displayEnabled = true
 
     /// Hook for verified approval decisions. The agent-session router
     /// registers here; until then decisions are recorded and receipted,
@@ -96,21 +101,17 @@ final class HostCore {
     /// Raw-frame tap forwarded to CaptureEngine for the optional
     /// WebRTC video track (SignalingClient installs it only when
     /// WebRTC is compiled in *and* enabled at runtime).
-    var onCapturedPixelBuffer: ((CVPixelBuffer, CMTime) -> Void)? {
-        didSet { engine.onPixelBuffer = onCapturedPixelBuffer }
+    var onCapturedPixelBuffer: ((CVPixelBuffer, CMTime, String) -> Void)? {
+        get { engine.onPixelBuffer }
+        set { engine.onPixelBuffer = newValue }
     }
 
     init(config: HostConfig) {
         self.config = config
         self.engine = CaptureEngine(config: config)
         engine.onFrame = { [weak self] frame in self?.broadcast(frame) }
-        engine.onStopped = { [weak self] reason in
-            guard let self = self else { return }
-            self.lock.lock()
-            self.capturedTarget = nil
-            self.capturedTargetRefreshedAt = nil
-            self.lock.unlock()
-            self.broadcastText(["type": "captureStopped", "reason": reason])
+        engine.onStopped = { [weak self] reason, revision in
+            self?.captureEnded(reason, revision: revision)
         }
     }
 
@@ -199,6 +200,7 @@ final class HostCore {
 
 
     func unregister(_ sink: ClientSink) {
+        endDisplay(for: sink)
         lock.lock()
         sinks.removeValue(forKey: ObjectIdentifier(sink))
         lock.unlock()
@@ -222,7 +224,7 @@ final class HostCore {
             "followCategories": ["supplement", "approval", "completion"],
             "followTtlMs": FollowRegistry.ttl * 1000,
         ]
-        if let sessionId = currentCaptureSessionId() {
+        if let sessionId = lock.withLock({ displayOwner == nil ? captureSessionId : nil }) {
             object["sessionId"] = sessionId
         }
         return object
@@ -232,10 +234,149 @@ final class HostCore {
         send(helloObject(), to: sink)
     }
 
+    func allowsFrame(session: String, for sink: ClientSink) -> Bool {
+        lock.withLock {
+            session == captureSessionId && (displayOwner == nil || displayOwner == ObjectIdentifier(sink))
+        }
+    }
+
     func currentCaptureSessionId() -> String? {
         lock.lock()
         defer { lock.unlock() }
         return captureSessionId
+    }
+
+    // WindowCatalog 的枚举和 SCStream 启停均为异步。串行切换，防止慢请求在新请求之后覆盖画面。
+    // 整屏流只送给发起预览的连接。它离线后立即清除所有权，禁止新连接接管旧画面。
+    private func changeCapture(_ source: CaptureSource?, request: ClientMessage, sink: ClientSink) {
+        var stopped: String?
+        let accepted = lock.withLock { () -> Bool in
+            if source?.displayID != nil && !displayEnabled { return false }
+            if let displayOwner {
+                guard displayOwner == ObjectIdentifier(sink) else { return false }
+                if source == nil && (request.sessionId == nil || request.sessionId != requestedSession) { return false }
+            }
+            if source == nil, let id = request.sessionId, id != requestedSession { return false }
+            if source?.displayID != nil, request.sessionId?.isEmpty != false { return false }
+            if source == nil { stopped = requestedSession }
+            scheduleCapture(source, request: request, sink: sink)
+            return true
+        }
+        if !accepted {
+            sendError(code: "displayUnavailable", message: "This capture is no longer available",
+                      sessionId: request.sessionId, to: sink)
+        } else if let stopped {
+            broadcastText(["type": "captureStopped", "sessionId": stopped])
+        }
+    }
+
+    func endDisplay(for sink: ClientSink? = nil) {
+        var receipt: (ClientSink, String)?
+        lock.withLock {
+            if let sink {
+                guard displayOwner == ObjectIdentifier(sink) else { return }
+            } else {
+                displayEnabled = false
+                guard displayOwner != nil else { return }
+            }
+            if let owner = displayOwner, let client = sinks[owner]?.value, let session = requestedSession {
+                receipt = (client, session)
+            }
+            scheduleCapture(nil, request: nil, sink: nil)
+        }
+        // 撤销在锁内已经生效。停止回执独立于可取消的下一次启动任务。
+        if let (client, session) = receipt {
+            send(["type": "captureStopped", "sessionId": session], to: client)
+        }
+    }
+
+    /// 以下两个方法由持锁调用方使用，锁内只更新引用，不等待异步工作或写入网络。
+    @discardableResult
+    private func clearCaptureLocked() -> String? {
+        let previous = requestedSession
+        requestedSession = nil
+        captureRevision = UUID()
+        captureSessionId = nil
+        displayOwner = nil
+        capturedTarget = nil
+        capturedTargetRefreshedAt = nil
+        frameSentAt.removeAll()
+        return previous
+    }
+
+    private func scheduleCapture(_ source: CaptureSource?, request: ClientMessage?, sink: ClientSink?) {
+        let prior = captureChange
+        prior?.cancel()
+        clearCaptureLocked()
+        let revision = captureRevision
+        if source != nil { requestedSession = request?.sessionId ?? UUID().uuidString }
+        if source?.displayID != nil, let sink { displayOwner = ObjectIdentifier(sink) }
+        captureChange = Task { [weak self] in
+            await prior?.value
+            guard let self, !Task.isCancelled else { return }
+            await self.engine.stop()
+            guard !Task.isCancelled else { return }
+            guard let source, let request, let sink else { return }
+            await self.startCapture(source, request: request, sink: sink, revision: revision)
+        }
+    }
+
+    private func startCapture(_ source: CaptureSource, request: ClientMessage, sink: ClientSink, revision: UUID) async {
+        do {
+            guard let input = try await WindowCatalog.input(for: source) else {
+                if !Task.isCancelled {
+                    abandonCapture()
+                    sendError(code: "windowNotFound", message: "Selected source is no longer available", sessionId: request.sessionId, to: sink)
+                }
+                return
+            }
+            guard let session = lock.withLock({ () -> String? in
+                guard !Task.isCancelled, revision == captureRevision, let session = requestedSession else { return nil }
+                // 首帧可能早于 start 返回。先绑定会话，再允许画面和 ACK 通过。
+                captureSessionId = session
+                captureStartedAt = Date()
+                firstFrameAt = nil
+                frameBytesWindow = []
+                frameTimesWindow = []
+                encodeMsWindow = []
+                lastStatsAt = nil
+                return session
+            }) else { return }
+            try await engine.start(input: input, session: session, revision: revision, maxWidth: request.maxWidth, fps: request.fps)
+            guard lock.withLock({
+                guard !Task.isCancelled, captureRevision == revision, captureSessionId == session else { return false }
+                if let pid = input.pid {
+                    capturedTarget = CapturedTarget(windowID: source.windowID, pid: pid, frame: input.frame)
+                    capturedTargetRefreshedAt = Date()
+                }
+                return true
+            }) else { return }
+            let settings = engine.currentSettings
+            var object: [String: Any] = ["type": "captureStarted", "sessionId": session,
+                                         "fps": settings.fps, "quality": settings.quality]
+            if let displayID = source.displayID {
+                object["displayID"] = Int(displayID)
+                send(object, to: sink)
+            } else {
+                object["windowID"] = Int(source.windowID)
+                broadcastText(object)
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            abandonCapture()
+            sendError(code: "captureFailed", message: String(describing: error), sessionId: request.sessionId, to: sink)
+        }
+    }
+
+    private func abandonCapture() {
+        lock.withLock {
+            if !Task.isCancelled { clearCaptureLocked() }
+        }
+    }
+
+    private func captureEnded(_ reason: String, revision: UUID) {
+        let last = lock.withLock { revision == captureRevision ? clearCaptureLocked() : nil }
+        if let last { broadcastText(["type": "captureStopped", "sessionId": last, "reason": reason]) }
     }
 
     // MARK: Control messages
@@ -247,89 +388,24 @@ final class HostCore {
                 guard let self = self else { return }
                 do {
                     let windows = try await WindowCatalog.listWindows()
-                    self.send(["type": "windows",
-                               "windows": windows.map { self.windowObject($0) }], to: sink)
+                    var response: [String: Any] = ["type": "windows", "windows": windows.map(self.windowObject)]
+                    if let id = self.config.sharedDisplayID, self.lock.withLock({ self.displayEnabled }),
+                       let display = try? await WindowCatalog.displayObject(id: id) {
+                        response["displays"] = [display]
+                    }
+                    self.send(response, to: sink)
                 } catch {
                     self.sendError(code: "listWindowsFailed", message: String(describing: error), to: sink)
                 }
             }
         case "startCapture":
-            guard let windowID = message.windowID else {
-                sendError(code: "badRequest", message: "startCapture needs windowID", to: sink)
+            guard let source = config.captureSource(for: message) else {
+                sendError(code: "displayUnavailable", message: "Capture source unavailable or not enabled on Mac", sessionId: message.sessionId, to: sink)
                 return
             }
-            Task { [weak self] in
-                guard let self = self else { return }
-                do {
-                    guard let window = try await WindowCatalog.window(withID: windowID) else {
-                        self.sendError(code: "windowNotFound",
-                                       message: "window \(windowID) is gone; call listWindows again",
-                                       to: sink)
-                        return
-                    }
-                    // Publish the capture session id BEFORE starting the
-                    // stream: SCStream can deliver its first frame before
-                    // engine.start() returns, and a frame emitted with a
-                    // stale/nil sessionId violates the v2 contract (frames
-                    // carry the capture session verbatim; acks bind to it).
-                    let sessionId = message.sessionId ?? UUID().uuidString
-                    self.lock.lock()
-                    self.captureSessionId = sessionId
-                    self.captureStartedAt = Date()
-                    self.firstFrameAt = nil
-                    self.frameBytesWindow = []
-                    self.frameTimesWindow = []
-                    self.encodeMsWindow = []
-                    self.lastStatsAt = nil
-                    self.lock.unlock()
-                    do {
-                        try await self.engine.start(window: window,
-                                                    maxWidth: message.maxWidth,
-                                                    fps: message.fps)
-                    } catch {
-                        self.lock.lock()
-                        if self.captureSessionId == sessionId {
-                            self.captureSessionId = nil
-                            self.capturedTarget = nil
-                            self.capturedTargetRefreshedAt = nil
-                        }
-                        self.lock.unlock()
-                        throw error
-                    }
-                    // Key/pointer injection target: the window now
-                    // being watched (frame + owning pid).
-                    self.lock.lock()
-                    self.capturedTarget = CapturedTarget(
-                        windowID: windowID,
-                        pid: window.owningApplication?.processID ?? 0,
-                        frame: window.frame)
-                    self.capturedTargetRefreshedAt = Date()
-                    self.lock.unlock()
-                    let settings = self.engine.currentSettings
-                    self.broadcastText(["type": "captureStarted",
-                                        "windowID": Int(windowID),
-                                        "sessionId": sessionId,
-                                        "fps": settings.fps,
-                                        "quality": settings.quality])
-                } catch {
-                    self.sendError(code: "captureFailed", message: String(describing: error), to: sink)
-                }
-            }
+            changeCapture(source, request: message, sink: sink)
         case "stopCapture":
-            Task { [weak self] in
-                guard let self = self else { return }
-                await self.engine.stop()
-                self.lock.lock()
-                let sessionId = self.captureSessionId
-                self.captureSessionId = nil
-                self.capturedTarget = nil
-                self.capturedTargetRefreshedAt = nil
-                self.lock.unlock()
-                var object: [String: Any] = ["type": "captureStopped",
-                                             "reason": "client request"]
-                if let sessionId = sessionId { object["sessionId"] = sessionId }
-                self.broadcastText(object)
-            }
+            changeCapture(nil, request: message, sink: sink)
         case "setQuality":
             engine.overrideQuality(fps: message.fps, quality: nil)
             let settings = engine.currentSettings
@@ -363,6 +439,11 @@ final class HostCore {
             // already lifted a payload-nested seq to the top level.
             if let seq = message.seq {
                 lock.lock()
+                guard (message.sessionId == nil || message.sessionId == captureSessionId),
+                      displayOwner == nil || displayOwner == ObjectIdentifier(sink) else {
+                    lock.unlock()
+                    return
+                }
                 let sentAt = frameSentAt.removeValue(forKey: seq)
                 lock.unlock()
                 if let sentAt = sentAt {
@@ -656,17 +737,14 @@ final class HostCore {
             let window = try? await WindowCatalog.window(
                 withID: target.windowID)
             guard let self = self else { return }
-            self.lock.lock()
-            self.capturedTargetRefreshInFlight = false
-            self.capturedTargetRefreshedAt = Date()
-            if let window = window,
-               self.capturedTarget?.windowID == target.windowID {
-                self.capturedTarget = CapturedTarget(
-                    windowID: target.windowID,
-                    pid: window.owningApplication?.processID ?? target.pid,
-                    frame: window.frame)
+            self.lock.withLock {
+                self.capturedTargetRefreshInFlight = false
+                self.capturedTargetRefreshedAt = Date()
+                if let window, self.capturedTarget?.windowID == target.windowID {
+                    self.capturedTarget = CapturedTarget(windowID: target.windowID,
+                        pid: window.owningApplication?.processID ?? target.pid, frame: window.frame)
+                }
             }
-            self.lock.unlock()
         }
     }
 
@@ -863,12 +941,18 @@ final class HostCore {
             "bytes": frame.jpeg.count,
             "heartbeat": frame.isHeartbeat,
         ]
-        if let sessionId = currentCaptureSessionId() {
-            header["sessionId"] = sessionId
+        header["sessionId"] = frame.sessionId
+        if let displayID = frame.displayID {
+            header["displayID"] = Int(displayID)
+            header.removeValue(forKey: "windowID")
         }
         guard let packed = FrameEnvelope.pack(header: header, jpeg: frame.jpeg) else { return }
 
         lock.lock()
+        guard frame.revision == captureRevision, frame.sessionId == captureSessionId, (frame.displayID != nil) == (displayOwner != nil) else {
+            lock.unlock()
+            return
+        }
         let isFirstFrame = firstFrameAt == nil
         if isFirstFrame { firstFrameAt = Date() }
         frameBytesWindow.append(frame.jpeg.count)
@@ -885,7 +969,9 @@ final class HostCore {
             let cutoff = frame.seq > 64 ? frame.seq - 64 : 0
             frameSentAt = frameSentAt.filter { $0.key > cutoff }
         }
-        let targets = sinks.values.compactMap { $0.value }
+        let targets = sinks.compactMap { id, weakSink in
+            displayOwner == nil || displayOwner == id ? weakSink.value : nil
+        }
         framesSinceStats += 1
         // Stats cadence is time-based, not only frame-count-based: the
         // old every-30-frames rule meant a static window (0.5 fps
@@ -932,10 +1018,8 @@ final class HostCore {
             if let firstFrameMs = firstFrameMs {
                 stats["firstFrameLatencyMs"] = firstFrameMs
             }
-            if let sessionId = currentCaptureSessionId() {
-                stats["sessionId"] = sessionId
-            }
-            broadcastText(stats)
+            stats["sessionId"] = frame.sessionId
+            for target in targets { send(stats, to: target) }
         }
     }
 
@@ -991,7 +1075,9 @@ final class HostCore {
         for target in targets { target.sendText(data) }
     }
 
-    private func sendError(code: String, message: String, to sink: ClientSink) {
-        send(["type": "error", "code": code, "message": message], to: sink)
+    private func sendError(code: String, message: String, sessionId: String? = nil, to sink: ClientSink) {
+        var error: [String: Any] = ["type": "error", "code": code, "message": message]
+        if let sessionId { error["sessionId"] = sessionId }
+        send(error, to: sink)
     }
 }

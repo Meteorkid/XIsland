@@ -11,6 +11,48 @@
   'use strict';
   var KEY = 'xisland-glass-tint-v1';
   var DEFAULT = 50;
+  var PALETTE_KEY = 'xisland-palette-v1';
+  var PALETTE_BG = {
+    sky:   { light: '#edf4fa', dark: '#0d1926' },
+    kraft: { light: '#f5f0e6', dark: '#1e1914' },
+    mint:  { light: '#edf6f2', dark: '#0b1b19' },
+    slate: { light: '#eff1f3', dark: '#15191e' },
+  };
+  var themeListeners = [];
+  function palette(value) {
+    return ['sky', 'kraft', 'mint', 'slate'].includes(value) ? value : 'sky';
+  }
+  function isDarkMode() {
+    return Boolean(global.matchMedia && global.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+  function chromeInfo() {
+    var p = palette(global.document && global.document.documentElement.dataset.palette);
+    var dark = isDarkMode();
+    return { palette: p, dark: dark, bg: PALETTE_BG[p][dark ? 'dark' : 'light'] };
+  }
+  function notifyChrome() {
+    var info = chromeInfo();
+    if (global.document) {
+      var meta = global.document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute('content', info.bg);
+    }
+    for (var i = 0; i < themeListeners.length; i++) {
+      try { themeListeners[i](info); } catch (e) { /* 忽略回调错误 */ }
+    }
+    return info;
+  }
+  function onThemeChange(fn) {
+    if (typeof fn === 'function') themeListeners.push(fn);
+  }
+  function applyPalette(value, persist) {
+    var next = palette(value);
+    if (global.document) global.document.documentElement.dataset.palette = next;
+    if (persist) {
+      try { global.localStorage.setItem(PALETTE_KEY, next); } catch (e) { /* 私密模式仍生效 */ }
+    }
+    notifyChrome();
+    return next;
+  }
 
   function clamp(v) {
     if (v == null || v === '' || (typeof v !== 'number' && typeof v !== 'string')) return DEFAULT;
@@ -76,7 +118,7 @@
     shadowRgb: '0,0,0',
     shadow: [[0.28, 0.45, 0.58], [0.2, 0.35, 0.46]],
     shadowFloat: [[0.38, 0.55, 0.68], [0.26, 0.40, 0.52]],
-    label2: [0.9, 0.82, 0.84], label3: [0.84, 0.72, 0.76],
+    label2: [0.96, 0.90, 0.90], label3: [0.92, 0.84, 0.84],
     labelRgb: '245,243,238', envOpacity: [1, 1, 0.8],
     hud: { top: [0.74, 0.82, 0.90], bot: [0.64, 0.72, 0.82], rgb: '14,24,46' },
   };
@@ -87,7 +129,7 @@
     tintBlue:   { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '0,82,190', rgbBot: '0,64,160' },
     /* v3.7: tintGreen 加深色相+提高 alpha，白字滑杆三点/浅深/最差底均 ≥4.5 */
     tintGreen:  { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '18,110,48', rgbBot: '10,84,36' },
-    /* v3.7: tintRed 显著加强与批准同组；文字改 --red-strong 保对比 */
+    /* 拒绝与批准等权重，深浅两种主题均使用白字。 */
     tintRedL:   { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '186,32,44', rgbBot: '150,18,32' },
     tintRedD:   { top: [0.90, 0.96, 0.99], bot: [0.88, 0.94, 0.98], rgbTop: '186,32,44', rgbBot: '150,18,32' },
   };
@@ -230,6 +272,11 @@
     var t = tokens(v, o);
     var root = global.document && global.document.documentElement;
     if (root) {
+      // 切到实色时移除前一主题写入的字色，让 tokens.css 接管系统配色。
+      if (o.reducedTransparency) {
+        root.style.removeProperty('--label-2');
+        root.style.removeProperty('--label-3');
+      }
       for (var k in t) root.style.setProperty(k, t[k]);
       root.dataset.glassTint = String(Math.round(v));
       root.dataset.glassA11y = o.reducedTransparency ? 'reduced-transparency'
@@ -238,18 +285,20 @@
     return { value: v, opts: o, tokens: t };
   }
 
-  var api = { KEY: KEY, DEFAULT: DEFAULT, clamp: clamp, mapping: mapping,
-              tokens: tokens, read: read, save: save, apply: apply, mediaOpts: mediaOpts };
+  var api = { KEY: KEY, PALETTE_KEY: PALETTE_KEY, palette: palette, applyPalette: applyPalette,
+              chromeInfo: chromeInfo, onThemeChange: onThemeChange, DEFAULT: DEFAULT, clamp: clamp,
+              mapping: mapping, tokens: tokens, read: read, save: save, apply: apply, mediaOpts: mediaOpts };
   global.XIslandGlass = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
   /* boot：仅浏览器且文档未解析完时首屏应用；系统外观变化时跟随重算 */
   if (global.document && global.matchMedia) {
+    try { applyPalette(global.localStorage.getItem(PALETTE_KEY)); } catch (e) { applyPalette(); }
     apply(read());
     ['(prefers-color-scheme: dark)', '(prefers-reduced-transparency: reduce)',
      '(prefers-contrast: more)'].forEach(function (q) {
       var m = global.matchMedia(q);
-      if (m.addEventListener) m.addEventListener('change', function () { apply(read()); });
+      if (m.addEventListener) m.addEventListener('change', function () { apply(read()); notifyChrome(); });
     });
   }
 })(typeof window !== 'undefined' ? window : globalThis);

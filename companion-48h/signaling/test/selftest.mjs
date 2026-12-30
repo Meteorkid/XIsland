@@ -665,6 +665,27 @@ async function scopedPair(grant, requested) {
   return { created: created.json, redeemed: redeemedScoped.json, host: sHost, guest: sGuest };
 }
 try {
+  await check("replacement page cannot inherit a previous display stream", async () => {
+    const { created, redeemed, host, guest } = await scopedPair(["view"]);
+    const first = await host.waitFor(m => m.type === "peer-joined", "first connection");
+    const second = await connectWs(scopedAddr.port,
+      `/v1/rooms/${created.roomId}/ws?token=${redeemed.guestToken}`);
+    try {
+      await second.waitFor(m => m.type === "welcome", "replacement welcome");
+      const joined = await host.waitFor(m => m.type === "peer-joined" && m !== first, "replacement joined");
+      assert.ok(first.guestConnection && joined.guestConnection !== first.guestConnection);
+      function frame(id, guestConnection) {
+        host.send({ type: "frame", kind: "frame-chunk", id, guestConnection,
+          payload: { displayID: 91, seq: 1, index: 0, count: 1, data: "AQID" } });
+      }
+      frame("stale-display", first.guestConnection);
+      frame("unbound-display", undefined);
+      frame("fresh-display", joined.guestConnection);
+      await second.waitFor(m => m.id === "fresh-display", "current display frame");
+      assert.ok(!second.messages.some(m => ["stale-display", "unbound-display"].includes(m.id)));
+    } finally { guest.close(); second.close(); host.close(); }
+  });
+
   await check("legacy pairing without grant downgrades to view-only, redeem cannot escalate", async () => {
     const { created, redeemed: r, host: h, guest: g } =
       await scopedPair(null, ["view", "approve", "inject"]);
