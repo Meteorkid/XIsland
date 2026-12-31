@@ -361,8 +361,10 @@ shell = installShell({
       els.btnInstall.hidden = true;
       if (window.XIslandGlass?.chromeInfo) shell.setTheme(window.XIslandGlass.chromeInfo());
       syncNotifyState();
+      if (shell.platform === 'android') shell.getUpdateState();
       renderShellDiag();
     },
+    onUpdateState: (info) => renderUpdateCard(info),
     onInsets: () => {
       renderShellDiag();
       adjustKeyboard?.();
@@ -414,6 +416,86 @@ function renderShellDiag() {
   sumEl.textContent = diag.summary;
   evEl.textContent = diag.events.length ? diag.events.join('\n') : '暂无事件';
 }
+function renderUpdateCard(info) {
+  const card = document.getElementById('updateCard');
+  if (!card) return;
+  if (!info || info.supported !== true) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const verEl = document.getElementById('updateVersionLabel');
+  const titleEl = document.getElementById('updateStatusTitle');
+  const msgEl = document.getElementById('updateStatusMsg');
+  const progWrap = document.getElementById('updateProgress');
+  const progBar = document.getElementById('updateProgressBar');
+  const checkBtn = document.getElementById('btnUpdateCheck');
+  const actionBtn = document.getElementById('btnUpdateAction');
+  const autoCheckBtn = document.getElementById('setAutoCheck');
+  const autoDownloadBtn = document.getElementById('setAutoDownload');
+  const autoInstallBtn = document.getElementById('setAutoInstall');
+
+  if (verEl) verEl.textContent = info.currentVersion ? `v${info.currentVersion} (${info.versionCode || 0})` : '';
+  const statusTitles = {
+    idle: '待检查',
+    checking: '正在检查更新…',
+    available: `发现新版本 ${info.latestVersion || ''}`,
+    downloading: `正在下载 ${Math.max(0, Math.min(100, Number(info.progress) || 0))}%`,
+    ready: `新版本 ${info.latestVersion || ''} 已就绪`,
+    installing: '正在安装更新…',
+    up_to_date: '已是最新状态',
+    error: '检查未完成',
+  };
+  if (titleEl) titleEl.textContent = statusTitles[info.status] || '待检查';
+  if (msgEl) msgEl.textContent = info.message || '自动检测新版，Wi-Fi 下静默下载并校验签名，保留已有配对。';
+  if (progWrap && progBar) {
+    const showProg = info.status === 'downloading';
+    progWrap.hidden = !showProg;
+    if (showProg) progBar.style.width = `${Math.max(2, Math.min(100, Number(info.progress) || 0))}%`;
+  }
+  if (checkBtn) checkBtn.disabled = info.status === 'checking' || info.status === 'downloading' || info.status === 'installing';
+  if (actionBtn) {
+    if (info.status === 'available') {
+      actionBtn.hidden = false;
+      actionBtn.textContent = '立即下载';
+      actionBtn.dataset.action = 'download';
+    } else if (info.status === 'ready') {
+      actionBtn.hidden = false;
+      actionBtn.textContent = info.needsInstallPermission ? '授权并安装' : '立即安装';
+      actionBtn.dataset.action = 'install';
+    } else {
+      actionBtn.hidden = true;
+      actionBtn.dataset.action = '';
+    }
+  }
+  if (autoCheckBtn) autoCheckBtn.setAttribute('aria-checked', String(info.autoCheck !== false));
+  if (autoDownloadBtn) autoDownloadBtn.setAttribute('aria-checked', String(info.autoDownload !== false));
+  if (autoInstallBtn) autoInstallBtn.setAttribute('aria-checked', String(info.autoInstall === true));
+}
+
+(function bindUpdateCard() {
+  const checkBtn = document.getElementById('btnUpdateCheck');
+  const actionBtn = document.getElementById('btnUpdateAction');
+  const bindSwitch = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('click', () => {
+      if (!shell?.available) return;
+      const next = el.getAttribute('aria-checked') !== 'true';
+      el.setAttribute('aria-checked', String(next));
+      shell.setUpdatePrefs({ [key]: next });
+    });
+  };
+  checkBtn?.addEventListener('click', () => shell?.checkUpdates?.());
+  actionBtn?.addEventListener('click', () => {
+    if (actionBtn.dataset.action === 'download') shell?.downloadUpdate?.();
+    else if (actionBtn.dataset.action === 'install') shell?.installUpdate?.();
+  });
+  bindSwitch('setAutoCheck', 'autoCheck');
+  bindSwitch('setAutoDownload', 'autoDownload');
+  bindSwitch('setAutoInstall', 'autoInstall');
+})();
+
 const shellDiagEl = document.getElementById('shellDiag');
 function refreshOpenDiagnostics() {
   if (shellDiagEl?.open) renderShellDiag();

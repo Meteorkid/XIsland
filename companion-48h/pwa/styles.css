@@ -1664,3 +1664,18 @@ html[data-large-text="true"] .viewer-tools button { padding-inline: 7px; }
   .composer textarea { min-width: 0; }
   @media (max-width: 224px) { .brand-name { display: none; } }
 }
+
+.update-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--fill-tertiary, rgba(120, 120, 128, .18));
+  overflow: hidden;
+  margin-top: 8px;
+}
+.update-progress-bar {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--accent, #0a84ff);
+  transition: width 160ms ease;
+}

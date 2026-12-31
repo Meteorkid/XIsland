@@ -622,4 +622,83 @@ final class UpdateManagerTests: XCTestCase {
         XCTAssertTrue(message.contains("可写") || message.contains("writable"))
         XCTAssertNil(manager.installActionTitle)
     }
+
+    @MainActor
+    func testUnifiedUpdateToggleDefaults() {
+        let suite = AppPreferences.defaults
+        suite.removeObject(forKey: "autoCheckForUpdates")
+        suite.removeObject(forKey: "autoDownloadUpdates")
+        suite.removeObject(forKey: "autoInstallUpdates")
+        let manager = UpdateManager(currentVersion: "3.1.1", updatePublicKey: nil, updateKeyID: nil)
+        XCTAssertTrue(manager.autoCheckForUpdates)
+        XCTAssertTrue(manager.autoDownloadUpdates)
+        XCTAssertFalse(manager.autoInstallUpdates)
+    }
+
+    @MainActor
+    func testReadyToInstallReusesPreparedPackageAndHonorsIdleGate() async throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xi-auto-upd-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let appDir = tmp.appendingPathComponent("X Island.app/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleIdentifier": "dev.xisland.app", "CFBundleShortVersionString": "3.1.1"]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: appDir.appendingPathComponent("Info.plist"))
+        let appPath = tmp.appendingPathComponent("X Island.app").path
+
+        let dmgData = Data("fake-dmg-content".utf8)
+        let dmgSHA = AppUpdater.computeSHA256(of: {
+            let u = tmp.appendingPathComponent("seed.dmg")
+            try? dmgData.write(to: u)
+            return u
+        }())!
+
+        var downloadCount = 0
+        var attachCount = 0
+        let updater = AppUpdater(
+            runCommand: { path, args in
+                if path == "/usr/bin/hdiutil", args.first == "attach" {
+                    attachCount += 1
+                    throw AppUpdaterError.mountFailed
+                }
+                return ""
+            },
+            downloadFile: { _, dest in
+                downloadCount += 1
+                try dmgData.write(to: dest)
+            }
+        )
+        let manager = UpdateManager(
+            updater: updater,
+            currentVersion: "3.1.1",
+            updatePublicKey: nil,
+            updateKeyID: nil,
+            installedAppPathOverride: appPath
+        )
+        manager.autoDownloadUpdates = true
+        manager.autoInstallUpdates = true
+        var idle = false
+        manager.isIdleForAutoInstall = { idle }
+
+        let name = "XIsland-3.2.0.dmg"
+        manager.applyCheckResult(.init(
+            tagName: "v3.2.0",
+            htmlURL: URL(string: "https://github.com/Meteorkid/XIsland/releases/tag/v3.2.0")!,
+            publishedAt: Date(),
+            assets: [.init(name: name, browserDownloadURL: URL(string: "https://github.com/Meteorkid/XIsland/releases/download/v3.2.0/\(name)")!)],
+            body: "\(name) SHA256: \(dmgSHA)"
+        ))
+
+        await manager.prepareUpdateInBackground()
+        XCTAssertEqual(downloadCount, 1)
+        XCTAssertEqual(manager.state, .readyToInstall(version: "3.2.0"))
+        XCTAssertEqual(attachCount, 0, "非空闲时不应触发挂载安装")
+        XCTAssertTrue(manager.installActionTitle?.contains("3.2.0") == true)
+
+        idle = true
+        await manager.attemptAutoInstallIfIdle()
+        XCTAssertEqual(downloadCount, 1, "空闲自动安装应复用已下载校验包，不重复下载")
+        XCTAssertEqual(attachCount, 1)
+    }
 }

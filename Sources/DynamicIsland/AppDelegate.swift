@@ -661,6 +661,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupMenuBarItem()
         DispatchQueue.main.async { [weak self] in self?.installApplicationMenuItems() }
         observeUpdateState()
+        updateManager.isIdleForAutoInstall = { [weak self] in
+            guard let self else { return false }
+            return !self.sessionManager.hasInteraction
+                && self.sessionManager.activeSessions.isEmpty
+                && !self.sessionManager.quickReply.protectsPanel
+                && CompanionHostManager.shared.connectedDeviceCount == 0
+                && CompanionHostManager.shared.state == .stopped
+        }
         if !testConfiguration.isEnabled { updateManager.startAutoCheck() }
     }
 
@@ -1507,7 +1515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .installing:
             busy = true
             imageName = "arrow.down.circle.fill"
-        case .updateAvailable:
+        case .updateAvailable, .readyToInstall:
             busy = false
             imageName = "arrow.down.circle.fill"
         case .failed:

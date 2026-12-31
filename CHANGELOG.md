@@ -1,5 +1,16 @@
 # Changelog
 
+## v3.2.0 (2026-12-31)
+
+### 统一自动更新机制（Mac + Android Companion）
+
+- Mac 端与 Android 端设置统一提供三个开关：**自动检查更新（默认开）**、**自动下载更新（默认开）**、**自动安装更新（默认关，可选开启）**。
+- **Mac 端**：将 `AppUpdater` 拆分为 `prepareVerifiedPackage`（后台下载、Ed25519 验签与 SHA-256 核对）与 `installPreparedPackage`（复用缓存、挂载、复核目标、保存历史与回滚保护）；新增 `.readyToInstall(version:)` 状态与 60s 空闲监测，仅在无待办交互、无活跃会话、无快捷回复草稿且未连接手机配对会话时自动安装。
+- **Android Companion**：新增零依赖纯 Java RFC 8032 `Ed25519Verifier`、Wi-Fi 自动下载、四重 fail-closed 校验（HTTPS 白名单、Ed25519 清单验签、SHA-256/大小、包名/递增 `versionCode`/同签名证书）、`PackageInstaller`（API 31+ `USER_ACTION_NOT_REQUIRED`）及授权回退；PWA 设置页新增仅 Android 壳展示的「应用更新」卡片，`sw.js` 升至 `xisland-pwa-v13`。
+- 首次随 GitHub Release 附带签名的 `XIsland-Companion-Android.manifest.json` / `.sig` 及匹配 `test5.1` 调试证书的 `XIsland-Companion-1.0.0-debug.6.apk`（`versionCode=7`）。
+
+详见 [3.2.0 更新说明与校验值](docs/releases/3.2.0.md)。
+
 ## v3.1.1 (2026-12-31)
 
 ### 扫码配对可靠性与设备管理

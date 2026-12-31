@@ -484,7 +484,26 @@ extension AppUpdater {
         }
     }
 
-    func install(
+    /// 已下载并通过签名清单与 SHA-256 校验的本地安装包，可供用户确认或空闲时直接安装。
+    struct PreparedPackage: Sendable {
+        let version: String
+        let tempDirectory: URL
+        let dmgURL: URL
+        let manifestPath: URL
+        let signaturePath: URL
+        let installed: InstallTarget?
+        let trustedPublicKey: String?
+        let trustedKeyID: String?
+        let requiresSignedManifest: Bool
+    }
+
+    func cleanupPreparedPackage(_ package: PreparedPackage?) {
+        guard let package else { return }
+        try? FileManager.default.removeItem(at: package.tempDirectory)
+    }
+
+    /// 仅下载并验证更新清单、Ed25519 签名与 DMG SHA-256，不触发挂载或重启。
+    func prepareVerifiedPackage(
         version: String,
         releaseURL: URL,
         appPath: String,
@@ -494,13 +513,8 @@ extension AppUpdater {
         signatureURL: URL? = nil,
         expectedPublicKey: String? = nil,
         expectedKeyID: String? = nil,
-        onStage: @escaping @MainActor (AppUpdaterStage) -> Void
-    ) async throws {
-        if let installImpl {
-            try await installImpl(version, releaseURL, appPath, expectedSHA256, onStage)
-            return
-        }
-
+        onStage: (@MainActor (AppUpdaterStage) -> Void)? = nil
+    ) async throws -> PreparedPackage {
         let installed = try runningVersion.map { try InstallTarget(path: appPath, runningVersion: $0) }
         let trustedPublicKey = expectedPublicKey ?? Self.expectedUpdatePublicKey
         let trustedKeyID = expectedKeyID ?? Self.expectedUpdateKeyID
@@ -513,27 +527,16 @@ extension AppUpdater {
         let dmgURL = tempDirectory.appendingPathComponent(Self.dmgFilename(for: version))
         let manifestPath = tempDirectory.appendingPathComponent("XIsland-\(version).manifest.json")
         let signaturePath = tempDirectory.appendingPathComponent("XIsland-\(version).manifest.sig")
-        var mountedDirectory: String?
-        var helperOwnsCleanup = false
+        var succeeded = false
         defer {
-            // helper 成功启动后才接管挂载与下载目录，之前的任何失败由当前进程清理。
-            if !helperOwnsCleanup {
-                var canRemoveDownload = true
-                if let mountedDirectory {
-                    do { _ = try runCommand("/usr/bin/hdiutil", ["detach", mountedDirectory, "-quiet"]) }
-                    catch {
-                        canRemoveDownload = false
-                        NSLog("XIsland update: detach failed; temporary update files retained.")
-                    }
-                }
-                if canRemoveDownload {
-                    do { try FileManager.default.removeItem(at: tempDirectory) }
-                    catch { NSLog("XIsland update: unable to clean temporary update files.") }
-                }
+            if !succeeded {
+                try? FileManager.default.removeItem(at: tempDirectory)
             }
         }
 
-        await MainActor.run { onStage(.downloading) }
+        if let onStage {
+            await MainActor.run { onStage(.downloading) }
+        }
 
         if let trustedPublicKey, let manifestURL, let signatureURL {
             do {
@@ -621,6 +624,56 @@ extension AppUpdater {
             }
         }
 
+        succeeded = true
+        return PreparedPackage(
+            version: version,
+            tempDirectory: tempDirectory,
+            dmgURL: dmgURL,
+            manifestPath: manifestPath,
+            signaturePath: signaturePath,
+            installed: installed,
+            trustedPublicKey: trustedPublicKey,
+            trustedKeyID: trustedKeyID,
+            requiresSignedManifest: requiresSignedManifest
+        )
+    }
+
+    /// 挂载、核验签名并执行替换与重启；可复用后台预下载完成的 `PreparedPackage`。
+    func installPreparedPackage(
+        _ package: PreparedPackage,
+        appPath: String,
+        onStage: @escaping @MainActor (AppUpdaterStage) -> Void
+    ) async throws {
+        let version = package.version
+        let tempDirectory = package.tempDirectory
+        let dmgURL = package.dmgURL
+        let manifestPath = package.manifestPath
+        let signaturePath = package.signaturePath
+        let installed = package.installed
+        let trustedPublicKey = package.trustedPublicKey
+        let trustedKeyID = package.trustedKeyID
+        let requiresSignedManifest = package.requiresSignedManifest
+
+        var mountedDirectory: String?
+        var helperOwnsCleanup = false
+        defer {
+            // helper 成功启动后才接管挂载与下载目录，之前的任何失败由当前进程清理。
+            if !helperOwnsCleanup {
+                var canRemoveDownload = true
+                if let mountedDirectory {
+                    do { _ = try runCommand("/usr/bin/hdiutil", ["detach", mountedDirectory, "-quiet"]) }
+                    catch {
+                        canRemoveDownload = false
+                        NSLog("XIsland update: detach failed; temporary update files retained.")
+                    }
+                }
+                if canRemoveDownload {
+                    do { try FileManager.default.removeItem(at: tempDirectory) }
+                    catch { NSLog("XIsland update: unable to clean temporary update files.") }
+                }
+            }
+        }
+
         await MainActor.run { onStage(.mounting) }
         let attachOutput: String
         do {
@@ -705,6 +758,38 @@ extension AppUpdater {
         helperOwnsCleanup = true
 
         terminateApp()
+    }
+
+    func install(
+        version: String,
+        releaseURL: URL,
+        appPath: String,
+        runningVersion: String? = nil,
+        expectedSHA256: String? = nil,
+        manifestURL: URL? = nil,
+        signatureURL: URL? = nil,
+        expectedPublicKey: String? = nil,
+        expectedKeyID: String? = nil,
+        onStage: @escaping @MainActor (AppUpdaterStage) -> Void
+    ) async throws {
+        if let installImpl {
+            try await installImpl(version, releaseURL, appPath, expectedSHA256, onStage)
+            return
+        }
+
+        let prepared = try await prepareVerifiedPackage(
+            version: version,
+            releaseURL: releaseURL,
+            appPath: appPath,
+            runningVersion: runningVersion,
+            expectedSHA256: expectedSHA256,
+            manifestURL: manifestURL,
+            signatureURL: signatureURL,
+            expectedPublicKey: expectedPublicKey,
+            expectedKeyID: expectedKeyID,
+            onStage: onStage
+        )
+        try await installPreparedPackage(prepared, appPath: appPath, onStage: onStage)
     }
 
     private static func updateVersion(_ actual: String, matches expected: String) -> Bool {

@@ -107,6 +107,21 @@ public class NativeBridge {
             case "setTheme":
                 activity.applyTheme(args.optBoolean("dark", false), args.optString("bg", ""));
                 break;
+            case "getUpdateState":
+                activity.emitUpdateState();
+                break;
+            case "checkUpdates":
+                activity.checkAppUpdates();
+                break;
+            case "downloadUpdate":
+                activity.downloadAppUpdate();
+                break;
+            case "installUpdate":
+                activity.installAppUpdate();
+                break;
+            case "setUpdatePrefs":
+                activity.setAppUpdatePrefs(args);
+                break;
             default:
                 break;
         }
@@ -114,6 +129,27 @@ public class NativeBridge {
 
     void refreshInfo() {
         sendInfo();
+    }
+
+    void notifyUpdateReady(String versionName) {
+        if (MainActivity.foreground || !notificationAction().isEmpty()) return;
+        Intent open = new Intent(activity, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        PendingIntent tap = PendingIntent.getActivity(activity, 9401, open, flags);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(activity, CHANNEL_ID)
+                : new Notification.Builder(activity);
+        Notification notice = builder
+                .setContentTitle("X Island 新版本已就绪")
+                .setContentText("已下载并校验 " + versionName + "，点开即可安装并保留配对")
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build();
+        NotificationManager nm = (NotificationManager) activity.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(9401, notice);
     }
 
     private void sendInfo() {

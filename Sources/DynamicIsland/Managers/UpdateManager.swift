@@ -125,6 +125,7 @@ final class UpdateManager {
         case checking
         case upToDate
         case updateAvailable(version: String)
+        case readyToInstall(version: String)
         case installing(stage: String)
         case failed(message: String)
     }
@@ -133,17 +134,42 @@ final class UpdateManager {
     var latestRelease: ReleaseInfo?
     var lastCheckedAt: Date?
 
-    /// 是否开启自动检查更新
+    /// 是否开启自动检查更新（默认开启）
     var autoCheckForUpdates: Bool {
         get { AppPreferences.defaults.bool(forKey: "autoCheckForUpdates") }
         set { AppPreferences.defaults.set(newValue, forKey: "autoCheckForUpdates") }
     }
 
+    /// 是否在发现新版后后台自动下载并验签（默认开启）
+    var autoDownloadUpdates: Bool {
+        get { AppPreferences.defaults.bool(forKey: "autoDownloadUpdates") }
+        set { AppPreferences.defaults.set(newValue, forKey: "autoDownloadUpdates") }
+    }
+
+    /// 是否在已验签就绪且系统空闲时自动安装并重启（默认关闭）
+    var autoInstallUpdates: Bool {
+        get { AppPreferences.defaults.bool(forKey: "autoInstallUpdates") }
+        set {
+            AppPreferences.defaults.set(newValue, forKey: "autoInstallUpdates")
+            if newValue {
+                scheduleIdleInstallCheckIfNeeded()
+            } else {
+                stopIdleInstallTimer()
+            }
+        }
+    }
+
+    /// 由 AppDelegate 注入空闲判定（无待办交互、无草稿、无活跃会话、无手机连接）。
+    @ObservationIgnored var isIdleForAutoInstall: () -> Bool = { false }
+
     @ObservationIgnored private let fetchReleaseData: ReleaseFetcher
     @ObservationIgnored private let updater: AppUpdater
     @ObservationIgnored private let updatePublicKey: String?
     @ObservationIgnored private let updateKeyID: String?
+    @ObservationIgnored private let installedAppPathOverride: String?
     @ObservationIgnored private var autoCheckTimer: Timer?
+    @ObservationIgnored private var idleInstallTimer: Timer?
+    @ObservationIgnored private var preparedPackage: AppUpdater.PreparedPackage?
     @ObservationIgnored private var isInstalling = false
 
     static let githubReleaseDecoder: JSONDecoder = {
@@ -158,7 +184,8 @@ final class UpdateManager {
         updater: AppUpdater = AppUpdater(),
         currentVersion: String = UpdateManager.bundleVersion,
         updatePublicKey: String? = AppUpdater.expectedUpdatePublicKey,
-        updateKeyID: String? = AppUpdater.expectedUpdateKeyID
+        updateKeyID: String? = AppUpdater.expectedUpdateKeyID,
+        installedAppPathOverride: String? = nil
     ) {
         self.currentVersion = Self.normalize(version: currentVersion)
         self.fetchReleaseData = fetchReleaseData ?? {
@@ -167,9 +194,12 @@ final class UpdateManager {
         self.updater = updater
         self.updatePublicKey = updatePublicKey
         self.updateKeyID = updateKeyID
-        // 注册默认设置
+        self.installedAppPathOverride = installedAppPathOverride
+        // 注册默认设置（统一三个更新开关默认值：检查开、下载开、安装关）
         AppPreferences.defaults.register(defaults: [
-            "autoCheckForUpdates": true
+            "autoCheckForUpdates": true,
+            "autoDownloadUpdates": true,
+            "autoInstallUpdates": false,
         ])
     }
 
@@ -178,24 +208,116 @@ final class UpdateManager {
         stopAutoCheck()
         guard autoCheckForUpdates else { return }
 
-        // 启动时立即检查一次
+        // 启动时立即检查一次，若开启自动下载则在后台静默完成验签准备。
         Task { @MainActor in
-            await checkForUpdates()
+            await checkForUpdatesAndMaybePrepare()
         }
 
         // 每 24 小时检查一次
         autoCheckTimer = Timer.scheduledTimer(withTimeInterval: 86400, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.autoCheckForUpdates else { return }
-                await self.checkForUpdates()
+                await self.checkForUpdatesAndMaybePrepare()
             }
         }
     }
 
-    /// 停止自动检查
+    /// 停止自动检查与空闲安装定时器
     func stopAutoCheck() {
         autoCheckTimer?.invalidate()
         autoCheckTimer = nil
+        stopIdleInstallTimer()
+    }
+
+    private func stopIdleInstallTimer() {
+        idleInstallTimer?.invalidate()
+        idleInstallTimer = nil
+    }
+
+    private func scheduleIdleInstallCheckIfNeeded() {
+        stopIdleInstallTimer()
+        guard autoInstallUpdates, preparedPackage != nil else { return }
+        idleInstallTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.attemptAutoInstallIfIdle()
+            }
+        }
+    }
+
+    /// 检查更新；若发现新版且开启「自动下载更新」，后台静默下载并校验签名。
+    func checkForUpdatesAndMaybePrepare() async {
+        await checkForUpdates()
+        guard autoDownloadUpdates, case .updateAvailable = state else { return }
+        await prepareUpdateInBackground()
+    }
+
+    /// 仅下载并验证更新包到本地缓存（进入 `.readyToInstall`），不打断用户当前任务。
+    func prepareUpdateInBackground() async {
+        guard !isInstalling, state != .checking, let release = latestRelease,
+              let dmgURL = release.dmgURL,
+              Self.isRemoteVersionNewer(release.normalizedVersion, than: currentVersion) else {
+            return
+        }
+        if let existing = preparedPackage, existing.version == release.normalizedVersion,
+           FileManager.default.fileExists(atPath: existing.dmgURL.path) {
+            state = .readyToInstall(version: existing.version)
+            if autoInstallUpdates { await attemptAutoInstallIfIdle() }
+            return
+        }
+        guard updater.installImpl == nil else { return }
+        isInstalling = true
+        defer { isInstalling = false }
+
+        let publicKey = updatePublicKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let signedManifestRequired = requiresSignedManifest
+        if signedManifestRequired, !release.hasSignedAssets {
+            state = .failed(message: Self.missingReleaseFiles)
+            return
+        }
+        var expectedSHA256: String?
+        if let body = release.body {
+            expectedSHA256 = Self.extractSHA256(from: body, for: AppUpdater.dmgFilename(for: release.normalizedVersion))
+            if expectedSHA256 == nil, !signedManifestRequired { return }
+        } else if !signedManifestRequired {
+            return
+        }
+
+        state = .installing(stage: "downloading")
+        do {
+            updater.cleanupPreparedPackage(preparedPackage)
+            preparedPackage = nil
+            let package = try await updater.prepareVerifiedPackage(
+                version: release.normalizedVersion,
+                releaseURL: dmgURL,
+                appPath: installedAppPath,
+                runningVersion: currentVersion,
+                expectedSHA256: expectedSHA256,
+                manifestURL: signedManifestRequired ? release.manifestURL : nil,
+                signatureURL: signedManifestRequired ? release.signatureURL : nil,
+                expectedPublicKey: publicKey,
+                expectedKeyID: updateKeyID
+            )
+            preparedPackage = package
+            state = .readyToInstall(version: package.version)
+            if autoInstallUpdates {
+                scheduleIdleInstallCheckIfNeeded()
+                await attemptAutoInstallIfIdle()
+            }
+        } catch {
+            // 后台自动准备失败时保留发现新版状态，用户仍可手动重试下载安装。
+            state = .updateAvailable(version: release.normalizedVersion)
+        }
+    }
+
+    func attemptAutoInstallIfIdle() async {
+        guard autoInstallUpdates, !isInstalling,
+              case .readyToInstall = state,
+              preparedPackage != nil,
+              isIdleForAutoInstall() else {
+            return
+        }
+        stopIdleInstallTimer()
+        await installUpdate()
     }
 
     let currentVersion: String
@@ -206,6 +328,7 @@ final class UpdateManager {
     }
 
     var installedAppPath: String {
+        if let installedAppPathOverride { return installedAppPathOverride }
         let bundleURL = Bundle.main.bundleURL
         if bundleURL.pathExtension == "app" {
             return bundleURL.path
@@ -346,6 +469,8 @@ final class UpdateManager {
         let version = release.normalizedVersion
         switch state {
         case .updateAvailable(let selected) where selected == version: break
+        case .readyToInstall(let selected) where selected == version:
+            return L10n.isChinese ? "重启并更新至 \(version)" : "Restart & Update to \(version)"
         case .failed: break
         default: return nil
         }
@@ -364,6 +489,7 @@ final class UpdateManager {
         case .checking: return checkActionTitle
         case .upToDate: return zh ? "已是最新版本" : "Up to date"
         case .updateAvailable(let version): return zh ? "发现新版本 \(version)" : "Version \(version) available"
+        case .readyToInstall(let version): return zh ? "\(version) 已就绪" : "\(version) ready to install"
         case .installing(let stage):
             if !zh { return stage.capitalized }
             switch stage {
@@ -419,18 +545,35 @@ final class UpdateManager {
         }
 
         do {
-            try await updater.install(
-                version: release.normalizedVersion,
-                releaseURL: dmgURL,
-                appPath: installedAppPath,
-                runningVersion: currentVersion,
-                expectedSHA256: expectedSHA256,
-                manifestURL: signedManifestRequired ? release.manifestURL : nil,
-                signatureURL: signedManifestRequired ? release.signatureURL : nil,
-                expectedPublicKey: publicKey,
-                expectedKeyID: updateKeyID,
-                onStage: stageHandler
-            )
+            stopIdleInstallTimer()
+            if updater.installImpl == nil,
+               let prepared = preparedPackage,
+               prepared.version == release.normalizedVersion,
+               FileManager.default.fileExists(atPath: prepared.dmgURL.path) {
+                preparedPackage = nil
+                try await updater.installPreparedPackage(
+                    prepared,
+                    appPath: installedAppPath,
+                    onStage: stageHandler
+                )
+            } else {
+                if let stale = preparedPackage {
+                    updater.cleanupPreparedPackage(stale)
+                    preparedPackage = nil
+                }
+                try await updater.install(
+                    version: release.normalizedVersion,
+                    releaseURL: dmgURL,
+                    appPath: installedAppPath,
+                    runningVersion: currentVersion,
+                    expectedSHA256: expectedSHA256,
+                    manifestURL: signedManifestRequired ? release.manifestURL : nil,
+                    signatureURL: signedManifestRequired ? release.signatureURL : nil,
+                    expectedPublicKey: publicKey,
+                    expectedKeyID: updateKeyID,
+                    onStage: stageHandler
+                )
+            }
             state = .idle
         } catch let issue as AppUpdaterError {
             let zh = L10n.isChinese
