@@ -22,6 +22,11 @@ export const SHELL_METHODS = Object.freeze({
   SET_THEME: 'setTheme',
   SCAN: 'scan',
   LOG: 'log',
+  GET_UPDATE_STATE: 'getUpdateState',
+  CHECK_UPDATES: 'checkUpdates',
+  DOWNLOAD_UPDATE: 'downloadUpdate',
+  INSTALL_UPDATE: 'installUpdate',
+  SET_UPDATE_PREFS: 'setUpdatePrefs',
 });
 
 /* 平台识别：Android 壳注入同步 JS 接口，iOS 壳注入 messageHandlers。 */
@@ -209,8 +214,9 @@ export function installShell({ win = typeof window !== 'undefined' ? window : nu
   const onReady = typeof handlers.onReady === 'function' ? handlers.onReady : () => {};
   const onNotifyTap = typeof handlers.onNotifyTap === 'function' ? handlers.onNotifyTap : null;
   const onFold = typeof handlers.onFold === 'function' ? handlers.onFold : () => {};
+  const onUpdateState = typeof handlers.onUpdateState === 'function' ? handlers.onUpdateState : () => {};
 
-  const state = { platform, info: null, insets: null, fold: null, notifyState: { now: 0, last: {} }, events: [] };
+  const state = { platform, info: null, insets: null, fold: null, update: null, notifyState: { now: 0, last: {} }, events: [] };
 
   function track(kind, detail) {
     state.events = recordShellEvent(state.events, { ts: Date.now(), kind: String(kind), detail: String(detail || '') });
@@ -232,6 +238,7 @@ export function installShell({ win = typeof window !== 'undefined' ? window : nu
     get info() { return state.info; },
     get insets() { return state.insets; },
     get fold() { return state.fold; },
+    get update() { return state.update; },
     get events() { return state.events.slice(); },
     clearEvents() { state.events = []; },
     send,
@@ -287,6 +294,17 @@ export function installShell({ win = typeof window !== 'undefined' ? window : nu
       const vv = win.visualViewport;
       const height = vv ? Math.round(vv.height) : 0;
       return send(SHELL_METHODS.SET_INSETS, { viewportHeight: height });
+    },
+    getUpdateState() { return send(SHELL_METHODS.GET_UPDATE_STATE, {}); },
+    checkUpdates() { return send(SHELL_METHODS.CHECK_UPDATES, {}); },
+    downloadUpdate() { return send(SHELL_METHODS.DOWNLOAD_UPDATE, {}); },
+    installUpdate() { return send(SHELL_METHODS.INSTALL_UPDATE, {}); },
+    setUpdatePrefs(prefs = {}) {
+      const out = {};
+      if (typeof prefs.autoCheck === 'boolean') out.autoCheck = prefs.autoCheck;
+      if (typeof prefs.autoDownload === 'boolean') out.autoDownload = prefs.autoDownload;
+      if (typeof prefs.autoInstall === 'boolean') out.autoInstall = prefs.autoInstall;
+      return send(SHELL_METHODS.SET_UPDATE_PREFS, out);
     },
   };
 
@@ -410,6 +428,12 @@ export function installShell({ win = typeof window !== 'undefined' ? window : nu
       track('fold', `${next.posture} ${next.orientation}${next.hasHinge ? ' w=' + next.hinge.width : ''}`);
       onFold(next);
       return next;
+    },
+    updateState(raw) {
+      const payload = parseNativeEvent(raw) || {};
+      state.update = payload;
+      onUpdateState(payload);
+      return payload;
     },
   };
 

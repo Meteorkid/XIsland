@@ -375,6 +375,48 @@
         </details>
       </section>
 
+      <!-- 应用更新（归属页面 4：设置，仅 Android 原生壳展示） -->
+      <section class="glass card" id="updateCard" data-page="settings" aria-label="应用更新" hidden>
+        <div class="card-head">
+          <h2>应用更新</h2>
+          <span class="card-head-note" id="updateVersionLabel"></span>
+        </div>
+        <div class="setting-block">
+          <div class="setting-text">
+            <strong id="updateStatusTitle">待检查</strong>
+            <span id="updateStatusMsg">自动检测新版，Wi-Fi 下静默下载并校验签名，保留已有配对。</span>
+          </div>
+          <div class="update-progress" id="updateProgress" hidden aria-label="下载进度">
+            <div class="update-progress-bar" id="updateProgressBar"></div>
+          </div>
+          <div class="pair-actions">
+            <button class="btn btn-ghost btn-small" id="btnUpdateCheck" type="button">检查更新</button>
+            <button class="btn btn-primary btn-small" id="btnUpdateAction" type="button" hidden>立即安装</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>自动检查更新</strong>
+            <span>默认开。启动时自动检测新版本。</span>
+          </div>
+          <button class="switch" id="setAutoCheck" type="button" role="switch" aria-checked="true" aria-label="自动检查更新"><span class="switch-knob"></span></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>自动下载更新</strong>
+            <span>默认开。仅 Wi-Fi 下自动下载并校验签名与摘要。</span>
+          </div>
+          <button class="switch" id="setAutoDownload" type="button" role="switch" aria-checked="true" aria-label="自动下载更新"><span class="switch-knob"></span></button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-text">
+            <strong>自动安装更新</strong>
+            <span>默认关。下载校验后尝试静默安装；ColorOS 等系统仍可能弹出确认框。</span>
+          </div>
+          <button class="switch" id="setAutoInstall" type="button" role="switch" aria-checked="false" aria-label="自动安装更新"><span class="switch-knob"></span></button>
+        </div>
+      </section>
+
       <!-- 配对与连接（归属页面 4：设置） -->
       <section class="glass card" id="pairCard" data-page="settings" aria-label="配对">
         <div class="card-head"><h2>配对</h2></div>

@@ -1,4 +1,4 @@
-# X Island 3.1.1 user manual
+# X Island 3.2.0 user manual
 
 [Home](../../README.md) · [简体中文](zh.md) · [Client directory](../../README.md#client-directory) · [Implementation](components.md)
 
@@ -12,11 +12,11 @@ For a first task, follow the first two sections. If you already see tasks, jump 
 
 Use the official DMG on Apple Silicon with macOS 14 or later. See [platform scope](components.md#platforms) for separate clients and previews.
 
-1. Download `XIsland-3.1.1.dmg` from [this release](https://github.com/Meteorkid/XIsland/releases/tag/v3.1.1). Check the file before opening it.
+1. Download `XIsland-3.2.0.dmg` from [this release](https://github.com/Meteorkid/XIsland/releases/tag/v3.2.0). Check the file before opening it.
    ```bash
-   shasum -a 256 "$HOME/Downloads/XIsland-3.1.1.dmg"
+   shasum -a 256 "$HOME/Downloads/XIsland-3.2.0.dmg"
    ```
-2. Compare every character with the [published checksum](../releases/3.1.1.md#checksums). Stop on a mismatch. Drag **X Island.app** to Applications and open it there. Close the mounted image.
+2. Compare every character with the [published checksum](../releases/3.2.0.md#checksums). Stop on a mismatch. Drag **X Island.app** to Applications and open it there. Close the mounted image.
 3. Releases since 2.5.1 use the same dedicated self-signed certificate. Apple has not notarized this build. If macOS blocks a verified download you trust, go to **System Settings → Privacy & Security → Open Anyway** for this app. Check for multiple copies if permissions keep recurring.
 4. Use the menu bar icon to open Settings. Check the version in About. Initial activation requires a network connection. Previously activated devices use their existing authorization.
 

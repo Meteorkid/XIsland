@@ -73,6 +73,7 @@ public class MainActivity extends ComponentActivity {
     private FrameLayout root;
     private View splash;
     private NativeBridge bridge;
+    private AndroidUpdater updater;
     private ValueCallback<Uri[]> fileCallback;
     private boolean pendingSpeech = false;
     private String speechID;
@@ -169,6 +170,17 @@ public class MainActivity extends ComponentActivity {
         });
 
         bridge = new NativeBridge(this, web);
+        updater = new AndroidUpdater(this, new AndroidUpdater.Listener() {
+            @Override
+            public void onStateChanged(JSONObject state) {
+                if (pageReady) callJs("updateState", state);
+            }
+
+            @Override
+            public void onReadyNotification(String versionName) {
+                if (bridge != null) bridge.notifyUpdateReady(versionName);
+            }
+        });
         web.addJavascriptInterface(bridge, "XIslandNative");
 
         web.setWebChromeClient(new WebChromeClient() {
@@ -257,6 +269,10 @@ public class MainActivity extends ComponentActivity {
             JSONObject payload = pendingNotifyTap;
             pendingNotifyTap = null;
             callJs("notifyTap", payload);
+        }
+        if (updater != null) {
+            updater.emit();
+            updater.maybeAutoCheck();
         }
     }
 
@@ -443,6 +459,27 @@ public class MainActivity extends ComponentActivity {
         foreground = true;
         // 用户可能刚从系统设置开关通知/相机权限回来，刷新一次上报状态
         if (pageReady && bridge != null) bridge.refreshInfo();
+        if (updater != null) updater.onResume();
+    }
+
+    void emitUpdateState() {
+        if (updater != null) updater.emit();
+    }
+
+    void checkAppUpdates() {
+        if (updater != null) updater.checkForUpdates(false);
+    }
+
+    void downloadAppUpdate() {
+        if (updater != null) updater.downloadUpdate(false);
+    }
+
+    void installAppUpdate() {
+        if (updater != null) updater.installVerifiedUpdate(false);
+    }
+
+    void setAppUpdatePrefs(JSONObject args) {
+        if (updater != null) updater.setPrefs(args);
     }
 
     @Override

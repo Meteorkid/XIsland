@@ -1,4 +1,4 @@
-# X Island 3.1.1 使用手册
+# X Island 3.2.0 使用手册
 
 [中文首页](../../README_zh.md) · [English](en.md) · [按软件选接入方式](../compatibility/client-capabilities.md) · [实现与开发](components.md)
 
@@ -12,11 +12,11 @@
 
 **适用范围**　官方 DMG 面向 Apple Silicon Mac，系统要求 macOS 14 或更高版本。Windows 客户端、手机与手表项目有[各自的安装范围](components.md#platforms)。
 
-1. 从 [3.1.1 发布页](https://github.com/Meteorkid/XIsland/releases/tag/v3.1.1) 取得 `XIsland-3.1.1.dmg`。若文件在「下载」，可在终端执行以下命令。
+1. 从 [3.2.0 发布页](https://github.com/Meteorkid/XIsland/releases/tag/v3.2.0) 取得 `XIsland-3.2.0.dmg`。若文件在「下载」，可在终端执行以下命令。
    ```bash
-   shasum -a 256 "$HOME/Downloads/XIsland-3.1.1.dmg"
+   shasum -a 256 "$HOME/Downloads/XIsland-3.2.0.dmg"
    ```
-2. 与[本版校验值](../releases/3.1.1.md#checksums)逐字比较。不一致时停止安装，重新下载。核对后将应用拖入「应用程序」。请从该位置启动，避免从挂载的磁盘映像继续运行。
+2. 与[本版校验值](../releases/3.2.0.md#checksums)逐字比较。不一致时停止安装，重新下载。核对后将应用拖入「应用程序」。请从该位置启动，避免从挂载的磁盘映像继续运行。
 3. 从 2.5.1 起，发行包使用同一专用自签名证书，未经 Apple 公证。确认来源与摘要无误后，若系统仍拦截，在「系统设置 → 隐私与安全性」只对 X Island 选择「仍要打开」。同一台 Mac 保留不同签名的多个副本可能导致权限和路径混淆。
 4. 用菜单栏的 X Island 图标打开「设置 → 关于」核对版本。首次启用需联网。已有授权使用原设备记录。试用、有效期与设备管理见[软件授权](../software-licensing.md)。
 

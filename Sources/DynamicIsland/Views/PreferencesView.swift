@@ -1566,11 +1566,31 @@ struct PreferencesView: View {
                         .controlSize(.small)
                     }
                     dividerLine
+                    row(L10n.isChinese ? "自动下载更新" : "Download updates automatically",
+                        subtitle: L10n.isChinese ? "默认开。后台下载并完成签名与 SHA-256 校验。" : "On by default. Downloads and verifies updates in the background.") {
+                        Toggle("", isOn: Binding(
+                            get: { updateManager.autoDownloadUpdates },
+                            set: { updateManager.autoDownloadUpdates = $0 }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                    dividerLine
+                    row(L10n.isChinese ? "自动安装更新" : "Install updates automatically",
+                        subtitle: L10n.isChinese ? "默认关。仅在无待办任务、无编辑草稿且未连接手机时自动安装。" : "Off by default. Installs only when idle with no active tasks, drafts, or phone sessions.") {
+                        Toggle("", isOn: Binding(
+                            get: { updateManager.autoInstallUpdates },
+                            set: { updateManager.autoInstallUpdates = $0 }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
+                    dividerLine
                     row(L10n.aboutActions) {
                         HStack(spacing: 8) {
                             Button(updateManager.checkActionTitle) {
                                 Task { @MainActor in
-                                    await updateManager.checkForUpdates()
+                                    await updateManager.checkForUpdatesAndMaybePrepare()
                                 }
                             }
                             .controlSize(.small)
@@ -2322,6 +2342,10 @@ struct PreferencesView: View {
         switch updateManager.state {
         case .failed(let message):
             return message
+        case .readyToInstall:
+            return L10n.isChinese
+                ? "已下载并通过签名校验。点上方按钮即可重启安装（保留配置、历史与授权）。"
+                : "Downloaded and verified. Click above to restart and install while keeping settings, history, and license."
         case .installing:
             return L10n.isChinese ? "验证通过并保存历史后，X Island 会自动重启。" : "X Island will restart after verification and saving history."
         default:
@@ -2333,7 +2357,7 @@ struct PreferencesView: View {
         switch updateManager.state {
         case .failed:
             return .red
-        case .updateAvailable:
+        case .updateAvailable, .readyToInstall:
             return .orange
         case .installing:
             return .blue

@@ -1,4 +1,4 @@
-# X Island 3.1.1 组件与数据流 · Components and data flow
+# X Island 3.2.0 组件与数据流 · Components and data flow
 
 [中文操作手册](zh.md) · [English user manual](en.md) · [客户端矩阵](../compatibility/client-capabilities.md) · [Package.swift](../../Package.swift)
 

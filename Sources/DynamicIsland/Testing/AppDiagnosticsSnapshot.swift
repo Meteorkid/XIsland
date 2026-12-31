@@ -184,6 +184,7 @@ public struct AppDiagnosticsSnapshot: Codable, Equatable {
         case .checking: return "checking"
         case .upToDate: return "upToDate"
         case .updateAvailable: return "updateAvailable"
+        case .readyToInstall: return "readyToInstall"
         case .installing: return "installing"
         case .failed: return "failed"
         }
@@ -204,6 +205,9 @@ public struct AppDiagnosticsSnapshot: Codable, Equatable {
     @MainActor
     private static func updateVersion(from updateManager: UpdateManager) -> String? {
         if case .updateAvailable(let version) = updateManager.state {
+            return version
+        }
+        if case .readyToInstall(let version) = updateManager.state {
             return version
         }
         return updateManager.latestRelease?.normalizedVersion
