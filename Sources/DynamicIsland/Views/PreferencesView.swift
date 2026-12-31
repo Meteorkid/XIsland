@@ -1749,12 +1749,69 @@ struct PreferencesView: View {
                                 }
                             }
                             .controlSize(.small)
+                            Button(integrationCopy("浏览器预览", "Preview")) {
+                                companionHost.openPairingInBrowser()
+                            }
+                            .controlSize(.small)
                         }
                     }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+            }
+            if companionHost.availableInterfaces.count > 1 {
+                dividerLine
+                row(integrationCopy("连接地址", "Network interface"),
+                    subtitle: integrationCopy("已自动过滤虚拟网桥与代理 TUN，优先选择物理网卡。",
+                                              "Filters virtual bridges and proxy TUNs; prefers physical NICs.")) {
+                    Picker("", selection: Binding(
+                        get: { companionHost.selectedInterfaceName },
+                        set: { companionHost.selectInterface($0) }
+                    )) {
+                        ForEach(companionHost.availableInterfaces) { iface in
+                            Text(iface.label).tag(iface.name)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                }
+            }
+            if !companionHost.pairedDevices.isEmpty {
+                dividerLine
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(integrationCopy("已配对设备", "Paired devices"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(companionHost.pairedDevices) { device in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(device.displayName)
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("\(device.scopeSummary)\(device.fingerprintShort.isEmpty ? "" : " · \(device.fingerprintShort.prefix(8))")")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            StatusPill(
+                                title: device.isActive
+                                    ? integrationCopy("已连接", "Active")
+                                    : integrationCopy(device.status == "revoked" ? "已撤销" : "已过期",
+                                                      device.status == "revoked" ? "Revoked" : "Expired"),
+                                color: device.isActive ? .green : .secondary
+                            )
+                            if device.isActive {
+                                Button(integrationCopy("撤销", "Revoke")) {
+                                    companionHost.revokeDevice(pairingId: device.id)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
             dividerLine
             row(integrationCopy("允许手机审批", "Allow phone approvals"),
@@ -1824,6 +1881,13 @@ struct PreferencesView: View {
         case .starting:
             return StatusPill(title: integrationCopy("启动中", "Starting"), color: .blue)
         case .ready:
+            let connected = companionHost.connectedDeviceCount
+            if connected > 0 {
+                return StatusPill(title: integrationCopy("已连接 \(connected) 台", "\(connected) Connected"), color: .green)
+            }
+            if companionHost.currentPairingStatus == "redeemed" {
+                return StatusPill(title: integrationCopy("已扫码", "Redeemed"), color: .green)
+            }
             return StatusPill(title: integrationCopy("等待扫码", "Ready"), color: .green)
         case .failed:
             return StatusPill(title: integrationCopy("失败", "Error"), color: .red)
@@ -1831,6 +1895,10 @@ struct PreferencesView: View {
     }
 
     private var companionExpiryLabel: String {
+        if companionHost.currentPairingStatus == "redeemed" {
+            return integrationCopy("当前配对码已被使用；如需再连接新手机请刷新二维码。",
+                                   "Pairing code used — refresh QR to pair another phone.")
+        }
         let secs = companionHost.remainingSeconds
         if secs <= 0 { return integrationCopy("二维码已过期，请点击刷新", "QR code expired — refresh") }
         let mins = secs / 60

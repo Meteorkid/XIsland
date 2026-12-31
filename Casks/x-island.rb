@@ -1,8 +1,8 @@
 # 注意：版本号应与 VERSION 文件保持一致
 # 更新步骤：1. 修改 VERSION 文件 2. 更新此文件的 version 和 sha256
 cask "x-island" do
-  version "3.1.0"
-  sha256 "6769bbdd606c4eac7f5e130cd5ea0ac6dac8121364b3a287262177cb84691077"
+  version "3.1.1"
+  sha256 "6ddf9093240de8cebd609783ee68adae6329c405cdfc98efa8cf77874de1f3e6"
 
   url "https://github.com/Meteorkid/XIsland/releases/download/v#{version}/XIsland-#{version}.dmg"
   name "X Island"

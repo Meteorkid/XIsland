@@ -1,5 +1,22 @@
 # Changelog
 
+## v3.1.1 (2026-12-31)
+
+### 扫码配对可靠性与设备管理
+
+- 重构 `CompanionPairingBuilder.rankAndFilterInterfaces`，过滤虚拟网桥与代理 Fake-IP（`198.18.0.0/15`），按 `en0` > `en1` > 其他物理 `en*` > Tailscale（`100.64.0.0/10`）排序，并在设置卡片新增多网卡选择器。
+- 扩充 Node.js 探测范围，兼容 `volta`、`mise`、`asdf`、`nodenv`、`fnm` 与 `nvm`（语义版本倒序）。
+- 接入信令既有 `/v1/pairings/:id`、`/v1/devices` 与 `/v1/devices/:id/revoke`：实时显示「已扫码 / 已连接 N 台」、设备列表与权限标签、一键撤销及浏览器预览按钮。
+- 为信令与 `XIslandMacHost` 子进程加入双代次 `terminationHandler` 崩溃守护；消除 `CompanionApprovalAdapterTests.swift` 的 Swift 6 `NSLock` 告警并新增 4 组确定性单测。
+
+### 手机端重连、撤销提示与预览优化
+
+- 新增 `#btnReconnectHero`（「立即重连」），退避等待或可恢复断线时允许跳过倒计时直连；`4002`/`4003`/`4004` 过期或被撤销时清凭证并提升「重新扫码」为主按钮。
+- 修复主动点击「断开」未设置 `manualClose` 导致切回前台误重连的问题；新增 `offline` / `online` 网络监听。
+- 优化 `状态模式` 无首帧提示文案，引导核对 Mac「屏幕录制」权限；`sw.js` 缓存升至 `xisland-pwa-v12`。
+
+详见 [3.1.1 更新说明与校验值](docs/releases/3.1.1.md)。
+
 ## v3.1.0 (2026-12-31)
 
 ### 桌面端内建扫码配对

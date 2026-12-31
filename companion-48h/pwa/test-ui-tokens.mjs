@@ -92,7 +92,8 @@ assert.ok(hc['--glass-regular'].includes('.96'), 'contrast 须近实色');
 assert.ok(Glass.tokens(0, { dark: true, reducedTransparency: true })['--glass-thick'] === '#1b2947');
 // 首屏 boot + 持久化 + 跨标签同步接线
 assert.ok(html.indexOf('glass.js') < html.indexOf('tokens.css'), 'glass.js 须在样式表前首屏应用');
-assert.ok(sw.includes("'./glass.js'") && sw.includes("'./shell-bridge.mjs'") && sw.includes("const VERSION = 'xisland-pwa-v11'"), 'SW 须含 glass.js 并升版');
+const swVersion = Number(sw.match(/const VERSION = 'xisland-pwa-v(\d+)'/)?.[1] || 0);
+assert.ok(sw.includes("'./glass.js'") && sw.includes("'./shell-bridge.mjs'") && swVersion >= 12, 'SW 须含 glass.js 并升版至 v12+');
 assert.ok(app.includes("addEventListener('storage'") && app.includes('Glass.save'), '须持久化+跨标签同步');
 assert.ok(html.includes('step="any"') && html.includes('aria-valuetext'), '滑杆连续+aria 读数');
 assert.ok(styles.includes('.glass-slider') && styles.includes('var(--env-opacity'), '滑杆/环境层样式须在');
