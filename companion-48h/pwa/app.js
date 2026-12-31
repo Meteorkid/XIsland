@@ -576,6 +576,23 @@ function normalizePairing(j) {
   if (Array.isArray(j.iceServers)) out.iceServers = j.iceServers;
   return out;
 }
+function hasSavedPairing() {
+  return Boolean(S.directToken || ((S.pairingId || S.room) && (S.guestToken || S.token)));
+}
+
+function syncStageActions({ canReconnect = false, scanLabel = '扫码配对' } = {}) {
+  const reconnectBtn = $('btnReconnectHero');
+  const scanBtn = $('btnScanHero');
+  const demoBtn = $('btnDemo');
+  if (reconnectBtn) reconnectBtn.hidden = !canReconnect;
+  if (scanBtn) {
+    scanBtn.textContent = scanLabel;
+    scanBtn.classList.toggle('btn-primary', !canReconnect);
+    scanBtn.classList.toggle('btn-ghost', canReconnect);
+  }
+  if (demoBtn) demoBtn.hidden = canReconnect;
+}
+
 function clearPairing() {
   Object.assign(S, { room: '', token: '', directToken: '', pendingFocus: null, pairingId: '', server: '', redeemPath: '', guestToken: '',
     wsPath: '', guestScopes: null, deviceFingerprint: '', hostFingerprint: '', signingAlg: '',
@@ -1451,21 +1468,39 @@ async function connect(retrying = false) {
       clearPairing();
       els.inRoom.value = els.inToken.value = '';
       els.inRemember.checked = false;
+      S.manualClose = true;
       failConnect(ev.code === 4002 ? '会话已过期，在 Mac 上重新生成配对码再扫'
         : ev.code === 4004 ? '这台设备的配对已被撤销，在 Mac 上重新生成配对码再扫'
-          : '这次配对已被取消，重新扫码');
+          : '这次配对已被取消，重新扫码', { scanLabel: '重新扫码' });
+      return;
+    }
+    if (navigator.onLine === false && hasSavedPairing()) {
+      closePeer();
+      S.mode = 'error';
+      clearTimeout(S.timers.reconnect);
+      els.stageEmpty.hidden = false;
+      els.stageTitle.textContent = '网络已断开';
+      els.stageHint.textContent = '恢复 Wi-Fi 或网络后会自动重连 Mac，也可点下方立即重试。';
+      syncStageActions({ canReconnect: true, scanLabel: '重新扫码' });
+      $('stageActions').hidden = false;
+      setPill('error', '等待网络');
+      setStep('signal', 'is-failed');
+      renderShellDiag();
+      toast('当前网络已断开，恢复后自动重连', 3500);
       return;
     }
     if ((wasOpen || retrying) && S.wsRetries < MAX_WS_RETRIES) {
       closePeer();
       S.mode = 'connecting';
       els.stageTitle.textContent = '连接已中断';
-      els.stageHint.textContent = '正在重新连接 Mac，请稍候。';
-      markPendingForReview();
-      updateSendHint();
       S.wsRetries += 1;
       const wait = reconnectBackoffMs(S.wsRetries);
       const sec = Math.round(wait / 1000);
+      els.stageHint.textContent = `正在自动重连 Mac（第 ${S.wsRetries}/${MAX_WS_RETRIES} 次，${sec} 秒后重试）。`;
+      syncStageActions({ canReconnect: true, scanLabel: '重新扫码' });
+      $('stageActions').hidden = false;
+      markPendingForReview();
+      updateSendHint();
       setPill('connecting', `重连中（${S.wsRetries}/${MAX_WS_RETRIES}，${sec}s后）`);
       if (shell?.available) shell.log('warn', 'reconnect', `attempt ${S.wsRetries}/${MAX_WS_RETRIES} in ${sec}s`);
       toast(`信令断开，${sec} 秒后第 ${S.wsRetries} 次重连`);
@@ -1473,20 +1508,23 @@ async function connect(retrying = false) {
       clearTimeout(S.timers.reconnect);
       S.timers.reconnect = setTimeout(() => { if (!signal.aborted) connect(true); }, wait);
     } else if (S.mode !== 'idle') {
-      failConnect('信令连接已断开');
+      failConnect('信令连接已断开，请确认 Mac 仍在同一局域网并保持 X Island 配对服务开启');
       renderShellDiag();
     }
   };
 }
-function failConnect(text) {
+function failConnect(text, { scanLabel } = {}) {
   disconnect();
   S.mode = 'error';
+  const canReconnect = hasSavedPairing();
+  syncStageActions({ canReconnect, scanLabel: scanLabel || (canReconnect ? '重新扫码' : '扫码配对') });
+  $('stageActions').hidden = false;
   shellSession('error');
-  setPill('error', '连接失败');
+  setPill('error', canReconnect ? '连接中断' : '连接失败');
   setStep('signal', 'is-failed');
-  els.stageTitle.textContent = '连接已结束';
+  els.stageTitle.textContent = canReconnect ? '暂时无法连接 Mac' : '连接已结束';
   els.stageHint.textContent = text;
-  setProgressDetail('检查配对信息后重试。');
+  setProgressDetail(canReconnect ? '可直接点「立即重连」，或重新扫码。' : '检查配对信息或重新扫码后再试。');
   els.stageEmpty.hidden = false;
   renderShellDiag();
   toast(text, 4500);
@@ -1565,16 +1603,20 @@ function disconnect(notify = true) {
   S.wsOpen = false; S.joined = false; S.peerPresent = false;
   if (notify) {
     S.mode = 'idle';
+    const canReconnect = hasSavedPairing();
     shellSession('idle');
-    setPill('idle', S.guestToken ? '已断开' : '未配对');
+    setPill('idle', canReconnect ? '已断开' : '未配对');
     resetProgress();
     clearRemoteView();
     els.btnDisconnect.hidden = true;
+    syncStageActions({ canReconnect, scanLabel: canReconnect ? '重新扫码' : '扫码配对' });
     $('stageActions').hidden = false;
     els.stageEmpty.hidden = false;
     renderShellDiag();
-    els.stageTitle.textContent = '连接你的 Mac';
-    els.stageHint.textContent = '扫描配对码，查看任务进度。可用操作取决于 Mac 授予的权限。';
+    els.stageTitle.textContent = canReconnect ? '已断开连接' : '连接你的 Mac';
+    els.stageHint.textContent = canReconnect
+      ? '配对信息仍保留，点击「立即重连」可恢复会话。'
+      : '扫描配对码，实时查看画面与任务进度。可用操作取决于 Mac 授予的权限。';
     updateSendHint();
   }
 }
@@ -1815,7 +1857,7 @@ function enterDegraded(reason) {
   if (!S.lastFrameAt) {
     els.stageEmpty.hidden = false;
     els.stageTitle.textContent = '状态模式';
-    els.stageHint.textContent = '暂时没有画面，仍可查看已授权的任务和请求。';
+    els.stageHint.textContent = '暂时没有画面，请确认 Mac 已在系统设置开启「屏幕录制」，或点下方「重试画面」。';
   } else {
     els.stageEmpty.hidden = true;
     showFrameMode(true);
@@ -3270,6 +3312,14 @@ els.btnRefreshWindows.addEventListener('click', () => {
   requestWindows(true);
 });
 els.windowSearch.addEventListener('input', renderWindows);
+$('btnReconnectHero').addEventListener('click', () => {
+  if (!hasSavedPairing()) { startScan(); return; }
+  S.wsRetries = 0;
+  S.manualClose = false;
+  clearTimeout(S.timers.reconnect);
+  toast('正在立即重连 Mac…', 2000);
+  connect(true);
+});
 $('btnScanHero').addEventListener('click', startScan);
 $('btnScanStop').addEventListener('click', stopScan);
 $('btnDemo').addEventListener('click', startDemo);
@@ -3294,6 +3344,7 @@ $('btnPaste').addEventListener('click', async () => {
 els.pairForm.addEventListener('submit', (ev) => { ev.preventDefault(); connect(); });
 $('btnForget').addEventListener('click', () => {
   clearPairing();
+  S.manualClose = false;
   disconnect();
   els.inRoom.value = els.inSignal.value = '';
   try {
@@ -3308,7 +3359,11 @@ $('btnForget').addEventListener('click', () => {
   els.inToken.value = '';
   toast('已清除这台手机上存的配对');
 });
-els.btnDisconnect.addEventListener('click', () => { disconnect(true); toast('已断开'); });
+els.btnDisconnect.addEventListener('click', () => {
+  S.manualClose = true;
+  disconnect(true);
+  toast('已断开');
+});
 $('btnRetryMedia').addEventListener('click', async () => {
   if (!hasGuestScope(S.guestScopes, 'view')) {
     toast('这次配对没有「查看」权限，没有画面可重试', 4000);
@@ -3360,6 +3415,32 @@ document.addEventListener('visibilitychange', () => {
     S.wsRetries = 0;
     if (shell?.available) shell.log('info', 'reconnect', 'visibilitychange');
     toast('回到前台，正在重连 Mac…', 2600);
+    connect(true);
+  }
+});
+
+window.addEventListener('offline', () => {
+  if (!hasSavedPairing() || S.manualClose) return;
+  clearTimeout(S.timers.reconnect);
+  setPill('error', '等待网络');
+  if (S.mode !== 'live' && S.mode !== 'degraded') {
+    els.stageEmpty.hidden = false;
+    els.stageTitle.textContent = '网络已断开';
+    els.stageHint.textContent = '恢复 Wi-Fi 或网络后会自动重连 Mac，也可点下方立即重试。';
+    syncStageActions({ canReconnect: true, scanLabel: '重新扫码' });
+    $('stageActions').hidden = false;
+  }
+  toast('网络已断开，恢复后自动重连', 3200);
+});
+
+window.addEventListener('online', () => {
+  const hasPairing = hasSavedPairing();
+  if (S.ws?.readyState === WebSocket.CONNECTING || (S.mode === 'connecting' && !S.ws)) return;
+  if (shouldReconnectOnVisible({ mode: S.mode, hasPairing, wsOpen: S.wsOpen, manualClose: S.manualClose })) {
+    S.wsRetries = 0;
+    clearTimeout(S.timers.reconnect);
+    if (shell?.available) shell.log('info', 'reconnect', 'online');
+    toast('网络已恢复，正在重连 Mac…', 2400);
     connect(true);
   }
 });

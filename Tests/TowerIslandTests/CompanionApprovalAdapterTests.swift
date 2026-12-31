@@ -18,9 +18,7 @@ final class CompanionApprovalAdapterTests: XCTestCase {
 
         func handle(_ method: String, _ path: String,
                     _ body: [String: Any]?) async -> [String: Any]? {
-            lock.lock()
-            calls.append((method, path, body))
-            lock.unlock()
+            recordCall(method, path, body)
             if method == "POST", path == "/api/approval-request" {
                 return postSucceeds ? ["ok": true, "status": "pending"] : nil
             }
@@ -29,11 +27,7 @@ final class CompanionApprovalAdapterTests: XCTestCase {
             }
             if method == "GET", path.hasPrefix("/api/approval-requests/") {
                 let id = String(path.dropFirst("/api/approval-requests/".count))
-                lock.lock()
-                var queue = receipts[id] ?? [("pending", nil, nil)]
-                let next = queue.count > 1 ? queue.removeFirst() : queue[0]
-                receipts[id] = queue
-                lock.unlock()
+                let next = dequeueReceipt(for: id)
                 var inner: [String: Any] = ["id": id, "status": next.0]
                 if let decision = next.1 { inner["decision"] = decision }
                 if let text = next.2 { inner["decisionText"] = text }
@@ -42,9 +36,25 @@ final class CompanionApprovalAdapterTests: XCTestCase {
             return nil
         }
 
+        private func recordCall(_ method: String, _ path: String, _ body: [String: Any]?) {
+            lock.withLock {
+                calls.append((method, path, body))
+            }
+        }
+
+        private func dequeueReceipt(for id: String) -> (String, String?, String?) {
+            lock.withLock {
+                var queue = receipts[id] ?? [("pending", nil, nil)]
+                let next = queue.count > 1 ? queue.removeFirst() : queue[0]
+                receipts[id] = queue
+                return next
+            }
+        }
+
         var posts: [(String, [String: Any]?)] {
-            lock.lock(); defer { lock.unlock() }
-            return calls.filter { $0.method == "POST" }.map { ($0.path, $0.body) }
+            lock.withLock {
+                calls.filter { $0.method == "POST" }.map { ($0.path, $0.body) }
+            }
         }
     }
 

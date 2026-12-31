@@ -9,14 +9,69 @@ import Foundation
 import Observation
 import Security
 
+/// 可用于手机扫码配对的本机网络接口候选。
+struct CompanionNetworkInterface: Identifiable, Equatable, Sendable {
+    let name: String
+    let ip: String
+    let kind: Kind
+
+    enum Kind: Int, Equatable, Sendable {
+        case primaryEthernet = 0   // en0 / en1
+        case secondaryEthernet = 1 // 其他物理网卡（如 USB 网卡 en7）
+        case tailscale = 2         // utun 100.64.0.0/10
+        case other = 3
+    }
+
+    var id: String { "\(name):\(ip)" }
+
+    var label: String {
+        switch kind {
+        case .primaryEthernet: return "\(name) · 局域网 (\(ip))"
+        case .secondaryEthernet: return "\(name) · 以太网 (\(ip))"
+        case .tailscale: return "\(name) · Tailscale (\(ip))"
+        case .other: return "\(name) (\(ip))"
+        }
+    }
+}
+
+/// 已配对设备脱敏视图（来自 signaling `/v1/devices`，不包含令牌或公钥）。
+struct CompanionPairedDevice: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let fingerprintShort: String
+    let guestScopes: [String]
+    let status: String
+    let isCurrent: Bool
+    let lastSeenAt: String?
+
+    var isActive: Bool {
+        status == "redeemed" || status == "active"
+    }
+
+    var displayName: String {
+        name.isEmpty ? "手机设备" : name
+    }
+
+    var scopeSummary: String {
+        let map = ["view": "查看", "approve": "审批", "inject": "输入"]
+        let labels = guestScopes.compactMap { map[$0] }
+        return labels.isEmpty ? "查看" : labels.joined(separator: " / ")
+    }
+}
+
 /// 桌面端扫码配对纯逻辑工具（可单测、无副作用、零第三方依赖）。
 enum CompanionPairingBuilder {
     static let rootOverrideDefaultsKey = "companionSourceRootPath"
     static let allowApproveDefaultsKey = "companionHostAllowApprove"
     static let allowInputDefaultsKey = "companionHostAllowInput"
+    static let selectedInterfaceDefaultsKey = "companionSelectedInterfaceName"
     static let defaultHostPort: UInt16 = 48765
     static let defaultSignalingPort: UInt16 = 48720
     static let pairingTTLMs = 900_000 // 15 分钟
+
+    private static let ignoredInterfacePrefixes = [
+        "lo", "bridge", "vmnet", "awdl", "llw", "anpi", "gif", "stf", "p2p", "ipsec", "ap",
+    ]
 
     static func guestScopes(allowApprove: Bool, allowInput: Bool) -> [String] {
         var scopes = ["view"]
@@ -60,15 +115,60 @@ enum CompanionPairingBuilder {
         return NSImage(cgImage: cgImage, size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
     }
 
-    /// 读取本机局域网 IPv4（优先 en0 / en1，过滤回环与 169.254 链路本地地址）。
-    static func detectLANIPv4() -> String? {
+    /// RFC 2544 / 代理 TUN Fake-IP 保留段（198.18.0.0/15），绝不能用于局域网扫码。
+    static func isFakeIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 198 && (parts[1] == 18 || parts[1] == 19)
+    }
+
+    /// Tailscale / CGNAT 地址段（100.64.0.0/10）。
+    static func isTailscaleIPv4(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return false }
+        return parts[0] == 100 && (64...127).contains(parts[1])
+    }
+
+    /// 过滤回环、链路本地、Fake-IP 与常见虚拟网桥，并按连接可靠性排序。
+    static func rankAndFilterInterfaces(_ raw: [(name: String, ip: String)]) -> [CompanionNetworkInterface] {
+        var result: [CompanionNetworkInterface] = []
+        var seen = Set<String>()
+        for entry in raw {
+            let name = entry.name
+            let ip = entry.ip
+            guard !name.isEmpty, !ip.isEmpty else { continue }
+            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), !isFakeIPv4(ip) else { continue }
+            if ignoredInterfacePrefixes.contains(where: { name.hasPrefix($0) }) { continue }
+            if name.hasPrefix("utun") && !isTailscaleIPv4(ip) { continue }
+
+            let kind: CompanionNetworkInterface.Kind
+            if name == "en0" || name == "en1" {
+                kind = .primaryEthernet
+            } else if name.hasPrefix("en") {
+                kind = .secondaryEthernet
+            } else if name.hasPrefix("utun") && isTailscaleIPv4(ip) {
+                kind = .tailscale
+            } else {
+                kind = .other
+            }
+
+            let key = "\(name):\(ip)"
+            guard seen.insert(key).inserted else { continue }
+            result.append(CompanionNetworkInterface(name: name, ip: ip, kind: kind))
+        }
+        return result.sorted { lhs, rhs in
+            if lhs.kind.rawValue != rhs.kind.rawValue { return lhs.kind.rawValue < rhs.kind.rawValue }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    /// 枚举当前 Mac 上可用于扫码配对的全部活跃 IPv4 接口。
+    static func detectLANInterfaces() -> [CompanionNetworkInterface] {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
         defer { freeifaddrs(ifaddr) }
 
-        var preferred: [String: String] = [:]
-        var fallback: String?
-
+        var raw: [(name: String, ip: String)] = []
         var ptr: UnsafeMutablePointer<ifaddrs>? = first
         while let current = ptr {
             let iface = current.pointee
@@ -81,15 +181,14 @@ enum CompanionPairingBuilder {
             guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else {
                 continue
             }
-            let ip = String(cString: buffer)
-            guard !ip.hasPrefix("127."), !ip.hasPrefix("169.254."), !ip.isEmpty else { continue }
-            if name == "en0" || name == "en1" {
-                preferred[name] = ip
-            } else if fallback == nil {
-                fallback = ip
-            }
+            raw.append((name: name, ip: String(cString: buffer)))
         }
-        return preferred["en0"] ?? preferred["en1"] ?? fallback
+        return rankAndFilterInterfaces(raw)
+    }
+
+    /// 读取优先级最高的局域网 IPv4（en0 > en1 > 其他物理 en* > Tailscale）。
+    static func detectLANIPv4() -> String? {
+        detectLANInterfaces().first?.ip
     }
 
     /// 优先尝试默认端口；被占用时回退系统分配的空闲端口。
@@ -130,14 +229,55 @@ enum CompanionPairingBuilder {
         return UInt16(bigEndian: out.sin_port)
     }
 
-    static func resolveNodeExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+    /// 比较形如 `v22.18.0` / `20.11.1` 的语义版本号，供 nvm 多版本倒序选择。
+    static func compareSemver(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let parse: (String) -> [Int] = { raw in
+            raw.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                .split(separator: ".")
+                .compactMap { Int($0) }
+        }
+        let a = parse(lhs)
+        let b = parse(rhs)
+        let count = max(a.count, b.count)
+        for idx in 0..<count {
+            let av = idx < a.count ? a[idx] : 0
+            let bv = idx < b.count ? b[idx] : 0
+            if av != bv { return av < bv ? .orderedAscending : .orderedDescending }
+        }
+        return .orderedSame
+    }
+
+    /// 探测 Node.js 可执行文件，覆盖 Homebrew、系统路径、PATH 及 nvm/fnm/volta/mise/asdf/nodenv。
+    static func resolveNodeExecutable(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        systemCandidates: [String] = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+    ) -> URL? {
         let fm = FileManager.default
-        var candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        let home = homeDirectory.path
+        var candidates = systemCandidates
         if let path = environment["PATH"] {
             for dir in path.split(separator: ":") {
                 candidates.append(String(dir) + "/node")
             }
         }
+        candidates.append(contentsOf: [
+            "\(home)/.volta/bin/node",
+            "\(home)/.local/share/mise/shims/node",
+            "\(home)/.asdf/shims/node",
+            "\(home)/.nodenv/shims/node",
+            "\(home)/.fnm/aliases/default/bin/node",
+            "\(home)/Library/Application Support/fnm/aliases/default/bin/node",
+        ])
+
+        let nvmVersionsURL = homeDirectory.appendingPathComponent(".nvm/versions/node")
+        if let entries = try? fm.contentsOfDirectory(atPath: nvmVersionsURL.path) {
+            let sorted = entries.sorted { compareSemver($0, $1) == .orderedDescending }
+            for version in sorted {
+                candidates.append(nvmVersionsURL.appendingPathComponent("\(version)/bin/node").path)
+            }
+        }
+
         var seen = Set<String>()
         for path in candidates where seen.insert(path).inserted {
             if fm.isExecutableFile(atPath: path) { return URL(fileURLWithPath: path) }
@@ -187,6 +327,39 @@ enum CompanionPairingBuilder {
         return candidates.first { fm.isExecutableFile(atPath: $0.path) }
     }
 
+    /// 脱敏解析 `/v1/devices` 响应，仅保留展示与撤销所需的非敏感字段。
+    static func parsePairedDevices(data: Data) -> [CompanionPairedDevice]? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = json["devices"] as? [[String: Any]] else {
+            return nil
+        }
+        return list.compactMap { item in
+            guard let id = item["pairingId"] as? String, !id.isEmpty,
+                  let status = item["status"] as? String else {
+                return nil
+            }
+            let scopes = (item["guestScopes"] as? [String]) ?? ["view"]
+            return CompanionPairedDevice(
+                id: id,
+                name: (item["name"] as? String) ?? "",
+                fingerprintShort: (item["fingerprintShort"] as? String) ?? "",
+                guestScopes: scopes,
+                status: status,
+                isCurrent: (item["isCurrent"] as? Bool) ?? false,
+                lastSeenAt: item["lastSeenAt"] as? String
+            )
+        }
+    }
+
+    /// 解析 `/v1/pairings/:id` 当前配对状态。
+    static func parsePairingStatus(data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let status = json["status"] as? String, !status.isEmpty else {
+            return nil
+        }
+        return status
+    }
+
     static func randomHex(bytes count: Int = 24) -> String? {
         var bytes = [UInt8](repeating: 0, count: count)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return nil }
@@ -199,6 +372,7 @@ enum CompanionPairingBuilder {
 /// 设计约束：
 /// - **默认关闭**，不随应用启动监听任何端口；仅用户在设置页明确点击开启时启动。
 /// - 令牌与配对链接仅驻留内存，不落盘、不打印日志。
+/// - 通过双代次计数守护信令与主机子进程；意外退出时自动回收并提示重试。
 /// - 退出应用或停止服务时主动回收子进程并清理 CompanionApprovalAdapter 内存配置。
 @MainActor
 @Observable
@@ -224,6 +398,14 @@ final class CompanionHostManager {
     private(set) var accessibilityGranted = false
     private(set) var needsRootSelection = false
     private(set) var remainingSeconds = 0
+    private(set) var availableInterfaces: [CompanionNetworkInterface] = []
+    private(set) var selectedInterfaceName: String = ""
+    private(set) var pairedDevices: [CompanionPairedDevice] = []
+    private(set) var currentPairingStatus: String = "pending"
+
+    var connectedDeviceCount: Int {
+        pairedDevices.filter(\.isActive).count
+    }
 
     var allowApprove: Bool {
         didSet {
@@ -242,19 +424,45 @@ final class CompanionHostManager {
     private var hostProcess: Process?
     private var hostPublicKeyBase64: String?
     private var hostAPIToken: String?
+    private var currentPairingId: String?
+    private var currentHostToken: String?
     private var currentCompanionRoot: URL?
     private var countdownTimer: Timer?
+    private var statusPollTimer: Timer?
     private var startupTask: Task<Void, Never>?
+    private var signalingGeneration: UInt64 = 0
+    private var hostGeneration: UInt64 = 0
 
     private init() {
         let defaults = AppPreferences.defaults
         defaults.register(defaults: [
             CompanionPairingBuilder.allowApproveDefaultsKey: false,
             CompanionPairingBuilder.allowInputDefaultsKey: false,
+            CompanionPairingBuilder.selectedInterfaceDefaultsKey: "",
         ])
         self.allowApprove = defaults.bool(forKey: CompanionPairingBuilder.allowApproveDefaultsKey)
         self.allowInput = defaults.bool(forKey: CompanionPairingBuilder.allowInputDefaultsKey)
+        self.selectedInterfaceName = defaults.string(forKey: CompanionPairingBuilder.selectedInterfaceDefaultsKey) ?? ""
+        refreshInterfaces()
         refreshPermissions()
+    }
+
+    func refreshInterfaces() {
+        let found = CompanionPairingBuilder.detectLANInterfaces()
+        availableInterfaces = found
+        if !selectedInterfaceName.isEmpty, found.contains(where: { $0.name == selectedInterfaceName }) {
+            return
+        }
+        selectedInterfaceName = found.first?.name ?? ""
+    }
+
+    func selectInterface(_ name: String) {
+        guard name != selectedInterfaceName else { return }
+        selectedInterfaceName = name
+        AppPreferences.defaults.set(name, forKey: CompanionPairingBuilder.selectedInterfaceDefaultsKey)
+        if state == .ready {
+            start()
+        }
     }
 
     func refreshPermissions() {
@@ -284,6 +492,7 @@ final class CompanionHostManager {
         startupTask?.cancel()
         stopProcessesAndClearPairing()
         refreshPermissions()
+        refreshInterfaces()
         needsRootSelection = false
         state = .starting("正在检查环境…")
 
@@ -304,6 +513,7 @@ final class CompanionHostManager {
             return
         }
         startupTask?.cancel()
+        hostGeneration &+= 1
         terminateProcess(&hostProcess)
         clearPairingPayload()
         state = .starting("正在生成新配对码…")
@@ -333,6 +543,46 @@ final class CompanionHostManager {
         return board.setString(link, forType: .string)
     }
 
+    @discardableResult
+    func openPairingInBrowser() -> Bool {
+        guard let link = pairingURLString, let url = URL(string: link) else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+
+    func revokeDevice(pairingId: String) {
+        guard let sigPort = signalingPort,
+              let hostToken = currentHostToken,
+              !pairingId.isEmpty else {
+            return
+        }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        guard let encodedID = pairingId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let endpoint = URL(string: "http://127.0.0.1:\(sigPort)/v1/devices/\(encodedID)/revoke") else {
+            return
+        }
+        let gen = signalingGeneration
+        Task { @MainActor [weak self] in
+            var req = URLRequest(url: endpoint)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 4
+            req.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+            _ = try? await URLSession.shared.data(for: req)
+            guard let self, self.signalingGeneration == gen else { return }
+            await self.fetchRuntimeStatus(expectedGen: gen)
+        }
+    }
+
+    private func handleChildTerminated(kind: String, status: Int32, isSignaling: Bool, generation: UInt64) {
+        let currentGen = isSignaling ? signalingGeneration : hostGeneration
+        guard generation == currentGen else { return }
+        if state == .stopped { return }
+        startupTask?.cancel()
+        startupTask = nil
+        stopProcessesAndClearPairing()
+        state = .failed("\(kind)已意外退出（代码 \(status)），请重试。")
+    }
+
     private func performStart() async {
         let overridePath = AppPreferences.defaults.string(forKey: CompanionPairingBuilder.rootOverrideDefaultsKey)
         guard let root = CompanionPairingBuilder.locateCompanionRoot(overridePath: overridePath) else {
@@ -345,13 +595,16 @@ final class CompanionHostManager {
             return
         }
         guard let nodeURL = CompanionPairingBuilder.resolveNodeExecutable() else {
-            state = .failed("未找到 Node.js，请先安装 Node 18+。")
+            state = .failed("未找到 Node.js，请安装 Node 18+（已检测 Homebrew、系统 PATH、nvm、fnm、volta 与 mise）。")
             return
         }
-        guard let ip = CompanionPairingBuilder.detectLANIPv4() else {
-            state = .failed("未检测到局域网 IP，请确认 Mac 已连接 Wi-Fi。")
+        guard let chosen = availableInterfaces.first(where: { $0.name == selectedInterfaceName }) ?? availableInterfaces.first else {
+            state = .failed("未检测到可用局域网 IP，请确认 Mac 已连接 Wi-Fi 或以太网。")
             return
         }
+        let ip = chosen.ip
+        selectedInterfaceName = chosen.name
+
         guard let sigPort = CompanionPairingBuilder.availablePort(preferred: CompanionPairingBuilder.defaultSignalingPort),
               let hPort = CompanionPairingBuilder.availablePort(preferred: CompanionPairingBuilder.defaultHostPort),
               hPort != sigPort else {
@@ -368,6 +621,8 @@ final class CompanionHostManager {
         let pubKeyB64 = (spkiPrefix + signingKey.publicKey.rawRepresentation).base64EncodedString()
 
         state = .starting("正在启动局域网信令…")
+        signalingGeneration &+= 1
+        let sigGen = signalingGeneration
         let sigProcess = Process()
         sigProcess.executableURL = nodeURL
         sigProcess.currentDirectoryURL = root.appendingPathComponent("signaling")
@@ -380,6 +635,12 @@ final class CompanionHostManager {
         sigProcess.environment = sigEnv
         sigProcess.standardOutput = FileHandle.nullDevice
         sigProcess.standardError = FileHandle.nullDevice
+        sigProcess.terminationHandler = { [weak self] proc in
+            let code = proc.terminationStatus
+            Task { @MainActor [weak self] in
+                self?.handleChildTerminated(kind: "信令服务", status: code, isSignaling: true, generation: sigGen)
+            }
+        }
         do {
             try sigProcess.run()
         } catch {
@@ -441,6 +702,8 @@ final class CompanionHostManager {
         guard !Task.isCancelled else { return }
 
         state = .starting("正在启动画面与审批主机…")
+        hostGeneration &+= 1
+        let curHostGen = hostGeneration
         let hostProc = Process()
         hostProc.executableURL = hostBin
         let macHostDir = companionRoot.appendingPathComponent("mac-host")
@@ -460,6 +723,12 @@ final class CompanionHostManager {
         hostProc.environment = hostEnv
         hostProc.standardOutput = FileHandle.nullDevice
         hostProc.standardError = FileHandle.nullDevice
+        hostProc.terminationHandler = { [weak self] proc in
+            let code = proc.terminationStatus
+            Task { @MainActor [weak self] in
+                self?.handleChildTerminated(kind: "画面主机", status: code, isSignaling: false, generation: curHostGen)
+            }
+        }
         do {
             try hostProc.run()
         } catch {
@@ -494,11 +763,15 @@ final class CompanionHostManager {
         if let loopbackURL = URL(string: "http://127.0.0.1:\(hostPort)") {
             CompanionApprovalAdapter.shared.configure(url: loopbackURL, token: hostAPIToken)
         }
+        currentPairingId = pairing.pairingId
+        currentHostToken = pairing.hostToken
+        currentPairingStatus = "pending"
         pairingURLString = url.absoluteString
         qrPayloadText = pairing.qrText
         qrImage = CompanionPairingBuilder.qrCodeImage(from: url.absoluteString, scale: 8)
         expiresAt = pairing.expiresAt
         startCountdown()
+        startStatusPolling()
         refreshPermissions()
         state = .ready
     }
@@ -555,6 +828,53 @@ final class CompanionHostManager {
         )
     }
 
+    private func startStatusPolling() {
+        statusPollTimer?.invalidate()
+        let gen = signalingGeneration
+        Task { @MainActor [weak self] in
+            await self?.fetchRuntimeStatus(expectedGen: gen)
+        }
+        statusPollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.fetchRuntimeStatus(expectedGen: gen)
+            }
+        }
+    }
+
+    private func fetchRuntimeStatus(expectedGen: UInt64) async {
+        guard signalingGeneration == expectedGen,
+              let sigPort = signalingPort,
+              let hostToken = currentHostToken else {
+            return
+        }
+        let session = URLSession.shared
+        if let devicesURL = URL(string: "http://127.0.0.1:\(sigPort)/v1/devices") {
+            var req = URLRequest(url: devicesURL)
+            req.timeoutInterval = 3
+            req.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let parsed = CompanionPairingBuilder.parsePairedDevices(data: data),
+               signalingGeneration == expectedGen {
+                pairedDevices = parsed.filter { $0.status != "cancelled" && !($0.status == "pending" && $0.isCurrent) }
+            }
+        }
+        if let pairingId = currentPairingId,
+           let pairingURL = URL(string: "http://127.0.0.1:\(sigPort)/v1/pairings/\(pairingId)") {
+            var req = URLRequest(url: pairingURL)
+            req.timeoutInterval = 3
+            req.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
+            if let (data, resp) = try? await session.data(for: req),
+               let http = resp as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               let status = CompanionPairingBuilder.parsePairingStatus(data: data),
+               signalingGeneration == expectedGen {
+                currentPairingStatus = status
+            }
+        }
+    }
+
     private func waitHTTPReady(url: URL, process: Process, maxAttempts: Int = 40) async -> Bool {
         let session = URLSession.shared
         for _ in 0..<maxAttempts {
@@ -594,15 +914,23 @@ final class CompanionHostManager {
     private func clearPairingPayload() {
         countdownTimer?.invalidate()
         countdownTimer = nil
+        statusPollTimer?.invalidate()
+        statusPollTimer = nil
         qrImage = nil
         pairingURLString = nil
         qrPayloadText = nil
         expiresAt = nil
+        currentPairingId = nil
+        currentHostToken = nil
+        currentPairingStatus = "pending"
         remainingSeconds = 0
     }
 
     private func stopProcessesAndClearPairing() {
+        signalingGeneration &+= 1
+        hostGeneration &+= 1
         clearPairingPayload()
+        pairedDevices = []
         terminateProcess(&hostProcess)
         terminateProcess(&signalingProcess)
         CompanionApprovalAdapter.shared.clearConfiguration()
@@ -617,6 +945,7 @@ final class CompanionHostManager {
     private func terminateProcess(_ slot: inout Process?) {
         guard let proc = slot else { return }
         slot = nil
+        proc.terminationHandler = nil
         guard proc.isRunning else { return }
         proc.terminate()
     }

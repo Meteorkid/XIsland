@@ -6,7 +6,7 @@
 
 在 Mac 屏幕顶部跟踪多个 AI 编程任务。点开一条会话，查看它刚改了什么、正在等谁确认，或者把下一条指令回到原来的聊天。鼠标离开后，小岛可以自动收起。
 
-**[下载 3.1.0](https://github.com/Meteorkid/XIsland/releases/download/v3.1.0/XIsland-3.1.0.dmg)** · [版本说明与校验码](docs/releases/3.1.0.md) · [完整使用手册](docs/guide/zh.md) · [按客户端查接入](#接入目录) · [官网](https://www.imagentx.top/zh/products/xisland) · [社区](https://www.imagentx.top/zh/products/xisland/community)
+**[下载 3.1.1](https://github.com/Meteorkid/XIsland/releases/download/v3.1.1/XIsland-3.1.1.dmg)** · [版本说明与校验码](docs/releases/3.1.1.md) · [完整使用手册](docs/guide/zh.md) · [按客户端查接入](#接入目录) · [官网](https://www.imagentx.top/zh/products/xisland) · [社区](https://www.imagentx.top/zh/products/xisland/community)
 
 **Apple Silicon · macOS 14 及以上 · 7 天试用**　正式版使用长期自签名证书，未经 Apple 公证。首次打开前请先核对下载来源和 SHA-256。本项目由 Meteorkid 维护，官方渠道为本仓库与 `imagentx.top`，与 `xisland.app` 等同名项目无关。
 
@@ -36,17 +36,17 @@ brew install --cask meteorkid/tap/x-island
 
 [官方 Cask](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) · [安装、更新、权限与回退](docs/guide/zh.md#install)
 
-## 更新到 3.1.0
+## 更新到 3.1.1
 
-从菜单栏选择「检查更新」，或打开 **设置 → 关于**，点一次「更新至 3.1.0 并重启」即可。自动检查只查版本，不会自行安装。若旧版无法联网，可[直接下载 3.1.0](https://github.com/Meteorkid/XIsland/releases/download/v3.1.0/XIsland-3.1.0.dmg)，安装前核对[校验值](docs/releases/3.1.0.md#checksums)。重启前请先处理或复制未发送的草稿。[详细更新](docs/releases/3.1.0.md) · [使用说明](docs/guide/zh.md#install)
+从菜单栏选择「检查更新」，或打开 **设置 → 关于**，点一次「更新至 3.1.1 并重启」即可。自动检查只查版本，不会自行安装。若旧版无法联网，可[直接下载 3.1.1](https://github.com/Meteorkid/XIsland/releases/download/v3.1.1/XIsland-3.1.1.dmg)，安装前核对[校验值](docs/releases/3.1.1.md#checksums)。重启前请先处理或复制未发送的草稿。[详细更新](docs/releases/3.1.1.md) · [使用说明](docs/guide/zh.md#install)
 
-## 3.1.0 的变化
+## 3.1.1 的变化
 
-- **桌面端内建扫码配对**：打开 **设置 → 关于 → 手机查看端（扫码连接）** 即可启停并生成一次性二维码；安装包已内置 `XIslandMacHost.app`、零依赖局域网信令与纯净 PWA（默认关闭，需本机 Node.js 18+）。审批与文字输入默认关闭，令牌仅驻留内存。
-- **手机端四页独立重构**：底部导航栏改为真正的 `画面` / `窗口` / `审批` / `设置` 四页切换，按 Apple iOS 26 HIG 与 Liquid Glass 数值规范重写样式（纯 CSS 滑动玻璃透镜、全机型响应式、WCAG AA 采样对比度）。
-- **双端原生壳主题同步**：Android（`values-night*`）与 iOS 壳支持 `setTheme` 同步系统栏与窗口背景色；同步 Mac Host 捕获与整屏保护逻辑。
+- **多网卡过滤与地址切换**：排除虚拟网桥与代理 Fake-IP（`198.18.0.0/15`），优先物理网卡并兼容 Tailscale；扩充 `nvm` / `fnm` / `volta` / `mise` / `asdf` / `nodenv` Node.js 探测；补充双代次子进程崩溃守护。
+- **配对状态与设备管理**：设置卡片实时显示「已扫码 / 已连接 N 台」、已配对设备列表（含权限标签与一键撤销）及浏览器预览按钮。
+- **手机端重连与撤销体验**：断线退避中可直接点「立即重连」；`4002`/`4003`/`4004` 失效/撤销后将「重新扫码」提升为主按钮；修复主动断开切回前台误重连；新增 `offline`/`online` 监听；无首帧时引导开启 Mac「屏幕录制」。
 
-[详细更新与已知限制](docs/releases/3.1.0.md) · [历次更新](CHANGELOG.md) · [手机查看端说明](companion-48h/README.md)
+[详细更新与已知限制](docs/releases/3.1.1.md) · [历次更新](CHANGELOG.md) · [手机查看端说明](companion-48h/README.md)
 
 ## 3.0.0 的变化
 
@@ -87,7 +87,7 @@ brew install --cask meteorkid/tap/x-island
 
 ## 接入目录
 
-3.1.0 提供 **32 个客户端入口**。表中列出实现范围。仅观察的来源在原客户端处理审批。全部入口都可起草回复，直接发送还要核对原会话、最新回合和投递通道。点击名称可查看配置、授权、验证和重试步骤。
+3.1.1 提供 **32 个客户端入口**。表中列出实现范围。仅观察的来源在原客户端处理审批。全部入口都可起草回复，直接发送还要核对原会话、最新回合和投递通道。点击名称可查看配置、授权、验证和重试步骤。
 
 [逐项能力和实测状态](docs/compatibility/client-capabilities.md) · [让 Agent 帮忙配置](docs/compatibility/llm-setup-prompts.md) · [回复通道和限制](docs/compatibility/quick-reply.md) · [排查手册](docs/guide/zh.md#trouble)
 
