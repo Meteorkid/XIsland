@@ -437,16 +437,42 @@ function isLoopbackHost(hostname) {
   return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1' || h.endsWith('.localhost');
 }
 
+function isPrivateOrLanHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (isLoopbackHost(h) || h.endsWith('.local')) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b, c, d] = ipv4.slice(1).map(Number);
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+    return a === 10
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && b === 168)
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254);
+  }
+  if (h.includes(':')) {
+    return /^(fc|fd)[0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]?:/.test(h);
+  }
+  return false;
+}
+
 /**
  * 页面 HTTPS 时禁止 ws:// / http:// 局域网直连（浏览器必拦 Mixed Content，
  * 且不该把配对令牌发到明文通道）。loopback 除外（潜在可信源）。
+ * Android 原生壳用 https://appassets.androidplatform.net 托管本地资产且已开启
+ * usesCleartextTraffic 与 MIXED_CONTENT_ALWAYS_ALLOW，仅对内网/Tailscale/.local
+ * 放行局域网配对（公网明文仍拦截）。
  * 返回 {ok:true} 或 {ok:false, reason:'mixed-content'|'bad-url'}。
  */
-export function mixedContentGuard(pageProtocol, targetUrl) {
+export function mixedContentGuard(pageProtocol, targetUrl, opts = {}) {
   let url;
   try { url = new URL(String(targetUrl)); } catch { return { ok: false, reason: 'bad-url' }; }
   if (pageProtocol === 'https:' && (url.protocol === 'ws:' || url.protocol === 'http:')
       && !isLoopbackHost(url.hostname)) {
+    if (opts && opts.allowCleartextLan && isPrivateOrLanHost(url.hostname)) {
+      return { ok: true };
+    }
     return { ok: false, reason: 'mixed-content' };
   }
   return { ok: true };

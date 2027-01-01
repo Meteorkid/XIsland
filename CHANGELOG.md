@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.2.1 (2027-01-02)
+
+### Android 局域网扫码修复（`1.0.0-debug.7`）
+
+- 修复 Android APK（`https://appassets.androidplatform.net`）扫描 Mac 桌面端二维码时被前端 `mixedContentGuard` 误判拦截的问题：仅在 Android 原生本地资产壳内对 loopback、RFC1918 内网（`10/8`、`172.16/12`、`192.168/16`）、Tailscale（`100.64/10`）、link-local（`169.254/16`）、`.local` 与 IPv6 ULA/link-local 放行 `http://` / `ws://`，公网明文地址仍拦截。
+- 新增对应单测（`test-bridge-v2.mjs`），`sw.js` 缓存版本升至 `xisland-pwa-v14`。
+- Android debug 预览包升至 `1.0.0-debug.7`（`versionCode=8`，同证书 SHA-256 `d0c6e1a3…ea371c`），同步签发 `XIsland-Companion-Android.manifest.json` / `.sig` 供 `debug.6` 应用内自动更新；Mac 端同步重打包以包含最新内嵌 PWA。
+
+详见 [3.2.1 更新说明与校验值](docs/releases/3.2.1.md)。
+
 ## v3.2.0 (2026-12-31)
 
 ### 统一自动更新机制（Mac + Android Companion）
