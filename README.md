@@ -6,7 +6,7 @@ English · [简体中文](README_zh.md)
 
 See which coding agents need you, review their proposed changes, and continue the right conversation from the top of your Mac screen. One compact panel follows tasks across terminals and editors. It can collapse when you move the pointer away.
 
-**[Download 3.2.0](https://github.com/Meteorkid/XIsland/releases/download/v3.2.0/XIsland-3.2.0.dmg)** · [Release notes and SHA-256](docs/releases/3.2.0.md) · [User manual](docs/guide/en.md) · [Find your client](#client-directory) · [Website](https://www.imagentx.top/en/products/xisland) · [Community & remixes](https://www.imagentx.top/en/products/xisland/community)
+**[Download 3.2.1](https://github.com/Meteorkid/XIsland/releases/download/v3.2.1/XIsland-3.2.1.dmg)** · [Release notes and SHA-256](docs/releases/3.2.1.md) · [User manual](docs/guide/en.md) · [Find your client](#client-directory) · [Website](https://www.imagentx.top/en/products/xisland) · [Community & remixes](https://www.imagentx.top/en/products/xisland/community)
 
 **Apple Silicon · macOS 14 or later · 7-day trial**
 
@@ -38,17 +38,17 @@ brew install --cask meteorkid/tap/x-island
 
 [Official cask](https://github.com/Meteorkid/homebrew-tap/blob/main/Casks/x-island.rb) · [Install, update, permissions and rollback](docs/guide/en.md#install)
 
-## Updating to 3.2.0
+## Updating to 3.2.1
 
-Choose **Check for Updates** in the menu bar or open **Settings → About**, then click **Update to 3.2.0 & Restart**. Starting with 3.2.0, X Island downloads and verifies updates in the background and offers optional idle auto-install. If your current copy cannot connect, [download the signed DMG](https://github.com/Meteorkid/XIsland/releases/download/v3.2.0/XIsland-3.2.0.dmg) and verify the [checksum](docs/releases/3.2.0.md#checksums). [Full changes](docs/releases/3.2.0.md) · [Update guide](docs/guide/en.md#install)
+Choose **Check for Updates** in the menu bar or open **Settings → About**, then click **Update to 3.2.1 & Restart**. Starting with 3.2.0, X Island downloads and verifies updates in the background and offers optional idle auto-install. If your current copy cannot connect, [download the signed DMG](https://github.com/Meteorkid/XIsland/releases/download/v3.2.1/XIsland-3.2.1.dmg) and verify the [checksum](docs/releases/3.2.1.md#checksums). [Full changes](docs/releases/3.2.1.md) · [Update guide](docs/guide/en.md#install)
 
-## What changed in 3.2.0
+## What changed in 3.2.1
 
-- **Unified auto-update switches**: Both macOS and Android Companion now provide **Check automatically** (on), **Download automatically** (on), and **Install automatically** (off, opt-in).
-- **macOS background preparation & idle auto-install**: Verified DMGs are cached in `.readyToInstall` and reused without re-downloading; idle auto-install waits until there are no pending interactions, active sessions, drafts, or phone sessions.
-- **Android in-app updater**: Adds a zero-dependency pure-Java RFC 8032 Ed25519 verifier, Wi-Fi-only auto-download, four-layer fail-closed checks, `PackageInstaller` (`USER_ACTION_NOT_REQUIRED` on API 31+ with ROM fallback), and a matching-keystore preview APK (`versionCode=7`) attached to this release.
+- **Android LAN QR pairing fix (`1.0.0-debug.7`, `versionCode=8`)**: Exempts the Android local-asset WebView shell (`https://appassets.androidplatform.net`) from the browser Mixed Content check **only** for private LAN, loopback, Tailscale (`100.64.0.0/10`), link-local, `.local`, and IPv6 ULA/link-local hosts. Public plaintext URLs stay blocked.
+- **In-app Android upgrade path**: Attached with a freshly Ed25519-signed `XIsland-Companion-Android.manifest.json` / `.sig` so existing `debug.6` devices can auto-update in place and keep their pairing state.
+- **Bundled PWA sync (`sw.js` `xisland-pwa-v14`)**: Rebuilt macOS app embeds the same `bridge-v2.mjs` / `app.js` patch.
 
-[Full release notes and limits](docs/releases/3.2.0.md) · [Changelog](CHANGELOG.md) · [Companion guide](companion-48h/README.md)
+[Full release notes and limits](docs/releases/3.2.1.md) · [Changelog](CHANGELOG.md) · [Companion guide](companion-48h/README.md)
 
 ## What changed in 3.0.0
 
@@ -89,7 +89,7 @@ At the bottom of the connections window, select **Health check** to open **Conne
 
 ## Client directory
 
-There are **32 macOS routes** in 3.2.0. The table describes implemented capabilities. For observation-only routes, handle decisions in the original client. You can draft a reply for any route. Direct delivery depends on a current session, turn and transport. Each client name links to setup, trust, verification and recovery steps, mostly in Chinese.
+There are **32 macOS routes** in 3.2.1. The table describes implemented capabilities. For observation-only routes, handle decisions in the original client. You can draft a reply for any route. Direct delivery depends on a current session, turn and transport. Each client name links to setup, trust, verification and recovery steps, mostly in Chinese.
 
 [Capabilities and evidence](docs/compatibility/client-capabilities.md) · [Agent-assisted setup prompts](docs/compatibility/llm-setup-prompts.md) · [Reply requirements](docs/compatibility/quick-reply.md) · [Troubleshooting](docs/guide/en.md#trouble)
 

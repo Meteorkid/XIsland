@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "checkedAt": "2026-12-31",
-  "baseVersion": "3.2.0",
+  "baseVersion": "3.2.1",
   "platform": "macOS",
-  "scope": "3.2.0 沿用 3.0.0 的 32 个客户端入口。原生列沿用 12 月 16 日的历史证据，12 月 26 日补测项在各行单列。GLM 是模型来源，Muse 文件上报为实验功能。",
+  "scope": "3.2.1 沿用 3.0.0 的 32 个客户端入口。原生列沿用 12 月 16 日的历史证据，12 月 26 日补测项在各行单列。GLM 是模型来源，Muse 文件上报为实验功能。",
   "clients": [
     {
       "id": "claude_code",

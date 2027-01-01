@@ -752,10 +752,13 @@ function defaultSignalUrl() {
   // 同源模式（mac-host 托管）默认连 location.host 的 /ws，协议随页面
   return sameOriginWsUrl(location);
 }
+function isAndroidAssetShell() {
+  return shell?.platform === 'android' && location.hostname === 'appassets.androidplatform.net';
+}
 // Mixed Content 防护：HTTPS 页面禁止 ws:// / http:// 局域网直连，
-// 拦截并提示改用 mac-host 同源入口或 wss 信令（不回显地址）。
+// 仅对已显式开启 MIXED_CONTENT_ALWAYS_ALLOW 的 Android 本地资产壳放行内网/Tailscale/.local。
 function guardTargetUrl(url) {
-  const verdict = mixedContentGuard(location.protocol, url);
+  const verdict = mixedContentGuard(location.protocol, url, { allowCleartextLan: isAndroidAssetShell() });
   if (verdict.ok) return true;
   failConnect(verdict.reason === 'mixed-content'
     ? MIXED_CONTENT_HINT

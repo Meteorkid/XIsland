@@ -33,7 +33,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug.6"
+            versionNameSuffix = "-debug.7"
         }
         release {
             isMinifyEnabled = false
@@ -52,9 +52,9 @@ android {
     buildFeatures { buildConfig = true }
 }
 
-// 调试包递增至 versionCode 7，确保可保留配对直接覆盖已安装的 test5.1（versionCode 6）。
+// 调试包递增至 versionCode 8，确保可保留配对直接覆盖已安装的 debug.6（versionCode 7）。
 androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
-    variant.outputs.forEach { it.versionCode.set(7) }
+    variant.outputs.forEach { it.versionCode.set(8) }
 }
 
 // 依赖里同时出现 kotlin-stdlib 1.8.22 与旧 jdk7/jdk8 1.6.21，会撞重复类；
